@@ -52,6 +52,18 @@
       </aside>
 
       <div class="lv-storyboard-workshop__detail">
+        <LongVideoPreviewArtifacts
+          v-if="previewShot"
+          :shot="previewShot"
+          :shots="shots"
+          :generating="previewGenerating"
+          :animating="previewAnimaticGenerating"
+          :animatic-asset-id="animaticAssetId"
+          :error="previewArtifactError"
+          @generate-preview="$emit('generate-preview')"
+          @generate-animatic="$emit('generate-animatic')"
+          @bind-preview="(assetId, asFirst) => $emit('bind-preview', assetId, asFirst)"
+        />
         <LongVideoInspector
           v-if="selection"
           :shots="shots"
@@ -148,6 +160,7 @@
 import { computed, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import LongVideoBeatGroupRail from './LongVideoBeatGroupRail.vue';
+import LongVideoPreviewArtifacts from './LongVideoPreviewArtifacts.vue';
 import LongVideoGroupProgressBar from './LongVideoGroupProgressBar.vue';
 import LongVideoGroupToolbar from './LongVideoGroupToolbar.vue';
 import LongVideoInspector from './LongVideoInspector.vue';
@@ -207,6 +220,9 @@ const props = defineProps<{
   omniModelRef?: string;
   /** Episode animatic asset id from the production snapshot state. */
   animaticAssetId?: string;
+  previewGenerating?: boolean;
+  previewAnimaticGenerating?: boolean;
+  previewArtifactError?: string;
   composeModel: string;
   composeParams: KeyframeComposeParams;
   composeStyles: Record<string, { applies_to?: string[]; positive?: string; negative?: string; trigger_words?: string; media_scope?: string }>;
@@ -230,6 +246,8 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  (e: 'generate-preview' | 'generate-animatic'): void;
+  (e: 'bind-preview', assetId: string, asFirstFrame: boolean): void;
   (e: 'accept-take', takeId: string): void;
   (e: 'group-reviewed'): void;
   (e: 'generate-group'): void;
@@ -271,6 +289,8 @@ const emit = defineEmits<{
 }>();
 
 const { t: $tt } = useI18n();
+
+const previewShot = computed(() => (props.selection?.kind === 'segment' ? props.shots[props.selection.index] : undefined));
 
 const projectAspectStyle = computed(() => {
   const w = props.outputWidth ?? 1280;

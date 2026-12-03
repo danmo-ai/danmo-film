@@ -165,18 +165,6 @@
         </div>
 
         <div v-show="editorTab === 'storyboard'" class="lv-editor-pane lv-editor-pane--storyboard">
-          <LongVideoPreviewArtifacts
-            v-if="project?.project_id && activeScriptPipeline"
-            :shot="previewSelectedShot"
-            :shots="shots"
-            :generating="previewGenerating"
-            :animating="animaticGenerating"
-            :animatic-asset-id="previewAnimaticAssetId"
-            :error="previewArtifactError"
-            @generate-preview="onGeneratePreviewFrame"
-            @generate-animatic="onGenerateAnimatic"
-            @bind-preview="onBindPreviewFrame"
-          />
           <LongVideoStoryboardPanel
             :shots="shots"
             :selection="selection"
@@ -187,6 +175,12 @@
             :blocked="storyboardTabBlocked"
             :blocked-reason="storyboardTabBlockedReason"
             :saving="savingProject"
+            :preview-generating="previewGenerating"
+            :preview-animatic-generating="animaticGenerating"
+            :preview-artifact-error="previewArtifactError"
+            @generate-preview="onGeneratePreviewFrame"
+            @generate-animatic="onGenerateAnimatic"
+            @bind-preview="onBindPreviewFrame"
             :keyframe-generating-index="keyframeGeneratingIndex"
             :segment-generating-indices="segmentGeneratingIndicesList"
             :output-width="outputSizePixels.width"
