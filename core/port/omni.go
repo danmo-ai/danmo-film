@@ -57,11 +57,14 @@ type OmniCapability struct {
 	FirstFrame           bool      `json:"first_frame"`
 	LastFrame            bool      `json:"last_frame"`
 	VideoExtend          bool      `json:"video_extend"`
-	MaxGroupDuration     float64   `json:"max_group_duration"`
-	MinGroupDuration     float64   `json:"min_group_duration,omitempty"`
-	MaxReferences        int       `json:"max_references"`
-	SupportedResolutions []string  `json:"supported_resolutions,omitempty"`
-	FPS                  []float64 `json:"fps,omitempty"`
+	// FramesExcludeReferences marks vendors (e.g. Wan 3.0) whose temporal
+	// first/last frame inputs cannot be combined with reference_* media.
+	FramesExcludeReferences bool      `json:"frames_exclude_references,omitempty"`
+	MaxGroupDuration        float64   `json:"max_group_duration"`
+	MinGroupDuration        float64   `json:"min_group_duration,omitempty"`
+	MaxReferences           int       `json:"max_references"`
+	SupportedResolutions    []string  `json:"supported_resolutions,omitempty"`
+	FPS                     []float64 `json:"fps,omitempty"`
 }
 
 // Supports reports whether the verified capability covers one semantic.
@@ -108,10 +111,10 @@ func (c OmniCapability) SnapshotHash() string {
 	sort.Strings(res)
 	fps := append([]float64(nil), c.FPS...)
 	sort.Float64s(fps)
-	return hashOmniText(fmt.Sprintf("%s|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%g|%g|%d|%s|%v",
+	return hashOmniText(fmt.Sprintf("%s|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%g|%g|%d|%s|%v",
 		c.ModelID, c.OmniMultishot, c.ReferenceGroup, c.AudioDriven, c.NativeAudio,
 		c.ReferenceImage, c.ReferenceVideo, c.ReferenceAudio,
-		c.KeyframedShot, c.FirstFrame, c.LastFrame, c.VideoExtend,
+		c.KeyframedShot, c.FirstFrame, c.LastFrame, c.VideoExtend, c.FramesExcludeReferences,
 		c.MaxGroupDuration, c.MinGroupDuration, c.MaxReferences, strings.Join(res, ","), fps))
 }
 
@@ -300,6 +303,13 @@ func (r OmniVideoRequest) Validate() error {
 	}
 	if r.GenerationSemantic == SemanticVideoExtend && controlledRoles["source_video"] == 0 {
 		return fmt.Errorf("video_extend requires exactly one video reference with role=source_video")
+	}
+	if r.CapabilitySnapshot.FramesExcludeReferences && (controlledRoles["start_frame"] > 0 || controlledRoles["end_frame"] > 0) {
+		for _, ref := range r.References {
+			if ref.Role != "start_frame" && ref.Role != "end_frame" {
+				return fmt.Errorf("model %s temporal frames are exclusive with reference media; split the group or remove the frames explicitly", r.CapabilitySnapshot.ModelID)
+			}
+		}
 	}
 	if len(r.References) > r.CapabilitySnapshot.MaxReferences {
 		return fmt.Errorf("group carries %d references but model %s allows %d; split by entity continuity, never drop references silently", len(r.References), r.CapabilitySnapshot.ModelID, r.CapabilitySnapshot.MaxReferences)

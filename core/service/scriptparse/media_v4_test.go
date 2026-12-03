@@ -218,23 +218,9 @@ func TestV4MediaRenderAndFinalReview(t *testing.T) {
 	svc, seriesID, episodeID, _ := v4EpisodeFixture(t)
 	ctx := context.Background()
 
-	// Locked direction (Gate 1 + Gate 2) through the production service.
-	if _, err := svc.RunStoryLayer(ctx, episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh"}); err != nil {
-		t.Fatal(err)
-	}
-	snap, err := svc.GetProduction(episodeID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ApproveStoryLock(episodeID, "", snap.StoryHash, "tester", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.RunDirectionLayer(ctx, episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ApproveDirectionLock(episodeID, "tester", ""); err != nil {
-		t.Fatal(err)
-	}
+	// Approved blueprint (single generation run + single human confirmation)
+	// through the production service.
+	runApprovedBlueprint(t, svc, episodeID)
 
 	// Media compile: deterministic groups from the locked direction.
 	opts := testMediaOptions()

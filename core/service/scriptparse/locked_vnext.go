@@ -203,17 +203,14 @@ func (s *ProductionService) CreateLockedVNext(episodeID string, nextLockRef arti
 	delete(state, "final_review_ref")
 	delete(state, "episode_exit")
 	delete(state, "error")
-	status := "awaiting_story_lock"
-	if merged.Workflow.FactsApproved && merged.StoryLockHash != "" {
-		status = "awaiting_direction_lock"
-	}
+	status := "awaiting_blueprint"
 	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, status, state, "", ""); err != nil {
 		return nil, err
 	}
-	if merged.Workflow.FactsApproved && merged.StoryLockHash != "" && merged.Workflow.AwaitingReview == "shots" {
+	if merged.Workflow.FactsApproved && merged.StoryLockHash != "" && merged.Workflow.AwaitingReview == "blueprint" {
 		// Pure reorder: shots are carried forward. Republish the story layer +
 		// carried shot files under the new lock so media compilation and take
-		// reuse bind immediately after Gate 2 re-approval.
+		// reuse bind immediately after blueprint re-approval.
 		if err := s.publishCarriedDirection(agg, merged); err != nil {
 			return nil, err
 		}
@@ -372,8 +369,8 @@ func (s *ProductionService) planVNextImpact(agg *port.V4Aggregate, oldPipe, newP
 		for _, sh := range oldPipe.ShotList {
 			report.AffectedShotIDs = append(report.AffectedShotIDs, sh.ShotID)
 		}
-		merged.Workflow.AwaitingReview = "facts"
-		merged.Workflow.Stage, merged.Workflow.Status = StageGate1, "awaiting_review"
+		merged.Workflow.AwaitingReview = "blueprint"
+		merged.Workflow.Stage, merged.Workflow.Status = StageBlueprint, "awaiting_review"
 		if err := s.classifyMediaReuse(agg, merged, report); err != nil {
 			return nil, nil, err
 		}
@@ -403,19 +400,19 @@ func (s *ProductionService) planVNextImpact(agg *port.V4Aggregate, oldPipe, newP
 	reanchorCarriedEvidence(merged)
 
 	if len(rerun) == 0 {
-		// Pure reorder/move with identical canon: keep Gate 1 when the story
-		// lock hash is unchanged; Gate 2 always re-opens because cut order is
+		// Pure reorder/move with identical canon: keep the story lock when its
+		// hash is unchanged; the blueprint always re-opens because cut order is
 		// direction. Media reuse is decided by input manifest hash.
 		if hash, err := storyLockHash(merged); err == nil && hash == oldPipe.StoryLockHash {
 			merged.StoryLockHash = oldPipe.StoryLockHash
 			merged.Workflow = oldPipe.Workflow
 			merged.StoryReview = oldPipe.StoryReview
 			// Cut order is direction: the old audit reviewed a different order,
-			// so Gate 2 must run a fresh risk review before re-approval.
+			// so a fresh risk review must run before blueprint re-approval.
 			merged.AuditReport = nil
 			merged.Workflow.ShotsApproved = false
-			merged.Workflow.AwaitingReview = "shots"
-			merged.Workflow.Stage, merged.Workflow.Status = StageGate2, "awaiting_review"
+			merged.Workflow.AwaitingReview = "blueprint"
+			merged.Workflow.Stage, merged.Workflow.Status = StageBlueprint, "awaiting_review"
 			merged.EpisodeExit = nil
 			report.StoryImpact = "none"
 			if err := restampCarriedShots(merged); err != nil {
@@ -503,8 +500,8 @@ func invalidateStoryGate(pipe *ScriptPipeline) {
 	pipe.StoryLockHash = ""
 	pipe.StoryReview = nil
 	pipe.EpisodeExit = nil
-	pipe.Workflow.AwaitingReview = "facts"
-	pipe.Workflow.Stage, pipe.Workflow.Status = StageGate1, "awaiting_review"
+	pipe.Workflow.AwaitingReview = "blueprint"
+	pipe.Workflow.Stage, pipe.Workflow.Status = StageBlueprint, "awaiting_review"
 }
 
 // restampCarriedShots re-binds carried-forward shots to the merged pipeline
@@ -724,8 +721,8 @@ func (s *ProductionService) classifyMediaReuse(agg *port.V4Aggregate, merged *Sc
 	if report.StoryImpact == "none" && merged != nil && merged.Workflow.FactsApproved && len(merged.ShotList) > 0 {
 		// Manifest hashes are model-independent grouping inputs; enumerate the
 		// deterministic grouping with permissive limits to collect all hashes.
-		// Gate 2 re-opens on every locked_vnext, so enumerate with the approval
-		// flag temporarily set — grouping is a pure function of locked shots.
+		// The blueprint re-opens on every locked_vnext, so enumerate with the
+		// approval flag temporarily set — grouping is a pure function of locked shots.
 		capability := port.OmniCapability{
 			ModelID: "impact-reuse", OmniMultishot: true, ReferenceGroup: true,
 			MaxGroupDuration: 1 << 20, MaxReferences: 1 << 20,
@@ -908,14 +905,14 @@ func (s *ProductionService) reuseMatchingGroupTakes(agg *port.V4Aggregate, group
 
 // RunIncrementalRepair reruns only the affected scenes of a locked_vnext
 // production. Unchanged scenes keep their carried-forward facts and shots;
-// reusable groups are never resubmitted. Gate approval remains human.
+// reusable groups are never resubmitted. Blueprint approval remains human.
 func (s *ProductionService) RunIncrementalRepair(ctx context.Context, episodeID string, opts ProductionRunOptions) (*ProductionSnapshot, error) {
 	agg, err := s.V4.GetAggregate(port.AggProductionPipeline, "prod_"+episodeID)
 	if err != nil || agg == nil {
 		return nil, fmt.Errorf("episode %s has no production", episodeID)
 	}
 	if asMapV4(agg.State["impact_ref"]) == nil {
-		return nil, fmt.Errorf("episode %s has no locked_vnext impact; run the normal story layer", episodeID)
+		return nil, fmt.Errorf("episode %s has no locked_vnext impact; run the normal blueprint", episodeID)
 	}
 	report, _, err := s.GetImpactReport(episodeID)
 	if err != nil {
@@ -923,11 +920,11 @@ func (s *ProductionService) RunIncrementalRepair(ctx context.Context, episodeID 
 	}
 	if opts.ReviewOnly {
 		// Pure-reorder re-entry: cut order changed but every shot is carried
-		// forward. Only a fresh risk review runs before Gate 2 re-approval.
+		// forward. Only a fresh risk review runs before blueprint re-approval.
 		if report.StoryImpact != "none" {
 			return nil, fmt.Errorf("review-only direction requires story impact none; episode %s has %s impact", episodeID, report.StoryImpact)
 		}
-		return s.RunDirectionLayer(ctx, episodeID, opts)
+		return s.RunProductionBlueprint(ctx, episodeID, opts)
 	}
 	if report.StoryImpact == "none" {
 		return nil, fmt.Errorf("episode %s has no story impact; run direction with review_only and recompile media instead", episodeID)
@@ -949,7 +946,7 @@ func (s *ProductionService) RunIncrementalRepair(ctx context.Context, episodeID 
 		// Full story rerun: the global skeleton regenerates from the new lock.
 		opts.OnlySceneIDs = nil
 	}
-	return s.RunStoryLayer(ctx, episodeID, opts)
+	return s.RunProductionBlueprint(ctx, episodeID, opts)
 }
 
 // ---- impact report serialization ----

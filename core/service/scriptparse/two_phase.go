@@ -15,7 +15,6 @@ import (
 // The v3 pipeline deliberately has no legacy R0-R7 aliases or migration path.
 const (
 	StageSource          = "source"
-	StageStoryGlobal     = "story_global"
 	StageStoryScenes     = "story_scenes"
 	StageStoryReview     = "story_review"
 	StageStoryRepair     = "story_repair"
@@ -60,20 +59,6 @@ func ensurePipelineMaps(pipe *ScriptPipeline) {
 	}
 }
 
-func RunStoryPhase(ctx context.Context, llm port.LLMProvider, opts ProcessOpts, on StageProgressFn) (*ScriptPipeline, error) {
-	pipe, err := runStoryGeneration(ctx, llm, opts, on)
-	if err != nil {
-		return pipe, err
-	}
-	pipe.Workflow = WorkflowState{Stage: StageGate1, Status: "awaiting_review", AwaitingReview: "facts"}
-	LintPipeline(pipe)
-	if err := persistStoryGate(pipe, opts.Artifacts); err != nil {
-		return pipe, err
-	}
-	emitCheckpoint(on, pipe, StageGate1, 50)
-	return pipe, nil
-}
-
 func runStoryGeneration(ctx context.Context, llm port.LLMProvider, opts ProcessOpts, on StageProgressFn) (*ScriptPipeline, error) {
 	pipe, err := prepareNewPipeline(opts)
 	if err != nil {
@@ -89,32 +74,18 @@ func runStoryGeneration(ctx context.Context, llm port.LLMProvider, opts ProcessO
 		pipe.LLMCalls = calls
 		return pipe, err
 	}
-	if pipe.StoryMap == nil {
-		if err := run(StageStoryGlobal, "", func(runCtx context.Context) (int, error) {
-			return RunGlobalSkeleton(runCtx, llm, opts.Model, pipe, opts.ExistingRoster, on)
-		}); err != nil {
-			return fail(StageStoryGlobal, err)
-		}
-		if opts.StopAt == StageStoryGlobal && opts.RerunStage == "" {
-			pipe.LLMCalls = calls
-			return pipe, nil
+	selected := selectPipelineScenes(pipe, opts.OnlySceneIDs)
+	pending := make([]SceneIndexEntry, 0, len(selected))
+	for _, scene := range selected {
+		art := pipe.SceneArtifacts[scene.SceneID]
+		if art == nil || art.Breakdown == nil || art.Analysis == nil {
+			pending = append(pending, scene)
 		}
 	}
-	bundleForPipe(pipe, "story")
-	for _, batch := range bundleBatches(pipe, selectPipelineScenes(pipe, opts.OnlySceneIDs), "story") {
-		pending := make([]SceneIndexEntry, 0, len(batch))
-		for _, scene := range batch {
-			art := pipe.SceneArtifacts[scene.SceneID]
-			if art == nil || art.Breakdown == nil || art.Analysis == nil {
-				pending = append(pending, scene)
-			}
-		}
-		if len(pending) == 0 {
-			continue
-		}
-		recordBundle(pipe, "story", pending, storyBundleTokenBudget)
-		if err := run(StageStoryScenes, strings.Join(sceneIDs(pending), ","), func(runCtx context.Context) (int, error) {
-			return RunSceneSkeletonBundle(runCtx, llm, opts.Model, pipe, pending, on)
+	if len(pending) > 0 || pipe.StoryMap == nil {
+		recordBundle(pipe, "story", pending, maxEpisodeOutputTokens)
+		if err := run(StageStoryScenes, "", func(runCtx context.Context) (int, error) {
+			return RunEpisodeStoryBundle(runCtx, llm, opts.Model, pipe, pending, opts.ExistingRoster, on)
 		}); err != nil {
 			return fail(StageStoryScenes, err)
 		}
@@ -132,61 +103,69 @@ func runStoryGeneration(ctx context.Context, llm port.LLMProvider, opts ProcessO
 // direction bundles before exposing one approval checkpoint. It never confirms
 // an unreviewed global story, and a repair round always ends with revalidation.
 func RunBlueprintPhase(ctx context.Context, llm port.LLMProvider, opts ProcessOpts, on StageProgressFn) (*ScriptPipeline, error) {
-	pipe, err := runStoryGeneration(ctx, llm, opts, on)
-	if err != nil {
-		return pipe, err
+	directionRerun := opts.RerunStage == StageDirectionScenes || opts.RerunStage == StageDirectionReview
+	var pipe *ScriptPipeline
+	if opts.ReviewOnly || directionRerun {
+		pipe = opts.Existing
+		if err := requireCurrentPipeline(pipe); err != nil {
+			return nil, err
+		}
+		if pipe.StoryMap == nil || pipe.StoryReview == nil || !pipe.StoryReview.Reviewed {
+			return nil, fmt.Errorf("independently reviewed story required before direction")
+		}
+		if opts.ReviewOnly && len(pipe.ShotList) == 0 {
+			return nil, fmt.Errorf("review-only direction requires carried shots; run the full blueprint instead")
+		}
+		if pipe.StoryLockHash == "" {
+			hash, err := storyLockHash(pipe)
+			if err != nil {
+				return pipe, fmt.Errorf("establish reviewed story baseline: %w", err)
+			}
+			pipe.StoryLockHash = hash
+		}
+		if opts.ReviewOnly {
+			opts.RerunStage = StageDirectionReview
+		}
+		// The carried story was independently reviewed and its lock hash is
+		// unchanged: revalidate its bundle against the current content so the
+		// single blueprint approval can bind both layers.
+		recordBundle(pipe, "story", pipe.SceneIndex, 0)
+		finalizeBundle(pipe, "story", true)
+	} else {
+		var err error
+		pipe, err = runStoryGeneration(ctx, llm, opts, on)
+		if err != nil {
+			return pipe, err
+		}
+		if err := repairAndRevalidate(ctx, llm, pipe, &opts, "story", on); err != nil {
+			return pipe, err
+		}
+		// The independent story review is an internal baseline for direction, not
+		// a separate human gate. One later blueprint decision locks both layers.
+		if pipe.StoryMap == nil || pipe.StoryReview == nil || !pipe.StoryReview.Reviewed {
+			return pipe, fmt.Errorf("independently reviewed story required before direction")
+		}
+		storyHash, err := storyLockHash(pipe)
+		if err != nil {
+			return pipe, fmt.Errorf("establish reviewed story baseline: %w", err)
+		}
+		pipe.StoryLockHash = storyHash
 	}
-	if err := repairAndRevalidate(ctx, llm, pipe, &opts, "story", on); err != nil {
-		return pipe, err
-	}
-	// The independent story review is an internal baseline for direction, not
-	// a separate human Gate 1. One later blueprint decision locks both layers.
-	if pipe.StoryMap == nil || pipe.StoryReview == nil || !pipe.StoryReview.Reviewed {
-		return pipe, fmt.Errorf("independently reviewed story required before direction")
-	}
-	storyHash, err := storyLockHash(pipe)
-	if err != nil {
-		return pipe, fmt.Errorf("establish reviewed story baseline: %w", err)
-	}
-	pipe.StoryLockHash = storyHash
 	if err := runDirectionGeneration(ctx, llm, pipe, opts, on); err != nil {
 		return pipe, err
 	}
 	if err := repairAndRevalidate(ctx, llm, pipe, &opts, "direction", on); err != nil {
 		return pipe, err
 	}
-	pipe.Workflow.Stage, pipe.Workflow.Status, pipe.Workflow.AwaitingReview = StageGate2, "awaiting_review", "blueprint"
+	pipe.Workflow.Stage, pipe.Workflow.Status, pipe.Workflow.AwaitingReview = StageBlueprint, "awaiting_review", "blueprint"
 	pipe.Workflow.FactsApproved, pipe.Workflow.ShotsApproved = false, false
 	pipe.Workflow.Error = ""
 	LintPipeline(pipe)
-	recordLocalStage(pipe, StageGate2, "awaiting_review")
-	if err := persistLocalStage(pipe, opts.Artifacts, StageGate2, map[string]any{"decision": "awaiting_blueprint_review"}); err != nil {
+	recordLocalStage(pipe, StageBlueprint, "awaiting_review")
+	if err := persistLocalStage(pipe, opts.Artifacts, StageBlueprint, map[string]any{"decision": "awaiting_blueprint_review"}); err != nil {
 		return pipe, err
 	}
-	emitCheckpoint(on, pipe, StageGate2, 100)
-	return pipe, nil
-}
-
-func RunDirectionPhase(ctx context.Context, llm port.LLMProvider, opts ProcessOpts, on StageProgressFn) (*ScriptPipeline, error) {
-	pipe := opts.Existing
-	if err := requireCurrentPipeline(pipe); err != nil {
-		return nil, err
-	}
-	if !pipe.Workflow.FactsApproved || pipe.StoryLockHash == "" {
-		return nil, fmt.Errorf("story gate must be approved before direction")
-	}
-	if err := runDirectionGeneration(ctx, llm, pipe, opts, on); err != nil {
-		return pipe, err
-	}
-	pipe.Workflow.Stage, pipe.Workflow.Status, pipe.Workflow.AwaitingReview = StageGate2, "awaiting_review", "shots"
-	pipe.Workflow.ShotsApproved = false
-	pipe.Workflow.Error = ""
-	LintPipeline(pipe)
-	recordLocalStage(pipe, StageGate2, "awaiting_review")
-	if err := persistLocalStage(pipe, opts.Artifacts, StageGate2, map[string]any{"decision": "awaiting_review"}); err != nil {
-		return pipe, err
-	}
-	emitCheckpoint(on, pipe, StageGate2, 100)
+	emitCheckpoint(on, pipe, StageBlueprint, 100)
 	return pipe, nil
 }
 
@@ -194,13 +173,11 @@ func runDirectionGeneration(ctx context.Context, llm port.LLMProvider, pipe *Scr
 	calls := pipe.LLMCalls
 	run := newStoryRunner(ctx, pipe, &opts, &calls, on)
 	if opts.RerunStage != StageDirectionReview {
-		bundleForPipe(pipe, "direction")
-		for _, batch := range bundleBatches(pipe, selectPipelineScenes(pipe, opts.OnlySceneIDs), "direction") {
-			if opts.RerunStage != StageDirectionReview {
-				recordBundle(pipe, "direction", batch, directionBundleTokenBudget)
-			}
-			if err := run(StageDirectionScenes, strings.Join(sceneIDs(batch), ","), func(runCtx context.Context) (int, error) {
-				return RunSceneDirectionBundle(runCtx, llm, opts.Model, pipe, batch, opts, on)
+		scenes := selectPipelineScenes(pipe, opts.OnlySceneIDs)
+		if len(scenes) > 0 {
+			recordBundle(pipe, "direction", scenes, maxEpisodeOutputTokens)
+			if err := run(StageDirectionScenes, "", func(runCtx context.Context) (int, error) {
+				return RunEpisodeDirectionBundle(runCtx, llm, opts.Model, pipe, scenes, opts, on)
 			}); err != nil {
 				pipe.Workflow.Stage, pipe.Workflow.Status, pipe.Workflow.Error = StageDirectionScenes, "failed", err.Error()
 				pipe.LLMCalls = calls
@@ -221,8 +198,8 @@ func runDirectionGeneration(ctx context.Context, llm port.LLMProvider, pipe *Scr
 	return nil
 }
 
-// RunProcess is the sole v3 entry point. Existing snapshots are accepted only
-// for continuing the same schema/version, never for legacy schema migration.
+// RunProcess is the sole workbench entry point: every run converges on one
+// revalidated blueprint awaiting a single human confirmation.
 func RunProcess(ctx context.Context, llm port.LLMProvider, opts ProcessOpts, on StageProgressFn) (*ScriptPipeline, error) {
 	ctx = WithRunInstruction(ctx, opts.Instruction)
 	if opts.Existing != nil {
@@ -249,30 +226,7 @@ func RunProcess(ctx context.Context, llm port.LLMProvider, opts ProcessOpts, on 
 	if opts.RerunStage != "" {
 		return rerunCurrentStage(ctx, llm, opts, on)
 	}
-	if opts.UntilShots || opts.StopAt == StageGate2 {
-		pipe, err := RunDirectionPhase(ctx, llm, opts, on)
-		if err != nil {
-			return pipe, err
-		}
-		// A direction-only revision still ends as one revalidated blueprint;
-		// it cannot recreate a separate mandatory Gate 1 approval.
-		if err := repairAndRevalidate(ctx, llm, pipe, &opts, "direction", on); err != nil {
-			return pipe, err
-		}
-		pipe.Workflow.AwaitingReview = "blueprint"
-		if err := persistLocalStage(pipe, opts.Artifacts, StageGate2, map[string]any{"decision": "awaiting_blueprint_review"}); err != nil {
-			return pipe, err
-		}
-		return pipe, nil
-	}
-	pipe, err := RunStoryPhase(ctx, llm, opts, on)
-	if err != nil {
-		return pipe, err
-	}
-	if err := repairAndRevalidate(ctx, llm, pipe, &opts, "story", on); err != nil {
-		return pipe, err
-	}
-	return pipe, nil
+	return RunBlueprintPhase(ctx, llm, opts, on)
 }
 
 func prepareNewPipeline(opts ProcessOpts) (*ScriptPipeline, error) {
@@ -366,14 +320,12 @@ func storyStageInput(pipe *ScriptPipeline, opts ProcessOpts, sceneID string) map
 }
 func storyStageOutput(pipe *ScriptPipeline, stage, sceneID string) any {
 	switch stage {
-	case StageStoryGlobal:
-		return map[string]any{"story_map": pipe.StoryMap, "global_beats": pipe.GlobalBeats, "entity_registry": pipe.EntityRegistry}
 	case StageStoryScenes:
-		return pipe.SceneArtifacts[sceneID]
+		return map[string]any{"story_map": pipe.StoryMap, "global_beats": pipe.GlobalBeats, "entity_registry": pipe.EntityRegistry, "scenes": pipe.SceneArtifacts}
 	case StageStoryReview:
 		return pipe.StoryReview
 	case StageDirectionScenes:
-		return map[string]any{"shots": shotsForScene(pipe.ShotList, sceneID), "generation_packages": packagesForScene(pipe.GenPackages, sceneID), "visual_designs": pipe.VisualDesigns}
+		return map[string]any{"shots": pipe.ShotList, "generation_packages": pipe.GenPackages, "visual_designs": pipe.VisualDesigns}
 	case StageDirectionReview:
 		return pipe.AuditReport
 	default:
@@ -381,13 +333,10 @@ func storyStageOutput(pipe *ScriptPipeline, stage, sceneID string) any {
 	}
 }
 func storyProgress(pipe *ScriptPipeline, stage string) int {
-	if stage == StageStoryGlobal {
-		return 10
-	}
 	if stage == StageStoryScenes {
 		return 15 + 25*storySceneCompletion(pipe)/max(len(pipe.SceneIndex), 1)
 	}
-	if stage == StageStoryReview || stage == StageGate1 {
+	if stage == StageStoryReview {
 		return 50
 	}
 	return 90
@@ -443,19 +392,6 @@ func packagesForScene(packs []GenerationPackage, sceneID string) []GenerationPac
 		}
 	}
 	return out
-}
-
-func persistStoryGate(pipe *ScriptPipeline, store ArtifactStore) error {
-	recordLocalStage(pipe, StageGate1, "awaiting_review")
-	if store == nil {
-		return nil
-	}
-	manifest, err := store.PersistRun(pipe, StageGate1, map[string]any{"action": "review"}, PipelineReviewSnapshot(pipe))
-	if err != nil {
-		return err
-	}
-	pipe.ArtifactRuns = append(pipe.ArtifactRuns, *manifest)
-	return nil
 }
 
 // storyLockHash binds the reviewed story snapshot without claiming human approval.
@@ -577,19 +513,16 @@ func rerunCurrentStage(ctx context.Context, llm port.LLMProvider, opts ProcessOp
 		return nil, fmt.Errorf("saved pipeline required for rerun")
 	}
 	switch opts.RerunStage {
-	case StageStoryGlobal, StageStoryScenes, StageStoryReview:
+	case StageStoryScenes, StageStoryReview:
 		pipe := opts.Existing
 		pipe.Workflow.FactsApproved, pipe.Workflow.ShotsApproved, pipe.StoryLockHash = false, false, ""
 		pipe.ShotList, pipe.GenPackages, pipe.AuditReport = nil, nil, nil
-		if opts.RerunStage == StageStoryGlobal {
-			pipe.StoryMap, pipe.EntityRegistry, pipe.SceneArtifacts = nil, nil, map[string]*SceneArtifact{}
-		}
 		if opts.RerunStage != StageStoryReview {
 			for _, sc := range selectPipelineScenes(pipe, opts.OnlySceneIDs) {
 				delete(pipe.SceneArtifacts, sc.SceneID)
 			}
 		}
-		return RunStoryPhase(ctx, llm, opts, on)
+		return RunBlueprintPhase(ctx, llm, opts, on)
 	case StageDirectionScenes, StageDirectionReview:
 		pipe := opts.Existing
 		if opts.RerunStage == StageDirectionScenes {
@@ -598,9 +531,9 @@ func rerunCurrentStage(ctx context.Context, llm port.LLMProvider, opts ProcessOp
 			}
 		}
 		pipe.Workflow.ShotsApproved, pipe.AuditReport = false, nil
-		return RunDirectionPhase(ctx, llm, opts, on)
+		return RunBlueprintPhase(ctx, llm, opts, on)
 	default:
-		return nil, fmt.Errorf("unknown v3 stage %q; old R0-R7 stages are not supported", opts.RerunStage)
+		return nil, fmt.Errorf("unknown stage %q; old R0-R7 stages are not supported", opts.RerunStage)
 	}
 }
 

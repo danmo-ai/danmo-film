@@ -271,13 +271,13 @@ func ProfilesToAny(profiles []LLMProfile) []any {
 }
 
 // DefaultLLMContextWindow returns providers.llm_default_context_window.
-// Fallback is the post-2025 mainstream floor (256k).
+// Fallback is the flagship million-context floor.
 func DefaultLLMContextWindow(s Settings) int {
 	n := s.Int("providers", "llm_default_context_window")
 	if n > 0 {
 		return n
 	}
-	return 256_000
+	return 1_000_000
 }
 
 // DefaultLLMMaxOutputTokens returns providers.llm_default_max_output_tokens.

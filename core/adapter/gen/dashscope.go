@@ -433,9 +433,9 @@ func bareOmniModel(profileRef string) string {
 }
 
 // buildWan3OmniPayload maps the typed group onto Wan 3.0 input.media + parameters.
-// Only the verified reference_image/video/audio branch is used: source_video
-// extension maps to reference_video. Unverified temporal frame mappings fail
-// loud instead of masquerading as reference_image.
+// Verified media types: first_frame/last_frame (temporal frames, exclusive with
+// reference_*), reference_image/video/audio, source_video extension via
+// reference_video. Unverified combinations fail loud.
 func (p *DashScopeProvider) buildWan3OmniPayload(model string, req port.OmniVideoRequest) (map[string]any, error) {
 	prompt := strings.TrimSpace(req.ScenePrompt)
 	if prompt == "" {
@@ -454,15 +454,27 @@ func (p *DashScopeProvider) buildWan3OmniPayload(model string, req port.OmniVide
 	}
 	input := map[string]any{"prompt": prompt}
 	media := make([]map[string]any, 0, len(req.References)+1)
-	nImage, nVideo, nAudio := 0, 0, 0
+	nImage, nVideo, nAudio, nFirst, nLast := 0, 0, 0, 0, 0
 	for _, ref := range req.References {
-		switch ref.Role {
-		case "start_frame", "end_frame":
-			return nil, fmt.Errorf("wan3.0 %s mapping is not verified in this adapter; reference_image is not a substitute for a temporal frame", ref.Role)
-		}
 		url := p.resolveStage(ref.AssetRef)
 		if url == "" {
 			return nil, fmt.Errorf("wan3.0 reference %q not staged", ref.AssetRef)
+		}
+		switch ref.Role {
+		case "start_frame":
+			if ref.Kind != "image" {
+				return nil, fmt.Errorf("wan3.0 start_frame must be an image, got %q", ref.Kind)
+			}
+			nFirst++
+			media = append(media, map[string]any{"type": "first_frame", "url": url})
+			continue
+		case "end_frame":
+			if ref.Kind != "image" {
+				return nil, fmt.Errorf("wan3.0 end_frame must be an image, got %q", ref.Kind)
+			}
+			nLast++
+			media = append(media, map[string]any{"type": "last_frame", "url": url})
+			continue
 		}
 		switch ref.Kind {
 		case "image":
@@ -477,6 +489,15 @@ func (p *DashScopeProvider) buildWan3OmniPayload(model string, req port.OmniVide
 		default:
 			return nil, fmt.Errorf("wan3.0 unsupported reference kind %q", ref.Kind)
 		}
+	}
+	if nFirst > 1 || nLast > 1 {
+		return nil, fmt.Errorf("wan3.0 accepts at most one first_frame and one last_frame (got %d/%d)", nFirst, nLast)
+	}
+	if nLast > 0 && nFirst == 0 {
+		return nil, fmt.Errorf("wan3.0 last_frame requires a first_frame; end-only keyframing is not supported")
+	}
+	if (nFirst > 0 || nLast > 0) && (nImage > 0 || nVideo > 0 || nAudio > 0) {
+		return nil, fmt.Errorf("wan3.0 first_frame/last_frame are exclusive with reference_image/video/audio; split the group or drop the frames explicitly")
 	}
 	if nImage > 10 || nVideo > 5 || nAudio > 5 {
 		return nil, fmt.Errorf("wan3.0 reference limits exceeded (images %d/10, videos %d/5, audios %d/5); split the group explicitly", nImage, nVideo, nAudio)

@@ -100,44 +100,9 @@ These are cross-language semantic rules, not keyword filters. Judge meaning.
 - No duplication across fields: if a fact belongs to looks or a scene, remove it from identity fields rather than paraphrasing it.
 - If evidence does not support a field, leave it empty. Do not invent visual details to make a prompt richer.`
 
-const GlobalSkeletonSystem = `You produce a whole-episode story skeleton, not shots or generation prompts.
-Return JSON matching GlobalSkeletonDTO exactly:
-` + globalSkeletonShape + `
-Preserve verbatim script facts and deterministic scene IDs. Use existing catalog IDs only for unique matches. Missing appearance is unknown, never canon. global_beats must reference deterministic scene IDs. Explicitly separate hypotheses and open questions. Emit only these keys; never add wrapper objects or extra fields.
-` + entitySemanticOwnershipContract
-
-const SceneSkeletonSystem = `You produce one scene's story facts and narrative beats in a single SceneSkeletonDTO response.
-Return JSON matching SceneSkeletonDTO exactly:
-` + sceneSkeletonShape + `
-Do not write shots, visual prompts or production proposals. Facts must be explicit/implied/unknown. Dialogue occurrences preserve exact script text, speaker ID, evidence lines and quote. Every beat references source lines and occurrence IDs; do not re-segment the source. Emit only these keys; "evidence" is one object (never a string or array).
-Scene actions, objectives, locations, and temporary states belong in scene facts, never in character identity fields. Keep the entity registry semantically clean when referencing it.`
-
 const sceneDirectionShape = `{"visual_designs":[{"entity_id":"char_xxx|loc_xxx","look_id":"","label":"","body":"","basis":"explicit|implied|unknown"}],"shot_designs":[{"shot_id":"SH_S001_01","narrative_purpose":"","shot_size":"wide|medium|close|extreme_close","camera_angle":"","camera_movement":"explicit movement or static","composition":"","duration_sec":6,"location_id":"loc_xxx","location_look_id":"","source_beat_ids":["S001_B01"],"cast_bindings":[{"character_id":"char_xxx","look_id":""}],"prop_ids":["el_xxx"],"start_state":"","end_state":"","visual_action":"","dialogue_lines":[{"occurrence_id":"S001_D01","text":"verbatim script line","speaker_id":"char_xxx","delivery":"on_camera|offscreen|reaction","start_sec":0,"end_sec":0}]}],"shot_execution":[{"shot_id":"SH_S001_01","performance_plans":[{"character_id":"char_xxx","start_pose":"","end_pose":"","gaze_target":"","start_expression":"","end_expression":"","hand_prop_action":"","action_beats":[{"start_sec":0,"end_sec":1.5,"action":"","micro_action":"","expression":""}]}],"lighting":{"motivated_source":"","direction":"","quality":"","color":"","continuity_ref":"","change":""},"audio":{"mode":"native_audio|post_tts_lipsync_pending|silent","ambience":""}}],"generation_packages":[{"shot_id":"SH_S001_01","keyframe_prompt":"","start_visual":"","end_visual":"","video_prompt":"","audio_prompt":"","negative_prompt":""}]}`
 
-const SceneDirectionSystem = `You are the scene director. Return one SceneDirectionDTO for one scene: visual_designs, shot_designs, shot_execution, generation_packages.
-Return JSON matching SceneDirectionDTO exactly (one shot_designs row and one shot_execution row and one generation_packages row per shot, in the same shot order):
-` + sceneDirectionShape + `
-Gate1 story, exact dialogue text/speakers, entity IDs and beats are immutable. Propose only visual/production choices. Cover every beat by referencing its beat ID in source_beat_ids. Bind cast and locations to exact entity/look IDs in cast_bindings. shot_execution carries performance_plans, a lighting object and an audio object with mode native_audio/post_tts_lipsync_pending/silent. generation_packages carries the static start frame, tail frame, start-to-end motion/camera, sound and negative prompt. Locations are environment-only. Never invent new plot. Emit only these keys; never flatten shot_execution into poses/gaze/micro_actions or packages into start_frame/tail_frame.`
-
-func RunGlobalSkeleton(ctx context.Context, llm port.LLMProvider, model string, pipe *ScriptPipeline, roster *ExistingRoster, on StageProgressFn) (int, error) {
-	emit(on, StageStoryGlobal, "", "global_skeleton", 10)
-	user := storyMapPrompt(pipe, roster)
-	data, calls, err := invokeJSON(ctx, llm, model, GlobalSkeletonSystem, appendRunInstruction(ctx, user), StageStoryGlobal, tokenBudget(6000), func(data map[string]any) error {
-		if asString(data["logline"]) == "" {
-			return fmt.Errorf("logline required")
-		}
-		if len(asMaps(data["characters"])) == 0 {
-			return fmt.Errorf("characters required")
-		}
-		return nil
-	})
-	if err != nil {
-		return calls, err
-	}
-	var draft GlobalSkeletonDTO
-	if err := decodeDTO(data, &draft); err != nil {
-		return calls, err
-	}
+func applyGlobalSkeletonDraft(pipe *ScriptPipeline, draft *GlobalSkeletonDTO, roster *ExistingRoster) {
 	pipe.StoryMap = &StoryMap{ArtifactID: "STORY_GLOBAL", ArtifactVersion: pipe.VersionID, Genre: draft.Genre, Logline: draft.Logline, CoreConflict: draft.CoreConflict, Mood: draft.Mood, StyleAnchor: draft.StyleAnchor, CharacterArc: draft.CharacterArc, Hypotheses: draft.Hypotheses, OpenQuestions: draft.OpenQuestions, ReviewStatus: ReviewPending}
 	pipe.GlobalBeats = draft.GlobalBeats
 	pipe.EntityRegistry = &EntityRegistry{ArtifactVersion: pipe.VersionID, Characters: draft.Characters, Locations: draft.Locations}
@@ -146,26 +111,6 @@ func RunGlobalSkeleton(ctx context.Context, llm port.LLMProvider, model string, 
 	RematchRegistryToExistingRoster(pipe, roster)
 	NormalizeEntityRegistry(pipe.EntityRegistry, NormalizeLocale(pipe.Locale))
 	pipe.StoryMap.Characters, pipe.StoryMap.Locations = pipe.EntityRegistry.Characters, pipe.EntityRegistry.Locations
-	return calls, nil
-}
-
-func RunSceneSkeleton(ctx context.Context, llm port.LLMProvider, model string, pipe *ScriptPipeline, scene SceneIndexEntry, on StageProgressFn) (int, error) {
-	emit(on, StageStoryScenes, scene.SceneID, "scene_skeleton", 30)
-	user := sceneSkeletonPrompt(pipe, scene)
-	data, calls, err := invokeJSON(ctx, llm, model, SceneSkeletonSystem, appendRunInstruction(ctx, user), StageStoryScenes+"_"+scene.SceneID, tokenBudget(16000), func(data map[string]any) error {
-		if len(asMaps(data["beats"])) == 0 {
-			return fmt.Errorf("beats required")
-		}
-		return nil
-	})
-	if err != nil {
-		return calls, err
-	}
-	var draft SceneSkeletonDTO
-	if err := decodeDTO(data, &draft); err != nil {
-		return calls, err
-	}
-	return applySceneSkeletonDraft(pipe, scene, &draft, data)
 }
 
 func applySceneSkeletonDraft(pipe *ScriptPipeline, scene SceneIndexEntry, draft *SceneSkeletonDTO, data map[string]any) (int, error) {
@@ -258,55 +203,6 @@ func buildContinuitySceneStates(pipe *ScriptPipeline) []ContinuityState {
 	return states
 }
 
-func RunSceneDirection(ctx context.Context, llm port.LLMProvider, model string, pipe *ScriptPipeline, scene SceneIndexEntry, opts ProcessOpts, on StageProgressFn) (int, error) {
-	emit(on, StageDirectionScenes, scene.SceneID, "scene_direction", 70)
-	art := pipe.SceneArtifacts[scene.SceneID]
-	if art == nil || art.Breakdown == nil || art.Analysis == nil {
-		return 0, fmt.Errorf("scene skeleton %s missing", scene.SceneID)
-	}
-	user := sceneDirectionPrompt(pipe, scene, opts)
-	data, calls, err := invokeJSON(ctx, llm, model, SceneDirectionSystem, appendRunInstruction(ctx, user), StageDirectionScenes+"_"+scene.SceneID, tokenBudget(14000), func(data map[string]any) error {
-		if len(asMaps(data["shot_designs"])) == 0 {
-			return fmt.Errorf("shot_designs required")
-		}
-		if len(asMaps(data["generation_packages"])) == 0 {
-			return fmt.Errorf("generation_packages required")
-		}
-		return nil
-	})
-	if err != nil {
-		return calls, err
-	}
-	var draft SceneDirectionDTO
-	if err := decodeDTO(data, &draft); err != nil {
-		return calls, err
-	}
-	shots, packs, err := ApplySceneDirection(pipe, scene.SceneID, draft, opts)
-	if err != nil {
-		return calls, err
-	}
-	removeSceneDirection(pipe, scene.SceneID)
-	pipe.ShotList = mergeShotListsBySceneOrder(pipe.SceneIndex, pipe.ShotList, shots)
-	pipe.GenPackages = mergeGenPackagesByShotOrder(pipe.ShotList, pipe.GenPackages, packs)
-	for _, design := range draft.VisualDesigns {
-		if design.EntityID == "" || design.LookID == "" {
-			continue
-		}
-		design.ArtifactVersion = pipe.VersionID
-		replaced := false
-		for i := range pipe.VisualDesigns {
-			if pipe.VisualDesigns[i].EntityID == design.EntityID && pipe.VisualDesigns[i].LookID == design.LookID {
-				pipe.VisualDesigns[i] = design
-				replaced = true
-			}
-		}
-		if !replaced {
-			pipe.VisualDesigns = append(pipe.VisualDesigns, design)
-		}
-	}
-	return calls, nil
-}
-
 func ApplySceneDirection(pipe *ScriptPipeline, sceneID string, draft SceneDirectionDTO, opts ProcessOpts) ([]ShotListItem, []GenerationPackage, error) {
 	art := pipe.SceneArtifacts[sceneID]
 	if art == nil || art.Analysis == nil || art.Breakdown == nil {
@@ -376,6 +272,11 @@ func ApplySceneDirection(pipe *ScriptPipeline, sceneID string, draft SceneDirect
 		if len(sh.DialogueLines) == 0 && strings.TrimSpace(ex.Audio.Ambience) == "" {
 			sh.AudioPlan.Mode = "silent"
 		}
+		// A bound ambience asset is a production decision, not LLM output:
+		// carry it across direction regeneration of the same shot.
+		if prev := shotByID(pipe, sh.ShotID); prev != nil && prev.AudioPlan != nil {
+			sh.AudioPlan.AmbienceAssetRef = prev.AudioPlan.AmbienceAssetRef
+		}
 		applyShotContinuityBindings(pipe, &sh)
 		pack, ok := packByShot[sh.ShotID]
 		if !ok {
@@ -432,14 +333,6 @@ func RunDirectionAudit(ctx context.Context, llm port.LLMProvider, model string, 
 	}
 	pipe.AuditReport = &AuditReport{ArtifactID: "DIRECTION_REVIEW_" + pipe.VersionID, SourceVersionID: pipe.VersionID, Issues: auditIssues(data, "DIR"), ReviewStatus: ReviewPending}
 	return calls, nil
-}
-
-func sceneSkeletonPrompt(pipe *ScriptPipeline, scene SceneIndexEntry) string {
-	return fmt.Sprintf("Global skeleton:\n%s\nScene source and IDs:\n%s\nContinuity state:\n%s\nReturn SceneSkeletonDTO.%s", mustJSON(map[string]any{"story": pipe.StoryMap, "global_beats": pipe.GlobalBeats, "registry": pipe.EntityRegistry}), mustJSON(map[string]any{"scene": scene, "numbered_text": numberedSlice(pipe.SourceDocument.Lines, scene.SourceStartLine, scene.SourceEndLine)}), formatCurrentSceneState(pipe, scene.SceneID), localeBlock(pipe.Locale))
-}
-
-func sceneDirectionPrompt(pipe *ScriptPipeline, scene SceneIndexEntry, opts ProcessOpts) string {
-	return fmt.Sprintf("Story lock: %s\nLocked global story:\n%s\nLocked scene facts and beats:\n%s\nExisting catalog and visual proposals:\n%s\nSource:\n%s\nDuration target %.1fs; preferred shot %.1fs; maximum %.1fs.%s", pipe.StoryLockHash, mustJSON(pipe.StoryMap), mustJSON(pipe.SceneArtifacts[scene.SceneID]), mustJSON(map[string]any{"registry": pipe.EntityRegistry, "visual_designs": pipe.VisualDesigns}), numberedSlice(pipe.SourceDocument.Lines, scene.SourceStartLine, scene.SourceEndLine), durationOr(opts.TargetDurationSec, 60), durationOr(opts.SegmentDurationSec, 8), durationOr(opts.MaxClipSec, 15), localeBlock(pipe.Locale))
 }
 
 func storyAuditPrompt(pipe *ScriptPipeline) string {

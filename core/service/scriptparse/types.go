@@ -508,12 +508,14 @@ type AuditReport struct {
 }
 
 type WorkflowState struct {
-	Stage          string `json:"stage"`                     // source|story_global|story_scenes|story_review|gate1|direction_scenes|direction_review|gate2|completed
+	Stage          string `json:"stage"`                     // source|story_scenes|story_review|direction_scenes|direction_review|blueprint|completed
 	Status         string `json:"status"`                    // queued|running|awaiting_review|repairing|failed|completed
-	AwaitingReview string `json:"awaiting_review,omitempty"` // facts|shots
-	FactsApproved  bool   `json:"facts_approved"`
-	ShotsApproved  bool   `json:"shots_approved"`
-	Error          string `json:"error,omitempty"`
+	AwaitingReview string `json:"awaiting_review,omitempty"` // blueprint only: one human confirmation binds both layers
+	// Internal technical locks set together by the single blueprint approval;
+	// they drive dependency invalidation, never separate human gates.
+	FactsApproved bool `json:"facts_approved"`
+	ShotsApproved bool `json:"shots_approved"`
+	Error         string `json:"error,omitempty"`
 }
 
 type SceneChange struct {
@@ -531,12 +533,11 @@ const (
 	ReviewObsolete      = "obsolete"
 )
 
-// Workflow stages: only human gates and the terminal state are constants.
-// All generation stages are the v3 names declared in two_phase.go.
+// Workflow stages: the single human checkpoint and the terminal state.
+// Generation stages are declared in two_phase.go.
 const (
-	StageGate1 = "gate1"
-	StageGate2 = "gate2"
-	StageDone  = "completed"
+	StageBlueprint = "blueprint"
+	StageDone      = "completed"
 )
 
 const PipelineSchemaVersion = "3.0"

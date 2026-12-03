@@ -217,9 +217,9 @@ func (p *LTXProvider) buildLTXOmniPayload(model string, req port.OmniVideoReques
 			}
 			startFrame = p.resolveStage(ref.AssetRef)
 		case "end_frame":
-			return "", nil, fmt.Errorf("ltx 2.5 does not declare end-frame support; end_frame cannot be dropped")
+			return "", nil, fmt.Errorf("ltx 2.5 image-to-video accepts exactly one start image (verified); end-frame control is unsupported and end_frame cannot be dropped")
 		case "source_video":
-			return "", nil, fmt.Errorf("ltx 2.5 does not declare source-video extension support; use video_extend only on a verified model")
+			return "", nil, fmt.Errorf("ltx 2.5 has no source-video extension endpoint (Extend/Retake remain on 2.3); use video_extend only on a verified model")
 		default:
 			// Look/location/entity references have no verified image_uri meaning.
 			// Never silently turn an ordinary reference into a temporal first frame.

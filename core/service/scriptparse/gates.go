@@ -5,21 +5,21 @@ import (
 	"strings"
 )
 
-func ApproveFacts(pipe *ScriptPipeline) error {
+// approveStoryTechnical is the internal story lock step of the single blueprint
+// approval. The human decision and hash binding happen in
+// ApproveProductionBlueprint; this function only verifies content readiness.
+func approveStoryTechnical(pipe *ScriptPipeline) error {
 	if err := requireCurrentPipeline(pipe); err != nil {
 		return err
 	}
-	if pipe.Workflow.FactsApproved || pipe.Workflow.AwaitingReview != "facts" {
-		return fmt.Errorf("facts gate is not awaiting review")
-	}
 	if pipe.StoryMap == nil || len(pipe.SceneArtifacts) == 0 {
-		return fmt.Errorf("pipeline incomplete for facts approval")
+		return fmt.Errorf("pipeline incomplete for story lock")
 	}
 	if pipe.StoryReview == nil || !pipe.StoryReview.Reviewed {
 		return fmt.Errorf("independent story review required")
 	}
 	LintPipeline(pipe)
-	if err := gate1Blockers(pipe); err != nil {
+	if err := storyBlockers(pipe); err != nil {
 		return err
 	}
 	lock, err := storyLockHash(pipe)
@@ -27,8 +27,7 @@ func ApproveFacts(pipe *ScriptPipeline) error {
 		return err
 	}
 	pipe.StoryLockHash = lock
-	pipe.Workflow.FactsApproved, pipe.Workflow.AwaitingReview = true, ""
-	pipe.Workflow.Status, pipe.Workflow.Stage, pipe.Workflow.Error = "completed", StageGate1, ""
+	pipe.Workflow.FactsApproved = true
 	pipe.StoryMap.ReviewStatus, pipe.StoryReview.ReviewStatus = ReviewApproved, ReviewApproved
 	if pipe.Continuity != nil {
 		pipe.Continuity.ReviewStatus = ReviewApproved
@@ -53,64 +52,20 @@ func ApproveFacts(pipe *ScriptPipeline) error {
 			pipe.EntityRegistry.Props[i].ReviewStatus = ReviewApproved
 		}
 	}
-	recordLocalStage(pipe, StageGate1, "completed")
 	return nil
 }
 
-func RejectFacts(pipe *ScriptPipeline) error {
-	if pipe == nil || pipe.StoryMap == nil {
-		return fmt.Errorf("pipeline incomplete for facts rejection")
-	}
-	if pipe.Workflow.AwaitingReview != "facts" {
-		return fmt.Errorf("facts gate is not awaiting review")
-	}
-	pipe.Workflow.FactsApproved, pipe.Workflow.AwaitingReview = false, "facts"
-	pipe.Workflow.Stage, pipe.Workflow.Status = StageGate1, "rejected"
-	pipe.StoryMap.ReviewStatus = ReviewRejected
-	if pipe.Continuity != nil {
-		pipe.Continuity.ReviewStatus = ReviewRejected
-	}
-	for _, art := range pipe.SceneArtifacts {
-		art.ReviewStatus = ReviewRejected
-	}
-	recordLocalStage(pipe, StageGate1, "rejected")
-	return nil
-}
-
-func RejectShots(pipe *ScriptPipeline) error {
-	if pipe == nil || len(pipe.ShotList) == 0 {
-		return fmt.Errorf("shots not ready for rejection")
-	}
-	if pipe.Workflow.AwaitingReview != "shots" {
-		return fmt.Errorf("shots gate is not awaiting review")
-	}
-	pipe.Workflow.ShotsApproved, pipe.Workflow.AwaitingReview = false, "shots"
-	pipe.Workflow.Stage, pipe.Workflow.Status = StageGate2, "rejected"
-	for i := range pipe.ShotList {
-		pipe.ShotList[i].ReviewStatus = ReviewRejected
-	}
-	for i := range pipe.GenPackages {
-		pipe.GenPackages[i].ReviewStatus = ReviewRejected
-	}
-	if pipe.AuditReport != nil {
-		pipe.AuditReport.ReviewStatus = ReviewRejected
-	}
-	recordLocalStage(pipe, StageGate2, "rejected")
-	return nil
-}
-
-func ApproveShots(pipe *ScriptPipeline) error {
+// approveDirectionTechnical is the internal direction lock step of the same
+// blueprint approval; it finalizes the episode exit and completes the workflow.
+func approveDirectionTechnical(pipe *ScriptPipeline) error {
 	if err := requireCurrentPipeline(pipe); err != nil {
 		return err
 	}
-	if pipe.Workflow.ShotsApproved || pipe.Workflow.AwaitingReview != "shots" {
-		return fmt.Errorf("shots gate is not awaiting review")
-	}
 	if !pipe.Workflow.FactsApproved || pipe.StoryLockHash == "" || len(pipe.ShotList) == 0 {
-		return fmt.Errorf("shots not ready for approval")
+		return fmt.Errorf("shots not ready for the direction lock")
 	}
 	LintPipeline(pipe)
-	if err := gate2Blockers(pipe); err != nil {
+	if err := directionBlockers(pipe); err != nil {
 		return err
 	}
 	exit, err := FinalizeEpisodeExit(pipe)
@@ -119,7 +74,7 @@ func ApproveShots(pipe *ScriptPipeline) error {
 	}
 	pipe.EpisodeExit = exit
 	pipe.Workflow.ShotsApproved, pipe.Workflow.AwaitingReview = true, ""
-	pipe.Workflow.Status, pipe.Workflow.Stage = "completed", StageDone
+	pipe.Workflow.Status, pipe.Workflow.Stage, pipe.Workflow.Error = "completed", StageDone, ""
 	for i := range pipe.ShotList {
 		pipe.ShotList[i].ReviewStatus = ReviewApproved
 	}
@@ -129,14 +84,14 @@ func ApproveShots(pipe *ScriptPipeline) error {
 	if pipe.AuditReport != nil {
 		pipe.AuditReport.ReviewStatus = ReviewApproved
 	}
-	// Gate 2 approves model-independent production facts only. ShotGroup
+	// The blueprint locks model-independent production facts only. ShotGroup
 	// compilation (typed OmniVideoRequest) belongs to the media phase and
-	// consumes exactly this lock; legacy per-shot render plans are removed.
-	recordLocalStage(pipe, StageGate2, "completed")
+	// consumes exactly this lock.
+	recordLocalStage(pipe, StageBlueprint, "completed")
 	return nil
 }
 
-func gate1Blockers(pipe *ScriptPipeline) error {
+func storyBlockers(pipe *ScriptPipeline) error {
 	var issues []string
 	for _, sc := range pipe.SceneIndex {
 		art := pipe.SceneArtifacts[sc.SceneID]
@@ -178,7 +133,7 @@ func shotByID(pipe *ScriptPipeline, shotID string) *ShotListItem {
 	return nil
 }
 
-func gate2Blockers(pipe *ScriptPipeline) error {
+func directionBlockers(pipe *ScriptPipeline) error {
 	var issues []string
 	if directionNeedsReview(pipe, ProcessOpts{}) && (pipe.AuditReport == nil || pipe.AuditReport.SourceVersionID != pipe.VersionID) {
 		issues = append(issues, "fresh risk-triggered direction review required")

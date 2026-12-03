@@ -45,8 +45,7 @@ type ProcessPreviewOpts struct {
 	Existing           *ScriptPipeline
 	ExistingRoster     *ExistingRoster
 	ContinuityBridge   *ContinuityBridge
-	StopAt             string
-	UntilShots         bool
+	ReviewOnly         bool
 	TargetDurationSec  float64
 	SegmentDurationSec float64
 	MaxClipSec         float64
@@ -56,6 +55,9 @@ type ProcessPreviewOpts struct {
 	Instruction        string
 }
 
+// BuildProcessPreview mirrors RunBlueprintPhase exactly: one episode story
+// bundle call, one story review, one episode direction bundle call and one
+// direction review, plus at most one repair round per bundle.
 func BuildProcessPreview(opts ProcessPreviewOpts) (*ProcessPreview, error) {
 	pipe := opts.Existing
 	var err error
@@ -74,43 +76,28 @@ func BuildProcessPreview(opts ProcessPreviewOpts) (*ProcessPreview, error) {
 	ctx := WithRunInstruction(context.Background(), opts.Instruction)
 	var calls []PreviewCall
 	add := func(stage, label, system, user string) {
-		id := stage
-		if len(opts.OnlySceneIDs) == 1 && (stage == StageStoryScenes || stage == StageDirectionScenes) {
-			id += "_" + opts.OnlySceneIDs[0]
-		}
-		calls = append(calls, PreviewCall{ID: id, Stage: stage, Label: label, System: system, User: appendRunInstruction(ctx, user), MaxCalls: 2})
+		calls = append(calls, PreviewCall{ID: stage, Stage: stage, Label: label, System: system, User: appendRunInstruction(ctx, user), MaxCalls: 2})
 	}
-	direction := opts.UntilShots || opts.StopAt == StageGate2 || opts.RerunStage == StageDirectionScenes || opts.RerunStage == StageDirectionReview
-	kind := "parse_to_facts"
-	if direction {
-		kind = "parse_to_shots"
-	}
-	if !direction && ((pipe.StoryMap == nil && opts.RerunStage != StageStoryScenes && opts.RerunStage != StageStoryReview) || opts.RerunStage == StageStoryGlobal || opts.StopAt == StageGate1) {
-		add(StageStoryGlobal, "Global skeleton / 全局骨架", GlobalSkeletonSystem, storyMapPrompt(pipe, opts.ExistingRoster))
-	}
-	if direction {
-		if opts.RerunStage != StageDirectionReview {
-			for _, sc := range selectPipelineScenes(pipe, opts.OnlySceneIDs) {
-				if opts.RerunStage != "" || len(pipe.ShotList) == 0 {
-					add(StageDirectionScenes, "Scene direction / 场景导演 · "+sc.SceneID, SceneDirectionSystem, sceneDirectionPrompt(pipe, sc, ProcessOpts{TargetDurationSec: opts.TargetDurationSec, SegmentDurationSec: opts.SegmentDurationSec, MaxClipSec: opts.MaxClipSec}))
-				}
+	directionRerun := opts.RerunStage == StageDirectionScenes || opts.RerunStage == StageDirectionReview
+	selected := selectPipelineScenes(pipe, opts.OnlySceneIDs)
+	if !directionRerun && !opts.ReviewOnly {
+		pending := make([]SceneIndexEntry, 0, len(selected))
+		for _, scene := range selected {
+			art := pipe.SceneArtifacts[scene.SceneID]
+			if art == nil || art.Breakdown == nil || art.Analysis == nil {
+				pending = append(pending, scene)
 			}
 		}
-		if directionNeedsReview(pipe, ProcessOpts{Instruction: opts.Instruction}) {
-			add(StageDirectionReview, "Risk-triggered director review / 按需导演审校", "Independent director review", directionAuditPrompt(pipe))
+		if len(pending) > 0 || pipe.StoryMap == nil {
+			add(StageStoryScenes, "Episode story bundle / 整集故事包", episodeStorySystem, episodeStoryPrompt(pipe, pending, opts.ExistingRoster, pipe.StoryMap == nil))
 		}
-	} else {
-		if opts.RerunStage != StageStoryGlobal && opts.RerunStage != StageStoryReview {
-			for _, sc := range selectPipelineScenes(pipe, opts.OnlySceneIDs) {
-				art := pipe.SceneArtifacts[sc.SceneID]
-				if art == nil || art.Breakdown == nil || art.Analysis == nil || opts.RerunStage == StageStoryScenes || opts.StopAt == StageGate1 {
-					add(StageStoryScenes, "Scene skeleton / 场景骨架 · "+sc.SceneID, SceneSkeletonSystem, sceneSkeletonPrompt(pipe, sc))
-				}
-			}
-		}
-		if opts.RerunStage != StageStoryGlobal && opts.RerunStage != StageStoryScenes {
-			add(StageStoryReview, "Independent story review / 独立故事审校", "Independent whole-story editor", storyAuditPrompt(pipe))
-		}
+		add(StageStoryReview, "Independent story review / 独立故事审校", "Independent whole-story editor", storyAuditPrompt(pipe))
+	}
+	if !opts.ReviewOnly && opts.RerunStage != StageDirectionReview && len(selected) > 0 {
+		add(StageDirectionScenes, "Episode direction bundle / 整集导演包", episodeDirectionSystem, episodeDirectionPrompt(pipe, selected, ProcessOpts{TargetDurationSec: opts.TargetDurationSec, SegmentDurationSec: opts.SegmentDurationSec, MaxClipSec: opts.MaxClipSec}))
+	}
+	if opts.ReviewOnly || opts.RerunStage == StageDirectionReview || directionNeedsReview(pipe, ProcessOpts{Instruction: opts.Instruction}) || pipe.AuditReport == nil {
+		add(StageDirectionReview, "Director review / 导演审校", "Independent director review", directionAuditPrompt(pipe))
 	}
 	maxCalls := 0
 	for _, call := range calls {
@@ -120,7 +107,7 @@ func BuildProcessPreview(opts ProcessPreviewOpts) (*ProcessPreview, error) {
 	if opts.ExistingRoster != nil {
 		blocks = append(blocks, PreviewBlock{ID: "roster", Label: "Project roster / 项目目录", Source: "existing_roster", Content: string(mustJSON(opts.ExistingRoster))})
 	}
-	return &ProcessPreview{ContractVersion: "film-run-preview-v3", Kind: kind, SourceHash: pipe.SourceHash,
+	return &ProcessPreview{ContractVersion: "film-run-preview-v3", Kind: "parse_to_blueprint", SourceHash: pipe.SourceHash,
 		Blocks: blocks,
 		Calls:  calls, Policy: PreviewPolicy{MinCalls: len(calls), MaxCalls: maxCalls, AllowRepair: true, MaxRepairs: 1, NoAutoCommit: true}, LastError: pipe.Workflow.Error, ResumeStage: opts.RerunStage}, nil
 }

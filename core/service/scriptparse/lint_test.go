@@ -38,7 +38,7 @@ func TestLintPipelineProtagonistAndClamp(t *testing.T) {
 		ShotList: []ShotListItem{
 			{ShotID: "sh1", SceneID: "S001", SourceBeatIDs: []string{"b1", "missing"}},
 		},
-		Workflow: WorkflowState{Stage: StageGate1},
+		Workflow: WorkflowState{Stage: StageBlueprint},
 	}
 	findings := LintPipeline(pipe)
 	if len(findings) == 0 {

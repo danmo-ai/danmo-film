@@ -1,12 +1,12 @@
 package scriptparse
 
-// v4 production authority: locked_script → three layers (global facts, scene
-// skeleton, direction) → Gate 1 / Gate 2, persisted as per-entity artifacts/v4
-// files with SQLite holding only indexes, workflow state and pointers. This
-// file never talks to generation providers; media execution is a later phase.
+// v4 production authority: locked_script → episode story bundle → scene
+// direction bundle → one blueprint confirmation, persisted as per-entity
+// artifacts/v4 files with SQLite holding only indexes, workflow state and
+// pointers. This file never talks to generation providers; media execution is
+// a later phase.
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -48,13 +48,13 @@ func NewProductionService(workspace string, v4 port.V4Store, projects port.Proje
 type ProductionRunOptions struct {
 	Model             string
 	Locale            string
-	StopAt            string // story gate (default) or direction
 	OnlySceneIDs      []string
 	TargetDurationSec float64
 	PreferredShotSec  float64
 	MaxShotSec        float64
 	Instruction       string
-	ReviewOnly        bool // direction: fresh risk review of carried shots, no scene LLM calls
+	ReviewOnly        bool // fresh risk review of carried shots, no scene LLM calls
+	RerunStage        string
 }
 
 // ArtifactInventoryItem is one immutable artifact pointer row for the
@@ -289,221 +289,8 @@ func (s *ProductionService) StartProduction(episodeID string) (*ProductionSnapsh
 	return s.snapshot(agg)
 }
 
-// RunStoryLayer re-reads the lock by ID/hash, re-runs the deterministic
-// Preprocess and executes the existing global/scene/review stages. It stops at
-// Gate 1 awaiting human story lock.
-func (s *ProductionService) RunStoryLayer(ctx context.Context, episodeID string, opts ProductionRunOptions) (*ProductionSnapshot, error) {
-	agg, pipe, err := s.prepareRun(episodeID, opts)
-	if err != nil {
-		return nil, err
-	}
-	if pipe.Workflow.FactsApproved {
-		return s.snapshot(agg)
-	}
-	status := "story_running"
-	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, agg.Revision, status, nil, "", ""); err != nil {
-		return nil, err
-	}
-	roster, err := s.seriesRoster(agg.SeriesID, episodeID)
-	if err != nil {
-		return nil, err
-	}
-	bridge, err := s.previousExit(agg.SeriesID, episodeID)
-	if err != nil {
-		return nil, err
-	}
-	pipe.ContinuityBridge = bridge
-	_, runErr := RunStoryPhase(ctx, s.LLM, ProcessOpts{
-		Existing: pipe, ScriptText: pipe.SourceDocument.Text, Title: pipe.Title,
-		Model: opts.Model, Locale: opts.Locale,
-		ExistingRoster: roster, Artifacts: s.engine,
-		OnlySceneIDs: opts.OnlySceneIDs, StopAt: opts.StopAt,
-		TargetDurationSec: opts.TargetDurationSec, SegmentDurationSec: opts.PreferredShotSec, MaxClipSec: opts.MaxShotSec,
-		Instruction: opts.Instruction,
-	}, nil)
-	if err := s.persistAfterRun(agg, pipe, runErr); err != nil {
-		return nil, err
-	}
-	if runErr != nil {
-		return nil, runErr
-	}
-	if pipe.Workflow.AwaitingReview == "facts" {
-		if err := s.publishStoryLayer(agg, pipe, opts.Model); err != nil {
-			return nil, err
-		}
-	}
-	return s.GetProduction(episodeID)
-}
-
-// ApproveStoryLock is Gate 1: independent review must exist, lint blockers must
-// be resolved, and the human decision binds the exact story lock hash.
-func (s *ProductionService) ApproveStoryLock(episodeID, version, hash, approvedBy, note string) (*ProductionSnapshot, error) {
-	agg, pipe, err := s.loadRun(episodeID)
-	if err != nil {
-		return nil, err
-	}
-	if err := ApproveFacts(pipe); err != nil {
-		return nil, err
-	}
-	// Persist the approved snapshot first: it becomes the latest authoritative
-	// pipeline the direction phase resumes from.
-	if err := persistLocalStage(pipe, s.engine, StageGate1, map[string]any{"decision": "approved"}); err != nil {
-		return nil, err
-	}
-	lockRef, err := s.publishStoryLock(agg, pipe, approvedBy, note, "approved")
-	if err != nil {
-		return nil, err
-	}
-	if version != "" && version != lockRef.Version {
-		return nil, fmt.Errorf("story lock version conflict: approved %s, client expected %s", lockRef.Version, version)
-	}
-	if hash != "" && hash != pipe.StoryLockHash {
-		return nil, fmt.Errorf("story lock hash conflict: client reviewed %s but current is %s", hash, pipe.StoryLockHash)
-	}
-	if err := s.persistAfterRun(agg, pipe, nil); err != nil {
-		return nil, err
-	}
-	state := cloneState(agg.State)
-	state["story_lock_ref"] = refMap(lockRef)
-	state["story_lock_hash"] = pipe.StoryLockHash
-	fresh, err := s.V4.GetAggregate(port.AggProductionPipeline, agg.ID)
-	if err != nil || fresh == nil {
-		return nil, fmt.Errorf("production aggregate lost")
-	}
-	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, "story_locked", state, lockRef.Version, lockRef.Hash); err != nil {
-		return nil, err
-	}
-	if err := s.markStoryAggregates(agg, "locked"); err != nil {
-		return nil, err
-	}
-	return s.GetProduction(episodeID)
-}
-
-// RejectStoryLock returns the story layer for revision without a lock.
-func (s *ProductionService) RejectStoryLock(episodeID, approvedBy, note string) (*ProductionSnapshot, error) {
-	agg, pipe, err := s.loadRun(episodeID)
-	if err != nil {
-		return nil, err
-	}
-	if err := RejectFacts(pipe); err != nil {
-		return nil, err
-	}
-	if err := persistLocalStage(pipe, s.engine, StageGate1, map[string]any{"decision": "rejected"}); err != nil {
-		return nil, err
-	}
-	if _, err := s.publishStoryLock(agg, pipe, approvedBy, note, "rejected"); err != nil {
-		return nil, err
-	}
-	if err := s.persistAfterRun(agg, pipe, nil); err != nil {
-		return nil, err
-	}
-	return s.GetProduction(episodeID)
-}
-
-// RunDirectionLayer requires the Gate 1 story lock and runs the existing
-// per-scene direction stage, stopping at Gate 2.
-func (s *ProductionService) RunDirectionLayer(ctx context.Context, episodeID string, opts ProductionRunOptions) (*ProductionSnapshot, error) {
-	agg, pipe, err := s.prepareRun(episodeID, opts)
-	if err != nil {
-		return nil, err
-	}
-	if !pipe.Workflow.FactsApproved || pipe.StoryLockHash == "" {
-		return nil, fmt.Errorf("Gate 1 story lock required before direction")
-	}
-	fresh, err := s.V4.GetAggregate(port.AggProductionPipeline, agg.ID)
-	if err != nil || fresh == nil {
-		return nil, fmt.Errorf("production aggregate lost")
-	}
-	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, "direction_running", nil, "", ""); err != nil {
-		return nil, err
-	}
-	processOpts := ProcessOpts{
-		Existing: pipe, Model: opts.Model, Locale: opts.Locale, Artifacts: s.engine,
-		OnlySceneIDs: opts.OnlySceneIDs, UntilShots: true,
-		TargetDurationSec: opts.TargetDurationSec, SegmentDurationSec: opts.PreferredShotSec, MaxClipSec: opts.MaxShotSec,
-		Instruction: opts.Instruction,
-	}
-	if opts.ReviewOnly {
-		// locked_vnext pure reorder: cut order changed but every shot's content
-		// is carried forward. Only a fresh risk review runs — scene direction
-		// LLM calls would re-pay for identical production facts.
-		if len(pipe.ShotList) == 0 {
-			return nil, fmt.Errorf("review-only direction requires carried shots; run the full direction layer instead")
-		}
-		processOpts.RerunStage = StageDirectionReview
-	}
-	_, runErr := RunDirectionPhase(ctx, s.LLM, processOpts, nil)
-	if err := s.persistAfterRun(agg, pipe, runErr); err != nil {
-		return nil, err
-	}
-	if runErr != nil {
-		return nil, runErr
-	}
-	if pipe.Workflow.AwaitingReview == "shots" {
-		if err := s.publishDirectionLayer(agg, pipe, opts.Model); err != nil {
-			return nil, err
-		}
-	}
-	return s.GetProduction(episodeID)
-}
-
-// ApproveDirectionLock is Gate 2: it locks the shot list, audio plans and the
-// structured episode exit. ShotGroup compilation belongs to the media phase
-// and consumes exactly this lock.
-func (s *ProductionService) ApproveDirectionLock(episodeID, approvedBy, note string) (*ProductionSnapshot, error) {
-	agg, pipe, err := s.loadRun(episodeID)
-	if err != nil {
-		return nil, err
-	}
-	if err := ApproveShots(pipe); err != nil {
-		return nil, err
-	}
-	if err := persistLocalStage(pipe, s.engine, StageGate2, map[string]any{"decision": "approved"}); err != nil {
-		return nil, err
-	}
-	lockRef, err := s.publishDirectionLock(agg, pipe, approvedBy, note)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.persistAfterRun(agg, pipe, nil); err != nil {
-		return nil, err
-	}
-	fresh, err := s.V4.GetAggregate(port.AggProductionPipeline, agg.ID)
-	if err != nil || fresh == nil {
-		return nil, fmt.Errorf("production aggregate lost")
-	}
-	state := cloneState(fresh.State)
-	state["direction_lock_ref"] = refMap(lockRef)
-	state["episode_exit"] = pipe.EpisodeExit
-	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, "direction_locked", state, lockRef.Version, lockRef.Hash); err != nil {
-		return nil, err
-	}
-	if err := s.markAggregates(agg, port.AggShotArtifact, "locked"); err != nil {
-		return nil, err
-	}
-	return s.GetProduction(episodeID)
-}
-
-// RejectDirectionLock returns the direction layer for revision.
-func (s *ProductionService) RejectDirectionLock(episodeID, approvedBy, note string) (*ProductionSnapshot, error) {
-	agg, pipe, err := s.loadRun(episodeID)
-	if err != nil {
-		return nil, err
-	}
-	if err := RejectShots(pipe); err != nil {
-		return nil, err
-	}
-	if err := persistLocalStage(pipe, s.engine, StageGate2, map[string]any{"decision": "rejected"}); err != nil {
-		return nil, err
-	}
-	if err := s.persistAfterRun(agg, pipe, nil); err != nil {
-		return nil, err
-	}
-	return s.GetProduction(episodeID)
-}
-
 // EditShot applies one validated production edit (never story canon), creates
-// a new immutable shot version and invalidates Gate 2 for re-review.
+// a new immutable shot version and re-opens the blueprint for re-confirmation.
 func (s *ProductionService) EditShot(episodeID, shotID string, edit ShotProductionEdit) (*ProductionSnapshot, error) {
 	agg, pipe, err := s.loadRun(episodeID)
 	if err != nil {
@@ -512,7 +299,7 @@ func (s *ProductionService) EditShot(episodeID, shotID string, edit ShotProducti
 	if err := EditShotProduction(pipe, shotID, edit); err != nil {
 		return nil, err
 	}
-	if err := persistLocalStage(pipe, s.engine, StageGate2, map[string]any{"decision": "production_edit", "shot_id": shotID}); err != nil {
+	if err := persistLocalStage(pipe, s.engine, StageBlueprint, map[string]any{"decision": "production_edit", "shot_id": shotID}); err != nil {
 		return nil, err
 	}
 	sh := shotByID(pipe, shotID)
@@ -532,7 +319,7 @@ func (s *ProductionService) EditShot(episodeID, shotID string, edit ShotProducti
 	}
 	state := cloneState(fresh.State)
 	delete(state, "direction_lock_ref")
-	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, "awaiting_direction_lock", state, "", ""); err != nil {
+	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, "awaiting_blueprint", state, "", ""); err != nil {
 		return nil, err
 	}
 	if err := s.markAggregates(agg, port.AggShotArtifact, "needs_revision"); err != nil {
@@ -744,13 +531,9 @@ func (s *ProductionService) persistAfterRun(agg *port.V4Aggregate, pipe *ScriptP
 	case runErr != nil:
 		status = "failed"
 	case pipe.Workflow.ShotsApproved:
-		status = "awaiting_direction_lock"
-	case pipe.Workflow.AwaitingReview == "shots":
-		status = "awaiting_direction_lock"
-	case pipe.Workflow.FactsApproved:
-		status = "awaiting_story_lock"
-	case pipe.Workflow.AwaitingReview == "facts":
-		status = "awaiting_story_lock"
+		status = "blueprint_approved"
+	case pipe.Workflow.AwaitingReview == "blueprint":
+		status = "awaiting_blueprint"
 	}
 	state := cloneState(fresh.State)
 	state["script_id"], state["version_id"] = pipe.ScriptID, pipe.VersionID
@@ -1120,7 +903,7 @@ func (s *ProductionService) publishStoryBaseline(agg *port.V4Aggregate, pipe *Sc
 	state["story_lock_ref"] = refMap(ref)
 	state["story_lock_hash"] = pipe.StoryLockHash
 	state["story_baseline_pending"] = true
-	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, fresh.ID, fresh.Revision, "awaiting_direction_lock", state, ref.Version, ref.Hash); err != nil {
+	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, fresh.ID, fresh.Revision, "", state, ref.Version, ref.Hash); err != nil {
 		return artifacts.Ref{}, err
 	}
 	return ref, nil
@@ -1365,7 +1148,7 @@ func (s *ProductionService) storyLockRef(agg *port.V4Aggregate) (artifacts.Ref, 
 	}
 	ref, err := refFromMap(asMapV4(fresh.State["story_lock_ref"]))
 	if err != nil {
-		return artifacts.Ref{}, fmt.Errorf("Gate 1 story lock required")
+		return artifacts.Ref{}, fmt.Errorf("reviewed story lock required")
 	}
 	if _, err := s.Files.Load(ref); err != nil {
 		return artifacts.Ref{}, fmt.Errorf("story lock verification failed: %w", err)

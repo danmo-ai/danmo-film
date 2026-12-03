@@ -33,7 +33,7 @@ func (a *App) scriptParseEditShot(c *gin.Context) {
 		fail(c, http.StatusConflict, err)
 		return
 	}
-	if err := persistPipelineReview(pipe, scriptparse.StageGate2); err != nil {
+	if err := persistPipelineReview(pipe, scriptparse.StageBlueprint); err != nil {
 		fail(c, http.StatusInternalServerError, err)
 		return
 	}

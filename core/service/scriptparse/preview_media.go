@@ -84,7 +84,7 @@ func (s *ProductionService) BindPreviewFrame(episodeID string, binding PreviewFr
 	if binding.AsFirstFrame {
 		sh.ExecutionIR.StartFrameAssetRef = binding.AssetID
 	}
-	if err := persistLocalStage(pipe, s.engine, StageGate2, map[string]any{"decision": "preview_frame_bound", "shot_id": binding.ShotID}); err != nil {
+	if err := persistLocalStage(pipe, s.engine, StageBlueprint, map[string]any{"decision": "preview_frame_bound", "shot_id": binding.ShotID}); err != nil {
 		return nil, err
 	}
 	lockRef, err := s.storyLockRef(agg)
@@ -127,6 +127,7 @@ type MediaQACard struct {
 	ContentStatus      string    `json:"content_status"`   // pending|passed|failed
 	QualityTier        string    `json:"quality_tier"`
 	Checks             []QACheck `json:"checks"`
+	AcceptanceCriteria []string  `json:"acceptance_criteria,omitempty"`
 	NeedsHuman         bool      `json:"needs_human"`
 	AutoAcceptEligible bool      `json:"auto_accept_eligible"`
 }
@@ -165,4 +166,21 @@ func EvaluateMediaQA(asset *port.FilmAsset, expectedDuration float64, tier strin
 	card.Checks = append(card.Checks, QACheck{Kind: "semantic_acceptance", Status: "pending", Detail: "independent visual/audio review has not run"})
 	card.AutoAcceptEligible = card.TechnicalStatus == "passed" && card.ContentStatus == "passed" && !strings.EqualFold(tier, "A")
 	return card
+}
+
+// AttachAcceptance binds the shot IR's observable acceptance clauses to the QA
+// card so the semantic review (and humans) judge against the direction contract,
+// not a generic impression. Clauses stay pending until the review runs.
+func AttachAcceptance(card *MediaQACard, criteria []string) {
+	if card == nil {
+		return
+	}
+	for _, clause := range criteria {
+		clause = strings.TrimSpace(clause)
+		if clause == "" {
+			continue
+		}
+		card.AcceptanceCriteria = append(card.AcceptanceCriteria, clause)
+		card.Checks = append(card.Checks, QACheck{Kind: "semantic_acceptance_clause", Status: "pending", Detail: clause})
+	}
 }

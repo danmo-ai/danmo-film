@@ -309,8 +309,9 @@ func firstFloat(v, fallback float64) float64 {
 }
 
 // buildMiniMaxH3OmniPayload maps the typed group onto H3 content[].
-// Only verified ordinary reference roles are emitted. Controlled start/end
-// frames and source-video extension fail until their protocol is verified.
+// Verified roles: first_frame/last_frame (temporal frames, exclusive with
+// reference_* media) and ordinary reference_image/video/audio. Source-video
+// extension stays rejected until its protocol is verified.
 func buildMiniMaxH3OmniPayload(model string, req port.OmniVideoRequest, resolve func(string) string) (map[string]any, error) {
 	prompt := strings.TrimSpace(req.ScenePrompt)
 	if prompt == "" {
@@ -320,17 +321,34 @@ func buildMiniMaxH3OmniPayload(model string, req port.OmniVideoRequest, resolve 
 		prompt += "\nAvoid: " + np
 	}
 	content := []map[string]any{{"type": "text", "text": prompt}}
-	nImage, nVideo, nAudio := 0, 0, 0
+	nImage, nVideo, nAudio, nFirst, nLast := 0, 0, 0, 0, 0
 	for _, ref := range req.References {
-		switch ref.Role {
-		case "start_frame", "end_frame":
-			return nil, fmt.Errorf("minimax H3 %s mapping is not verified in this adapter; use reference_group only for ordinary references", ref.Role)
-		case "source_video":
+		if ref.Role == "source_video" {
 			return nil, fmt.Errorf("minimax H3 source_video extension mapping is not verified in this adapter; source_video cannot be sent as reference_video")
 		}
 		url := resolve(ref.AssetRef)
 		if url == "" {
 			return nil, fmt.Errorf("minimax H3 reference %q not staged", ref.AssetRef)
+		}
+		switch ref.Role {
+		case "start_frame":
+			if ref.Kind != "image" {
+				return nil, fmt.Errorf("minimax H3 start_frame must be an image, got %q", ref.Kind)
+			}
+			nFirst++
+			content = append(content, map[string]any{
+				"type": "image_url", "image_url": map[string]any{"url": url}, "role": "first_frame",
+			})
+			continue
+		case "end_frame":
+			if ref.Kind != "image" {
+				return nil, fmt.Errorf("minimax H3 end_frame must be an image, got %q", ref.Kind)
+			}
+			nLast++
+			content = append(content, map[string]any{
+				"type": "image_url", "image_url": map[string]any{"url": url}, "role": "last_frame",
+			})
+			continue
 		}
 		switch ref.Kind {
 		case "image":
@@ -351,6 +369,15 @@ func buildMiniMaxH3OmniPayload(model string, req port.OmniVideoRequest, resolve 
 		default:
 			return nil, fmt.Errorf("minimax H3 unsupported reference kind %q", ref.Kind)
 		}
+	}
+	if nFirst > 1 || nLast > 1 {
+		return nil, fmt.Errorf("minimax H3 accepts at most one first_frame and one last_frame (got %d/%d)", nFirst, nLast)
+	}
+	if nLast > 0 && nFirst == 0 {
+		return nil, fmt.Errorf("minimax H3 last_frame requires a first_frame; end-only keyframing is not verified")
+	}
+	if (nFirst > 0 || nLast > 0) && (nImage > 0 || nVideo > 0 || nAudio > 0) {
+		return nil, fmt.Errorf("minimax H3 first_frame/last_frame are exclusive with reference media; split the group or drop the frames explicitly")
 	}
 	if nImage > 9 || nVideo > 3 || nAudio > 3 {
 		return nil, fmt.Errorf("minimax H3 reference limits exceeded (images %d/9, videos %d/3, audios %d/3); split the group explicitly", nImage, nVideo, nAudio)

@@ -176,15 +176,15 @@ func TestFileArtifactStorePersistsImmutablePerCallPacket(t *testing.T) {
 
 func TestPersistRunUsesStageRunIDAndRemainsImmutable(t *testing.T) {
 	store := NewFileArtifactStore(t.TempDir())
-	pipe := &ScriptPipeline{ScriptID: "script_1", VersionID: "ver_1", StageRuns: []StageRun{{ID: "r1_123", Stage: StageStoryGlobal}}}
-	manifest, err := store.PersistRun(pipe, StageStoryGlobal, map[string]any{"prompt": "aggregate"}, map[string]any{"ok": true})
+	pipe := &ScriptPipeline{ScriptID: "script_1", VersionID: "ver_1", StageRuns: []StageRun{{ID: "r1_123", Stage: StageStoryScenes}}}
+	manifest, err := store.PersistRun(pipe, StageStoryScenes, map[string]any{"prompt": "aggregate"}, map[string]any{"ok": true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if manifest.RunID != "r1_123" || !strings.Contains(manifest.Root, "r1_123") {
 		t.Fatalf("aggregate packet does not share run identity: %+v", manifest)
 	}
-	if _, err := store.PersistRun(pipe, StageStoryGlobal, map[string]any{"prompt": "changed"}, map[string]any{"ok": false}); err == nil {
+	if _, err := store.PersistRun(pipe, StageStoryScenes, map[string]any{"prompt": "changed"}, map[string]any{"ok": false}); err == nil {
 		t.Fatal("aggregate packet overwrote an existing run")
 	}
 }
@@ -192,8 +192,8 @@ func TestPersistRunUsesStageRunIDAndRemainsImmutable(t *testing.T) {
 func TestLoadLatestPipelineVerifiesSnapshotHashAndIgnoresClientOrder(t *testing.T) {
 	store := NewFileArtifactStore(t.TempDir())
 	pipe := &ScriptPipeline{SchemaVersion: PipelineSchemaVersion, ScriptID: "script_1", VersionID: "v1", Title: "authoritative"}
-	recordLocalStage(pipe, StageGate1, "awaiting_review")
-	if err := persistLocalStage(pipe, store, StageGate1, map[string]any{"decision": "awaiting_review"}); err != nil {
+	recordLocalStage(pipe, StageBlueprint, "awaiting_review")
+	if err := persistLocalStage(pipe, store, StageBlueprint, map[string]any{"decision": "awaiting_review"}); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := store.LoadLatestPipeline(pipe.ScriptID, pipe.VersionID)
@@ -252,8 +252,8 @@ func TestStageArtifactRecorderWithoutCallbackIsNoOp(t *testing.T) {
 func TestRepeatedGateDecisionsAfterReloadUseFreshRoots(t *testing.T) {
 	store := NewFileArtifactStore(t.TempDir())
 	pipe := &ScriptPipeline{SchemaVersion: PipelineSchemaVersion, ScriptID: "script_1", VersionID: "v1"}
-	recordLocalStage(pipe, StageGate2, "awaiting_review")
-	if err := PersistReviewDecision(pipe, store, StageGate2, map[string]any{"action": "approve"}); err != nil {
+	recordLocalStage(pipe, StageBlueprint, "awaiting_review")
+	if err := PersistReviewDecision(pipe, store, StageBlueprint, map[string]any{"action": "approve"}); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := store.LoadLatestPipeline(pipe.ScriptID, pipe.VersionID)
@@ -263,7 +263,7 @@ func TestRepeatedGateDecisionsAfterReloadUseFreshRoots(t *testing.T) {
 	if len(loaded.ArtifactRuns) == 0 || loaded.ArtifactRuns[len(loaded.ArtifactRuns)-1].RunID != pipe.ArtifactRuns[0].RunID {
 		t.Fatalf("saved snapshot does not register its own run: %+v", loaded.ArtifactRuns)
 	}
-	if err := PersistReviewDecision(loaded, store, StageGate2, map[string]any{"action": "edit"}); err != nil {
+	if err := PersistReviewDecision(loaded, store, StageBlueprint, map[string]any{"action": "edit"}); err != nil {
 		t.Fatalf("second gate decision collided with the first packet: %v", err)
 	}
 	if len(loaded.ArtifactRuns) < 2 || loaded.ArtifactRuns[0].RunID == loaded.ArtifactRuns[1].RunID {

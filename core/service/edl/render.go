@@ -99,7 +99,12 @@ func BuildRenderPlan(in RenderInput) (*RenderManifest, error) {
 			return nil, fmt.Errorf("video clip %s asset %s has no resolved local path", cl.ClipID, cl.AssetRef)
 		}
 		inputIndex := countInputs(args)
-		args = append(args, "-i", path)
+		if cl.PreviewOnly {
+			// A still preview frame must be looped to fill its timeline slot.
+			args = append(args, "-loop", "1", "-t", fmt.Sprintf("%.3f", cl.DurationSec), "-i", path)
+		} else {
+			args = append(args, "-i", path)
+		}
 		filters = append(filters, fmt.Sprintf("[%d:v]trim=start=%.3f:end=%.3f,setpts=PTS-STARTPTS,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,fps=%.3f,setsar=1,trim=duration=%.3f,setpts=PTS-STARTPTS[v%d]",
 			inputIndex, cl.SourceInSec, cl.SourceOutSec, t.Width, t.Height, t.Width, t.Height, t.FPS, cl.DurationSec, i))
 		assetRefs = append(assetRefs, cl.AssetRef)

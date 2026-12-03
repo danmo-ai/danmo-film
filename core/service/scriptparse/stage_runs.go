@@ -126,10 +126,8 @@ func persistStagePacket(pipe *ScriptPipeline, store ArtifactStore, stage string,
 
 func expectedStageCalls(pipe *ScriptPipeline, stage string, opts ProcessOpts) int {
 	switch stage {
-	case StageStoryGlobal, StageStoryReview, StageDirectionReview:
+	case StageStoryScenes, StageStoryReview, StageDirectionScenes, StageDirectionReview:
 		return 1
-	case StageStoryScenes, StageDirectionScenes:
-		return len(opts.OnlySceneIDs)
 	default:
 		return 0
 	}

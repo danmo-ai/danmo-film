@@ -458,14 +458,21 @@ func (s *ProductionService) IngestGroupTake(ctx context.Context, episodeID, grou
 	for i, takeID := range takeIDs {
 		asset, _ := assets.Get(filmAssetIDs[i])
 		tier := "B"
+		var acceptance []string
 		if _, pipe, loadErr := s.loadRun(episodeID); loadErr == nil {
 			for _, shotID := range asStringsV4(row.State["shot_ids"]) {
-				if sh := shotByID(pipe, fmt.Sprint(shotID)); sh != nil && strings.EqualFold(sh.QualityTier, "A") {
-					tier = "A"
+				if sh := shotByID(pipe, fmt.Sprint(shotID)); sh != nil {
+					if strings.EqualFold(sh.QualityTier, "A") {
+						tier = "A"
+					}
+					if sh.ExecutionIR != nil {
+						acceptance = append(acceptance, sh.ExecutionIR.Acceptance...)
+					}
 				}
 			}
 		}
 		card := EvaluateMediaQA(asset, asFloatV4(row.State["duration_sec"]), tier)
+		AttachAcceptance(&card, acceptance)
 		card.TakeID, card.RequestHash = takeID, asStringV4(row.State["request_hash"])
 		raw, _ := json.Marshal(card)
 		var value map[string]any

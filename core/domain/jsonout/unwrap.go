@@ -16,7 +16,12 @@ func UnwrapObject(m map[string]any) map[string]any {
 		}
 		var inner map[string]any
 		if len(m) == 1 {
-			for _, v := range m {
+			for k, v := range m {
+				// "scenes" is the episode bundle contract root ({"scenes": {...}}),
+				// not a wrapper envelope; peeling it would destroy the DTO.
+				if k == "scenes" {
+					return m
+				}
 				if obj, ok := v.(map[string]any); ok {
 					inner = obj
 				}

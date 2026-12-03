@@ -43,24 +43,20 @@ func artifactRelativeParts(stage string, pipe *ScriptPipeline, runID string) []s
 	switch stage {
 	case StageSource:
 		return []string{"source", runID}
-	case StageStoryGlobal:
-		return []string{"story", "global", runID}
 	case StageStoryScenes:
-		return []string{"story", "scenes", firstNonEmpty(lastSceneID(pipe), "unknown"), runID}
+		return []string{"story", "scenes", firstNonEmpty(lastSceneID(pipe), "episode"), runID}
 	case StageStoryReview:
 		return []string{"story", "review", runID}
 	case StageStoryRepair:
 		return []string{"story", "repair", runID}
-	case StageGate1:
-		return []string{"story", "gate", runID}
 	case StageDirectionScenes:
-		return []string{"direction", "scenes", firstNonEmpty(lastSceneID(pipe), "unknown"), runID}
+		return []string{"direction", "scenes", firstNonEmpty(lastSceneID(pipe), "episode"), runID}
 	case StageDirectionReview:
 		return []string{"direction", "review", runID}
 	case StageDirectionRepair:
 		return []string{"direction", "repair", "scope", runID}
-	case StageGate2:
-		return []string{"direction", "gate", runID}
+	case StageBlueprint:
+		return []string{"blueprint", runID}
 	case "compile-preview":
 		return []string{"compile", firstNonEmpty(lastShotID(pipe), "unknown"), "render", runID}
 	case "apply-patches":
@@ -86,7 +82,7 @@ func lastShotID(pipe *ScriptPipeline) string {
 	return ""
 }
 func repairPhase(pipe *ScriptPipeline) string {
-	if pipe.PendingRepairImpact == "facts" || (!pipe.Workflow.FactsApproved && pipe.Workflow.AwaitingReview == "facts") {
+	if pipe.PendingRepairImpact == "facts" || !pipe.Workflow.FactsApproved {
 		return "story"
 	}
 	return "direction"

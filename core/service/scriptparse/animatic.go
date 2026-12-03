@@ -46,9 +46,38 @@ func (s *ProductionService) GenerateAnimatic(episodeID string, assets port.Asset
 		if duration <= 0 {
 			return nil, fmt.Errorf("shot %s has no positive duration", sh.ShotID)
 		}
-		video.Clips = append(video.Clips, edl.Clip{ClipID: "preview_" + sh.ShotID, AssetRef: asset.ID, SourceOutSec: duration, TimelineStartSec: cursor, DurationSec: duration, LineageRefs: []string{sh.ShotID}})
+		video.Clips = append(video.Clips, edl.Clip{ClipID: "preview_" + sh.ShotID, AssetRef: asset.ID, SourceOutSec: duration, TimelineStartSec: cursor, DurationSec: duration, PreviewOnly: true, LineageRefs: []string{sh.ShotID}})
+		if sh.AudioPlan != nil && sh.AudioPlan.AmbienceAssetRef != "" {
+			ambRef := sh.AudioPlan.AmbienceAssetRef
+			if _, ok := paths[ambRef]; !ok {
+				path, resolveErr := assets.ResolvePath(ambRef)
+				if resolveErr != nil {
+					return nil, fmt.Errorf("shot %s ambience audio: %w", sh.ShotID, resolveErr)
+				}
+				paths[ambRef] = path
+			}
+			ambience.Clips = append(ambience.Clips, edl.Clip{ClipID: "preview_ambience_" + sh.ShotID, AssetRef: ambRef, SourceInSec: 0, SourceOutSec: duration, TimelineStartSec: cursor, DurationSec: duration, LineageRefs: []string{sh.ShotID}})
+		}
+		var dialogueCursor float64
 		for _, line := range sh.DialogueLines {
-			subtitles.Cues = append(subtitles.Cues, edl.Cue{CueID: "animatic_" + line.OccurrenceID, StartSec: cursor + line.StartSec, EndSec: cursor + maxFloat(line.EndSec, line.StartSec+0.5), Text: line.Text, SpeakerRef: line.SpeakerID, LineageRefs: []string{sh.ShotID, line.OccurrenceID}})
+			// Deterministic packing: keep authored timing when it fits, other-
+			// wise sequence lines so cues never overlap inside the shot slot.
+			start := line.StartSec
+			if start < dialogueCursor {
+				start = dialogueCursor
+			}
+			end := line.EndSec
+			if end <= start {
+				end = start + maxFloat(line.EstimatedSec, 0.5)
+			}
+			if end > duration {
+				end = duration
+			}
+			if end <= start {
+				continue
+			}
+			dialogueCursor = end
+			subtitles.Cues = append(subtitles.Cues, edl.Cue{CueID: "animatic_" + line.OccurrenceID, StartSec: cursor + start, EndSec: cursor + end, Text: line.Text, SpeakerRef: line.SpeakerID, LineageRefs: []string{sh.ShotID, line.OccurrenceID}})
 			if audioRef := firstNonEmpty(line.AudioAssetID, sh.ExecutionIR.AudioTrackAssetID); audioRef != "" {
 				if _, ok := paths[audioRef]; !ok {
 					path, resolveErr := assets.ResolvePath(audioRef)
@@ -56,10 +85,6 @@ func (s *ProductionService) GenerateAnimatic(episodeID string, assets port.Asset
 						return nil, fmt.Errorf("dialogue %s audio: %w", line.OccurrenceID, resolveErr)
 					}
 					paths[audioRef] = path
-				}
-				start, end := line.StartSec, line.EndSec
-				if end <= start {
-					end = start + maxFloat(line.EstimatedSec, 0.5)
 				}
 				dialogue.Clips = append(dialogue.Clips, edl.Clip{ClipID: "preview_dialogue_" + line.OccurrenceID, AssetRef: audioRef, SourceInSec: 0, SourceOutSec: end - start, TimelineStartSec: cursor + start, DurationSec: end - start, LineageRefs: []string{sh.ShotID, line.OccurrenceID}})
 			}

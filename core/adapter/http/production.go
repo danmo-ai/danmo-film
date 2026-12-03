@@ -191,7 +191,6 @@ func productionFail(c *gin.Context, err error) {
 type productionRunBody struct {
 	Model             string   `json:"model"`
 	Locale            string   `json:"locale"`
-	StopAt            string   `json:"stop_at"`
 	OnlySceneIDs      []string `json:"only_scene_ids"`
 	TargetDurationSec float64  `json:"target_duration_sec"`
 	PreferredShotSec  float64  `json:"preferred_shot_sec"`
@@ -202,7 +201,7 @@ type productionRunBody struct {
 
 func (b productionRunBody) options(c *gin.Context) scriptparse.ProductionRunOptions {
 	return scriptparse.ProductionRunOptions{
-		Model: b.Model, Locale: localeFrom(c, b.Locale), StopAt: b.StopAt, OnlySceneIDs: b.OnlySceneIDs,
+		Model: b.Model, Locale: localeFrom(c, b.Locale), OnlySceneIDs: b.OnlySceneIDs,
 		TargetDurationSec: b.TargetDurationSec, PreferredShotSec: b.PreferredShotSec, MaxShotSec: b.MaxShotSec,
 		Instruction: b.Instruction, ReviewOnly: b.ReviewOnly,
 	}

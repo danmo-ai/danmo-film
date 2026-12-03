@@ -70,6 +70,27 @@ func TestControlledVideoSemanticsAndValidation(t *testing.T) {
 	requireValidationError(t, req, "video_extend capability")
 }
 
+func TestFramesExcludeReferencesValidation(t *testing.T) {
+	req := controlledVideoTestRequest(SemanticKeyframedShot)
+	req.CapabilitySnapshot.LastFrame = true
+	req.CapabilitySnapshot.FramesExcludeReferences = true
+	req.References = []OmniReference{
+		{AssetRef: "fas_start_v3", Kind: "image", Role: "start_frame"},
+		{AssetRef: "fas_end_v1", Kind: "image", Role: "end_frame"},
+	}
+	if err := req.Validate(); err != nil {
+		t.Fatalf("frames-only keyframed request should validate: %v", err)
+	}
+	req.References = append(req.References, OmniReference{AssetRef: "fas_look_v2", Kind: "image", Role: "look"})
+	requireValidationError(t, req, "exclusive with reference media")
+
+	// Without the exclusivity flag the same combination stays legal.
+	req.CapabilitySnapshot.FramesExcludeReferences = false
+	if err := req.Validate(); err != nil {
+		t.Fatalf("non-exclusive model should accept frames plus references: %v", err)
+	}
+}
+
 func TestControlledVideoReferenceShapeAndGroupLimits(t *testing.T) {
 	for _, ref := range []OmniReference{
 		{AssetRef: "fas_bad", Kind: "video", Role: "start_frame"},

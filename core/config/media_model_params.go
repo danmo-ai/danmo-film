@@ -20,6 +20,7 @@ type OmniCapabilityRow struct {
 	FirstFrame           bool      `json:"first_frame,omitempty"`
 	LastFrame            bool      `json:"last_frame,omitempty"`
 	VideoExtend          bool      `json:"video_extend,omitempty"`
+	FramesExcludeReferences bool   `json:"frames_exclude_references,omitempty"`
 	MaxGroupDuration     float64   `json:"max_group_duration,omitempty"`
 	MinGroupDuration     float64   `json:"min_group_duration,omitempty"`
 	MaxReferences        int       `json:"max_references,omitempty"`
@@ -82,6 +83,7 @@ func parseOmniCapabilityMap(raw any) map[string]OmniCapabilityRow {
 			FirstFrame:           boolAny(row["first_frame"], false),
 			LastFrame:            boolAny(row["last_frame"], false),
 			VideoExtend:          boolAny(row["video_extend"], false),
+			FramesExcludeReferences: boolAny(row["frames_exclude_references"], false),
 			MaxReferences:        intAny(row["max_references"]),
 			SupportedResolutions: stringSliceAny(row["supported_resolutions"]),
 		}
@@ -107,6 +109,7 @@ func OmniCapabilityToAny(m map[string]OmniCapabilityRow) map[string]any {
 			"reference_image": c.ReferenceImage, "reference_video": c.ReferenceVideo,
 			"reference_audio": c.ReferenceAudio, "keyframed_shot": c.KeyframedShot,
 			"first_frame": c.FirstFrame, "last_frame": c.LastFrame, "video_extend": c.VideoExtend,
+			"frames_exclude_references": c.FramesExcludeReferences,
 		}
 		if c.MaxGroupDuration > 0 {
 			row["max_group_duration"] = c.MaxGroupDuration
@@ -144,6 +147,7 @@ func ApplyOmniCapabilityToModelRow(row map[string]any, c OmniCapabilityRow) map[
 		"reference_image": c.ReferenceImage, "reference_video": c.ReferenceVideo,
 		"reference_audio": c.ReferenceAudio, "keyframed_shot": c.KeyframedShot,
 		"first_frame": c.FirstFrame, "last_frame": c.LastFrame, "video_extend": c.VideoExtend,
+		"frames_exclude_references": c.FramesExcludeReferences,
 	}
 	if c.MaxGroupDuration > 0 {
 		capability["max_group_duration"] = c.MaxGroupDuration
@@ -179,6 +183,7 @@ func SeedOmniCapabilities() map[string]OmniCapabilityRow {
 	wan := OmniCapabilityRow{
 		OmniMultishot: true, ReferenceGroup: true, VideoExtend: true, NativeAudio: true,
 		ReferenceImage: true, ReferenceVideo: true, ReferenceAudio: true,
+		KeyframedShot: true, FirstFrame: true, LastFrame: true, FramesExcludeReferences: true,
 		MaxGroupDuration: 30, MinGroupDuration: 2, MaxReferences: 20,
 		SupportedResolutions: []string{"480P", "720P", "1080P"},
 		FPS:                  []float64{30},
@@ -186,6 +191,7 @@ func SeedOmniCapabilities() map[string]OmniCapabilityRow {
 	h3 := OmniCapabilityRow{
 		ReferenceGroup: true, NativeAudio: true,
 		ReferenceImage: true, ReferenceVideo: true, ReferenceAudio: true,
+		KeyframedShot: true, FirstFrame: true, LastFrame: true, FramesExcludeReferences: true,
 		MaxGroupDuration: 15, MinGroupDuration: 4, MaxReferences: 15,
 		SupportedResolutions: []string{"480P", "768P", "2K"},
 	}
@@ -207,9 +213,20 @@ func SeedOmniCapabilities() map[string]OmniCapabilityRow {
 	}
 	ltxPro := ltxFast
 	ltxPro.MaxGroupDuration = 10
+	// Seedance 1.0 pro: verified first/last frame + reference modes (exclusive),
+	// 2–12s, 480p/720p/1080p, silent output. No true source-video extension.
+	seedancePro := OmniCapabilityRow{
+		ReferenceGroup: true, KeyframedShot: true, FirstFrame: true, LastFrame: true,
+		FramesExcludeReferences: true,
+		ReferenceImage:          true, ReferenceVideo: true,
+		MaxGroupDuration: 12, MinGroupDuration: 2, MaxReferences: 5,
+		SupportedResolutions: []string{"480P", "720P", "1080P"},
+		FPS:                  []float64{24},
+	}
 	return map[string]OmniCapabilityRow{
 		"wan3.0-video":         wan,
 		"wan3.0-video-prime":   wan,
+		"doubao-seedance-1-0-pro-250528": seedancePro,
 		"MiniMax-H3":           h3,
 		"MiniMax-H3-Highspeed": h3Fast,
 		"MiniMax-H3-Lite":      h3Fast,

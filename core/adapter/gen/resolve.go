@@ -39,6 +39,8 @@ func environmentBaseURL(vendor string) string {
 		return os.Getenv("FILM_MINIMAX_BASE_URL")
 	case "ltx":
 		return os.Getenv("FILM_LTX_BASE_URL")
+	case "volcengine":
+		return os.Getenv("FILM_VOLCENGINE_BASE_URL")
 	default:
 		return ""
 	}
@@ -54,6 +56,8 @@ func environmentAPIKey(vendor string) string {
 		return os.Getenv("FILM_MINIMAX_API_KEY")
 	case "ltx":
 		return os.Getenv("FILM_LTX_API_KEY")
+	case "volcengine":
+		return os.Getenv("FILM_VOLCENGINE_API_KEY")
 	default:
 		return ""
 	}

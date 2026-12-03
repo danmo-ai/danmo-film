@@ -103,7 +103,7 @@ var v4Statuses = map[string][]string{
 	AggScriptCandidate:    {"draft", "reviewed", "candidate", "selected", "locked", "in_production", "completed", "rejected", "superseded", "needs_revision", "stale"},
 	AggScriptSelection:    {"draft", "confirmed", "superseded"},
 	AggLockedScript:       {"locked", "in_production", "completed", "superseded", "stale"},
-	AggProductionPipeline: {"created", "story_running", "awaiting_story_lock", "story_locked", "direction_running", "awaiting_direction_lock", "direction_locked", "media_running", "editing", "rendering", "rendered", "awaiting_final_review", "final_approved", "completed", "failed", "stale"},
+	AggProductionPipeline: {"created", "story_running", "direction_running", "awaiting_blueprint", "blueprint_approved", "media_running", "editing", "rendering", "rendered", "awaiting_final_review", "final_approved", "completed", "failed", "stale"},
 	AggStoryArtifact:      {"draft", "reviewed", "locked", "needs_revision", "superseded", "stale"},
 	AggSceneArtifact:      {"draft", "reviewed", "locked", "needs_revision", "superseded", "stale"},
 	AggShotArtifact:       {"draft", "reviewed", "locked", "needs_revision", "superseded", "stale"},

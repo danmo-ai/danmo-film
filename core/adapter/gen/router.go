@@ -128,6 +128,12 @@ func clientForVendor(v config.GenVendor) (port.GenerationProvider, error) {
 			config.FirstNonEmpty(os.Getenv("FILM_LTX_API_KEY"), v.APIKey),
 			config.FirstNonEmpty(os.Getenv("FILM_LTX_MODEL"), defaultModel),
 		), nil
+	case "volcengine":
+		return NewVolcengine(
+			config.FirstNonEmpty(os.Getenv("FILM_VOLCENGINE_BASE_URL"), v.BaseURL),
+			config.FirstNonEmpty(os.Getenv("FILM_VOLCENGINE_API_KEY"), v.APIKey),
+			config.FirstNonEmpty(os.Getenv("FILM_VOLCENGINE_MODEL"), defaultModel),
+		), nil
 	case "openai":
 		return NewOpenAIImage(
 			config.FirstNonEmpty(os.Getenv("FILM_OPENAI_IMAGE_BASE_URL"), v.BaseURL, "https://api.openai.com/v1"),
@@ -135,7 +141,7 @@ func clientForVendor(v config.GenVendor) (port.GenerationProvider, error) {
 			config.FirstNonEmpty(os.Getenv("FILM_OPENAI_IMAGE_MODEL"), defaultModel),
 		), nil
 	default:
-		return nil, fmt.Errorf("unknown generation provider %q (v4 video vendors: dashscope/minimax/ltx; legacy volcengine removed)", kind)
+		return nil, fmt.Errorf("unknown generation provider %q (v4 video vendors: dashscope/minimax/ltx/volcengine)", kind)
 	}
 }
 
@@ -531,6 +537,7 @@ func OmniCapabilityFromSettings(settings config.Settings, modelRef string) (port
 		FirstFrame:           row.FirstFrame,
 		LastFrame:            row.LastFrame,
 		VideoExtend:          row.VideoExtend,
+		FramesExcludeReferences: row.FramesExcludeReferences,
 		MaxGroupDuration:     row.MaxGroupDuration,
 		MinGroupDuration:     row.MinGroupDuration,
 		MaxReferences:        row.MaxReferences,

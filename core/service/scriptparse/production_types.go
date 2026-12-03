@@ -112,5 +112,8 @@ type LightingPlan struct {
 type AudioPlan struct {
 	Dialogue []DialogueLine `json:"dialogue,omitempty"`
 	Ambience string         `json:"ambience,omitempty"`
-	Mode     string         `json:"mode"` // native_audio|post_tts_lipsync_pending|silent
+	// AmbienceAssetRef binds a real Film audio asset for the ambience bed;
+	// the prose description alone never synthesizes sound.
+	AmbienceAssetRef string `json:"ambience_asset_ref,omitempty"`
+	Mode             string `json:"mode"` // native_audio|post_tts_lipsync_pending|silent
 }

@@ -123,7 +123,7 @@ func TestFindLLMProfileForModel(t *testing.T) {
 
 func TestDefaultLLMCapacityInSettings(t *testing.T) {
 	d := Defaults()
-	if got := DefaultLLMContextWindow(d); got != 256_000 {
+	if got := DefaultLLMContextWindow(d); got != 1_000_000 {
 		t.Fatalf("context default=%d", got)
 	}
 	if got := DefaultLLMMaxOutputTokens(d); got != 128_000 {
@@ -144,7 +144,7 @@ func TestDefaultLLMCapacityInSettings(t *testing.T) {
 	}
 	// Existing configs without the keys pick them up via Hydrate.
 	s := Hydrate(Settings{"providers": map[string]any{"llm_default_model": "gpt-5-mini"}})
-	if DefaultLLMContextWindow(s) != 256_000 || DefaultLLMMaxOutputTokens(s) != 128_000 {
+	if DefaultLLMContextWindow(s) != 1_000_000 || DefaultLLMMaxOutputTokens(s) != 128_000 {
 		t.Fatalf("hydrate defaults missing: %+v", s.Map("providers"))
 	}
 	rp := ResolveModelParams(s, "unknown-model")

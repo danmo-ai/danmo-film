@@ -57,8 +57,6 @@ type processBody struct {
 	Existing           *scriptparse.ScriptPipeline   `json:"existing_pipeline"`
 	ExistingRoster     *scriptparse.ExistingRoster   `json:"existing_roster"`
 	ContinuityBridge   *scriptparse.ContinuityBridge `json:"continuity_bridge"`
-	StopAt             string                        `json:"stop_at"`
-	UntilShots         bool                          `json:"until_shots"`
 	TargetDurationSec  float64                       `json:"target_duration_sec"`
 	SegmentDurationSec float64                       `json:"segment_duration_sec"`
 	MaxClipSec         float64                       `json:"max_clip_sec"`
@@ -190,25 +188,6 @@ func mergeProjectShots(existing any, projected []map[string]any) []any {
 	return out
 }
 
-// syncWorkbenchGate mirrors a workbench gate decision into the v4 production
-// authority. Episodes without a series attachment (or without v4 stores) keep
-// the text-only workbench behavior; season episodes publish the same story /
-// direction lock artifacts the novel path publishes.
-func (a *App) syncWorkbenchGate(projectID, gate, decision string) error {
-	if a.V4 == nil || a.Series == nil || a.Projects == nil {
-		return nil
-	}
-	project, err := a.Projects.Get(projectID)
-	if err != nil || project == nil {
-		return err
-	}
-	if strings.TrimSpace(asStringState(project.State["series_id"])) == "" {
-		return nil
-	}
-	_, err = a.productionService().SyncGateApproval(projectID, gate, decision, "workbench", "")
-	return err
-}
-
 type repairPreviewBody struct {
 	ProjectID  string   `json:"project_id"`
 	FindingIDs []string `json:"finding_ids"`
@@ -244,7 +223,7 @@ func (a *App) scriptParsePreview(c *gin.Context) {
 	packet, err := scriptparse.BuildProcessPreview(scriptparse.ProcessPreviewOpts{
 		ScriptText: body.ScriptText, Title: body.Title, Locale: localeFrom(c, body.Locale),
 		Existing: body.Existing, ExistingRoster: body.ExistingRoster,
-		ContinuityBridge: body.ContinuityBridge, StopAt: body.StopAt, UntilShots: body.UntilShots,
+		ContinuityBridge: body.ContinuityBridge,
 		TargetDurationSec: body.TargetDurationSec, SegmentDurationSec: body.SegmentDurationSec,
 		MaxClipSec: body.MaxClipSec, OnlySceneIDs: body.OnlySceneIDs, OnlyShotIDs: body.OnlyShotIDs, RerunStage: body.RerunStage,
 		Instruction: body.Instruction,
@@ -485,7 +464,7 @@ func (a *App) scriptParseApplyPatches(c *gin.Context) {
 		return
 	}
 	repairStage := scriptparse.StageDirectionRepair
-	if !current.Workflow.FactsApproved || current.Workflow.AwaitingReview == "facts" {
+	if !current.Workflow.FactsApproved {
 		repairStage = scriptparse.StageStoryRepair
 	}
 	preview, err := pipelineArtifacts().LoadPipelineRun(current.ScriptID, current.VersionID, repairStage, body.RepairRunID)
@@ -549,8 +528,6 @@ func (a *App) runProcess(c *gin.Context, body processBody, on scriptparse.StageP
 		Existing:           body.Existing,
 		ExistingRoster:     body.ExistingRoster,
 		ContinuityBridge:   body.ContinuityBridge,
-		StopAt:             body.StopAt,
-		UntilShots:         body.UntilShots,
 		TargetDurationSec:  body.TargetDurationSec,
 		SegmentDurationSec: body.SegmentDurationSec,
 		MaxClipSec:         body.MaxClipSec,

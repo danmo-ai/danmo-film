@@ -14,7 +14,9 @@ import (
 	"github.com/danmo-ai/danmo-film/core/store/sqlite"
 )
 
-func TestGateApprovalUsesHashVerifiedFileNotClientPipeline(t *testing.T) {
+// The workbench projection must always come from the hash-verified engine file,
+// never from client JSON or the project-state cache. A tampered file fails loud.
+func TestPipelineProjectionUsesHashVerifiedFileNotClientPipeline(t *testing.T) {
 	workspace := t.TempDir()
 	t.Setenv("DANMO_FILM_WORKSPACE", workspace)
 	db, err := sqlite.Open(filepath.Join(workspace, "film.db"))
@@ -27,7 +29,7 @@ func TestGateApprovalUsesHashVerifiedFileNotClientPipeline(t *testing.T) {
 		ScriptID: "script_authority", VersionID: "v1", SchemaVersion: scriptparse.PipelineSchemaVersion,
 		StoryMap:    &scriptparse.StoryMap{Logline: "authoritative story"},
 		StoryReview: &scriptparse.StoryReview{ArtifactID: "review", Reviewed: true},
-		Workflow:    scriptparse.WorkflowState{AwaitingReview: "facts", Status: "awaiting_review", Stage: scriptparse.StageGate1},
+		Workflow:    scriptparse.WorkflowState{AwaitingReview: "blueprint", Status: "awaiting_review", Stage: scriptparse.StageBlueprint},
 		EntityRegistry: &scriptparse.EntityRegistry{Characters: []scriptparse.RegistryCharacter{{
 			CharacterID: "c1", Name: "A", Role: "protagonist", VisualIdentity: "red coat", Scope: scriptparse.ScopeEpisode,
 			Looks: []scriptparse.RegistryLook{{LookID: "look_a", Label: "default", Scope: scriptparse.ScopeEpisode}},
@@ -38,24 +40,30 @@ func TestGateApprovalUsesHashVerifiedFileNotClientPipeline(t *testing.T) {
 		},
 	}
 	store := scriptparse.NewFileArtifactStore(workspace)
-	pipe.StageRuns = []scriptparse.StageRun{{ID: "gate1_test", Stage: scriptparse.StageGate1, Status: "awaiting_review", StartedAt: "2026-11-30T04:00:00Z"}}
-	manifest, err := store.PersistRun(pipe, scriptparse.StageGate1, map[string]any{"decision": "awaiting_review"}, pipe)
+	pipe.StageRuns = []scriptparse.StageRun{{ID: "blueprint_test", Stage: scriptparse.StageBlueprint, Status: "awaiting_review", StartedAt: "2026-11-30T04:00:00Z"}}
+	manifest, err := store.PersistRun(pipe, scriptparse.StageBlueprint, map[string]any{"decision": "awaiting_review"}, pipe)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pipe.ArtifactRuns = append(pipe.ArtifactRuns, *manifest)
-	project, err := app.Projects.Create("Authority", map[string]any{"version": 3, "script_pipeline": pipe})
+	// The project-state cache carries a forged minimal pipeline. The server must
+	// ignore it and restore the complete hash-verified file snapshot instead.
+	project, err := app.Projects.Create("Authority", map[string]any{
+		"version": 3,
+		"script_pipeline": map[string]any{
+			"script_id": "script_authority", "version_id": "v1",
+			"story_map": map[string]any{"logline": "client forgery"},
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// This body used to replace the entire authoritative pipeline. It must now be ignored.
-	body := []byte(`{"project_id":"` + project.ID + `","pipeline":{"script_id":"script_authority","version_id":"v1"}}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/script-parse/approve/facts", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
+
+	req := httptest.NewRequest(http.MethodGet, "/api/script-parse/pipeline?project_id="+project.ID, nil)
 	response := httptest.NewRecorder()
 	NewRouter(app).ServeHTTP(response, req)
 	if response.Code != http.StatusOK {
-		t.Fatalf("approval failed: %d %s", response.Code, response.Body.String())
+		t.Fatalf("pipeline projection failed: %d %s", response.Code, response.Body.String())
 	}
 	var result struct {
 		Pipeline scriptparse.ScriptPipeline `json:"script_pipeline"`
@@ -63,8 +71,11 @@ func TestGateApprovalUsesHashVerifiedFileNotClientPipeline(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Pipeline.StoryMap == nil || result.Pipeline.StoryMap.Logline != "authoritative story" || !result.Pipeline.Workflow.FactsApproved {
+	if result.Pipeline.StoryMap == nil || result.Pipeline.StoryMap.Logline != "authoritative story" {
 		t.Fatalf("client forgery replaced file authority: %+v", result.Pipeline)
+	}
+	if !bytes.Contains(response.Body.Bytes(), []byte(`"visual_identity":"red coat"`)) {
+		t.Fatalf("hash-verified pipeline projection unavailable: %s", response.Body.String())
 	}
 	persisted, err := app.Projects.Get(project.ID)
 	if err != nil {
@@ -72,33 +83,21 @@ func TestGateApprovalUsesHashVerifiedFileNotClientPipeline(t *testing.T) {
 	}
 	raw, _ := json.Marshal(persisted.State["script_pipeline"])
 	var saved scriptparse.ScriptPipeline
-	if err := json.Unmarshal(raw, &saved); err != nil || !saved.Workflow.FactsApproved {
-		t.Fatalf("approval was not saved to project: pipeline=%+v err=%v", saved, err)
+	if err := json.Unmarshal(raw, &saved); err != nil || saved.StoryMap == nil || saved.StoryMap.Logline != "authoritative story" {
+		t.Fatalf("file authority was not saved to project: pipeline=%+v err=%v", saved, err)
 	}
-
 	rawCharacters, _ := json.Marshal(persisted.State["characters"])
 	var characters []map[string]any
 	if err := json.Unmarshal(rawCharacters, &characters); err != nil || len(characters) != 1 || characters[0]["name"] != "A" {
-		t.Fatalf("approved roster was not persisted to the episode: %#v", persisted.State["characters"])
+		t.Fatalf("authoritative roster was not persisted to the episode: %#v", persisted.State["characters"])
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/api/script-parse/pipeline?project_id="+project.ID, nil)
-	response = httptest.NewRecorder()
-	NewRouter(app).ServeHTTP(response, req)
-	if response.Code != http.StatusOK || !bytes.Contains(response.Body.Bytes(), []byte(`"visual_identity":"red coat"`)) {
-		t.Fatalf("hash-verified pipeline projection unavailable: %d %s", response.Code, response.Body.String())
-	}
-
-	// Restore the awaiting snapshot, then prove a modified file cannot be approved.
-	if _, err := app.Projects.Update(project.ID, &project.Title, map[string]any{"version": 3, "script_pipeline": pipe}); err != nil {
-		t.Fatal(err)
-	}
+	// A modified engine file cannot be served: the hash check fails loud.
 	path := filepath.Join(store.Root, filepath.FromSlash(manifest.PipelinePath))
 	if err := os.WriteFile(path, []byte(`{"script_id":"script_authority","version_id":"v1"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	req = httptest.NewRequest(http.MethodPost, "/api/script-parse/approve/facts", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
+	req = httptest.NewRequest(http.MethodGet, "/api/script-parse/pipeline?project_id="+project.ID, nil)
 	response = httptest.NewRecorder()
 	NewRouter(app).ServeHTTP(response, req)
 	if response.Code == http.StatusOK || !bytes.Contains(response.Body.Bytes(), []byte("hash mismatch")) {

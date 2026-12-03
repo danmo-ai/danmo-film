@@ -340,7 +340,7 @@ func LintPipeline(pipe *ScriptPipeline) []RuleFinding {
 		}
 	}
 
-	if pipe.Workflow.AwaitingReview == "shots" || pipe.Workflow.Stage == StageGate2 || pipe.Workflow.Stage == StageDirectionReview {
+	if pipe.Workflow.AwaitingReview == "blueprint" || pipe.Workflow.Stage == StageBlueprint || pipe.Workflow.Stage == StageDirectionReview {
 		if pipe.AuditReport != nil {
 			for _, iss := range pipe.AuditReport.Issues {
 				if iss.Severity == "blocker" && (iss.Status == "" || iss.Status == "open") {

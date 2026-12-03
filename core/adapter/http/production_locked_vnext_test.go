@@ -19,8 +19,10 @@ import (
 	"github.com/danmo-ai/danmo-film/core/store/sqlite"
 )
 
-// vnextLLM answers the production stage contracts deterministically so the
-// locked_vnext HTTP routes can be exercised end to end without a real model.
+// vnextLLM answers the single-blueprint contracts deterministically so the
+// locked_vnext HTTP routes can be exercised end to end without a real model:
+// one episode story bundle (global + scenes map keyed by scene_id), one
+// episode direction bundle and the two independent reviews.
 type vnextLLM struct {
 	calls      int
 	sceneCalls []string
@@ -29,68 +31,100 @@ type vnextLLM struct {
 func (m *vnextLLM) ID() string      { return "vnext-http-test" }
 func (m *vnextLLM) Available() bool { return true }
 
+// vnextBundleSceneIDs extracts the exact scene rows from the marked prompt
+// section, never from the surrounding story context (which mentions all IDs).
+func vnextBundleSceneIDs(user, startMarker, endMarker string) []string {
+	at := strings.Index(user, startMarker)
+	if at < 0 {
+		return nil
+	}
+	tail := user[at+len(startMarker):]
+	if end := strings.Index(tail, endMarker); end >= 0 {
+		tail = tail[:end]
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(tail), &rows); err != nil {
+		return nil
+	}
+	var ids []string
+	for _, row := range rows {
+		if id, _ := row["scene_id"].(string); id != "" {
+			ids = append(ids, id)
+			continue
+		}
+		if scene, _ := row["scene"].(map[string]any); scene != nil {
+			if id, _ := scene["scene_id"].(string); id != "" {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+const vnextGlobalJSON = `{"logline":"玉佩试探","genre":"悬疑短剧","core_conflict":"玉佩归属","mood":"冷峻","style_anchor":"雨夜青灰","character_arc":"戒备到决意","characters":[{"character_id":"char_linwan","name":"林婉","role":"protagonist","decision":"create","scope":"series","visual_identity":"素衣长发","looks":[{"label":"素衣","wardrobe":"青色布裙"}]},{"character_id":"char_qingshan","name":"青衫客","role":"supporting","decision":"create","scope":"series","visual_identity":"青衫束发","looks":[{"label":"青衫","wardrobe":"青色长衫"}]}],"locations":[{"location_id":"loc_teahouse","name":"茶室","decision":"create","scope":"series","looks":[{"label":"夜茶室","body":"木窗暖灯，雨声"}]},{"location_id":"loc_alley","name":"巷口","decision":"create","scope":"series","looks":[{"label":"雨后巷口","body":"积水反光的青石巷"}]}],"global_beats":[{"beat_id":"GB01","scene_id":"S001","event":"玉佩试探"},{"beat_id":"GB02","scene_id":"S002","event":"巷口对峙"}]}`
+
+func vnextStorySceneJSON(sceneID string) string {
+	if sceneID == "S001" {
+		return `{"dramatic_function":"试探与暴露","entry_state":"林婉独坐","exit_state":"玉佩落地","confidence":"high","heading":"第一场 夜·内·茶室","int_ext":"INT","story_time":"夜","story_day":"D1","weather":"雨","location_id":"loc_teahouse","location_look_id":"loc_teahouse_default","cast_present":["林婉","青衫客"],"dialogue_occurrences":[{"occurrence_id":"S001_D01","speaker_id":"char_linwan","text":"你怎么找到这里的？","evidence":{"source_start_line":4,"source_end_line":4,"quote":"你怎么找到这里的？"}},{"occurrence_id":"S001_D02","speaker_id":"char_qingshan","text":"玉佩会说话。","evidence":{"source_start_line":5,"source_end_line":5,"quote":"玉佩会说话。"}}],"action_occurrences":[{"occurrence_id":"S001_A01","character_id":"char_linwan","text":"林婉坐在窗边，手中把玩玉佩。"},{"occurrence_id":"S001_A02","character_id":"char_qingshan","text":"青衫客推门而入。"},{"occurrence_id":"S001_A03","character_id":"char_linwan","text":"林婉站起，玉佩落地。"}],"elements":[{"element_id":"prop_yupei","category":"prop","name":"玉佩","basis":"explicit"}],"beats":[{"source_event":"把玩入门","occurrence_ids":["S001_A01","S001_A02"],"source_start_line":2,"source_end_line":3},{"source_event":"问答落地","occurrence_ids":["S001_D01","S001_D02","S001_A03"],"source_start_line":4,"source_end_line":6}]}`
+	}
+	return `{"dramatic_function":"余波与对峙","entry_state":"雨后巷口","exit_state":"现身未近","confidence":"high","heading":"第二场 日·外·巷口","int_ext":"EXT","story_time":"日","story_day":"D2","weather":"雨后","location_id":"loc_alley","location_look_id":"loc_alley_default","cast_present":["林婉","青衫客"],"action_occurrences":[{"occurrence_id":"S002_A01","character_id":"char_linwan","text":"林婉捡起玉佩，塞进袖中。"},{"occurrence_id":"S002_A02","character_id":"char_qingshan","text":"青衫客从巷尾现身，并未靠近。"}],"beats":[{"source_event":"收玉佩现身","occurrence_ids":["S002_A01","S002_A02"],"source_start_line":9,"source_end_line":11}]}`
+}
+
+func vnextDirectionSceneJSON(sceneID string) string {
+	if sceneID == "S001" {
+		return `{"shot_designs":[{"shot_size":"中景","camera_angle":"平视","camera_movement":"static","composition":"窗边侧坐","visual_action":"把玩推门","duration_sec":6,"source_beat_ids":["S001_B01"],"cast_bindings":[{"character_id":"char_linwan","look_id":"char_linwan_default"},{"character_id":"char_qingshan","look_id":"char_qingshan_default"}],"location_id":"loc_teahouse","location_look_id":"loc_teahouse_default","start_state":"独坐","end_state":"来客"},{"shot_size":"近景","camera_angle":"平视","camera_movement":"static","composition":"对切","visual_action":"问答落地","duration_sec":8,"source_beat_ids":["S001_B02"],"dialogue_lines":[{"occurrence_id":"S001_D01"},{"occurrence_id":"S001_D02"}],"cast_bindings":[{"character_id":"char_linwan","look_id":"char_linwan_default"},{"character_id":"char_qingshan","look_id":"char_qingshan_default"}],"location_id":"loc_teahouse","location_look_id":"loc_teahouse_default","start_state":"试探","end_state":"落地"}],"shot_execution":[{"shot_id":"S001_SH01","lighting":{"motivated_source":"窗灯","direction":"侧光"},"performance_plans":[{"character_id":"char_linwan","start_pose":"坐姿","action_beats":[{"start_sec":0,"end_sec":3,"action":"把玩玉佩"}]}],"audio":{"mode":"native_audio","ambience":"雨声"}},{"shot_id":"S001_SH02","lighting":{"motivated_source":"窗灯","direction":"侧光"},"performance_plans":[{"character_id":"char_linwan","start_pose":"站起","action_beats":[{"start_sec":4,"end_sec":6,"action":"玉佩脱手"}]}],"audio":{"mode":"native_audio","ambience":"雨声"}}],"generation_packages":[{"shot_id":"S001_SH01","start_visual":"窗边把玩","end_visual":"推门而入","video_prompt":"雨夜茶室把玩推门","negative_prompt":"多余人物"},{"shot_id":"S001_SH02","start_visual":"对视问答","end_visual":"玉佩坠地","video_prompt":"问答落地","negative_prompt":"多余人物"}]}`
+	}
+	return `{"shot_designs":[{"shot_size":"全景","camera_angle":"平视","camera_movement":"static","composition":"巷口纵深","visual_action":"捡玉佩现身","duration_sec":7,"source_beat_ids":["S002_B01"],"cast_bindings":[{"character_id":"char_linwan","look_id":"char_linwan_default"},{"character_id":"char_qingshan","look_id":"char_qingshan_default"}],"location_id":"loc_alley","location_look_id":"loc_alley_default","start_state":"雨后空巷","end_state":"对峙未近"}],"shot_execution":[{"shot_id":"S002_SH01","lighting":{"motivated_source":"天光","direction":"顶光"},"performance_plans":[{"character_id":"char_linwan","start_pose":"俯身","action_beats":[{"start_sec":0,"end_sec":3,"action":"捡玉佩塞袖"}]}],"audio":{"mode":"native_audio","ambience":"滴水"}}],"generation_packages":[{"shot_id":"S002_SH01","start_visual":"积水反光","end_visual":"巷尾而立","video_prompt":"拾玉佩入袖现身","negative_prompt":"现代物件"}]}`
+}
+
 func (m *vnextLLM) Chat(_ context.Context, req port.LLMChatRequest) (port.LLMChatResponse, error) {
 	m.calls++
 	system := req.Messages[0].Content
 	user := req.Messages[len(req.Messages)-1].Content
 	var content string
 	switch {
-	case strings.Contains(system, "You are the episode story editor. Return JSON {\"scenes\""):
-		var scenes []any
-		for _, sceneID := range []string{"S001", "S002"} {
-			if !strings.Contains(user, `"scene_id":"`+sceneID+`"`) {
-				continue
-			}
+	case strings.Contains(system, "episode story editor"):
+		ids := vnextBundleSceneIDs(user, "Scenes to draft (complete scenes, in order):\n", "\nReturn one complete scene skeleton per scene.")
+		if len(ids) == 0 {
+			return port.LLMChatResponse{}, fmt.Errorf("story bundle prompt has no scene rows")
+		}
+		scenes := map[string]any{}
+		for _, sceneID := range ids {
 			m.sceneCalls = append(m.sceneCalls, "story:"+sceneID)
-			response, err := m.Chat(context.Background(), port.LLMChatRequest{Messages: []port.ChatMessage{{Role: "system", Content: "one scene's story facts"}, {Role: "user", Content: `{"scene":{"scene_id":"` + sceneID + `"}`}}})
-			if err != nil {
-				return port.LLMChatResponse{}, err
-			}
 			var scene map[string]any
-			if err := json.Unmarshal([]byte(response.Content), &scene); err != nil {
+			if err := json.Unmarshal([]byte(vnextStorySceneJSON(sceneID)), &scene); err != nil {
 				return port.LLMChatResponse{}, err
 			}
-			scene["scene_id"] = sceneID
-			scenes = append(scenes, scene)
+			scenes[sceneID] = scene
 		}
-		blob, _ := json.Marshal(map[string]any{"scenes": scenes})
-		content = string(blob)
-	case strings.Contains(system, "You are the episode director. Return JSON {\"scenes\""):
-		var scenes []any
-		for _, sceneID := range []string{"S001", "S002"} {
-			if !strings.Contains(user, `"scene_id":"`+sceneID+`"`) {
-				continue
+		out := map[string]any{"scenes": scenes}
+		if !strings.Contains(user, `omit "global"`) {
+			var global map[string]any
+			if err := json.Unmarshal([]byte(vnextGlobalJSON), &global); err != nil {
+				return port.LLMChatResponse{}, err
 			}
+			out["global"] = global
+		}
+		blob, _ := json.Marshal(out)
+		content = string(blob)
+	case strings.Contains(system, "episode director"):
+		ids := vnextBundleSceneIDs(user, "Complete scenes:\n", "\nDuration target")
+		if len(ids) == 0 {
+			return port.LLMChatResponse{}, fmt.Errorf("direction bundle prompt has no scene rows")
+		}
+		scenes := map[string]any{}
+		for _, sceneID := range ids {
 			m.sceneCalls = append(m.sceneCalls, "direction:"+sceneID)
-			response, err := m.Chat(context.Background(), port.LLMChatRequest{Messages: []port.ChatMessage{{Role: "system", Content: "scene director"}, {Role: "user", Content: `{"scene_id":"` + sceneID + `"}`}}})
-			if err != nil {
-				return port.LLMChatResponse{}, err
-			}
 			var scene map[string]any
-			if err := json.Unmarshal([]byte(response.Content), &scene); err != nil {
+			if err := json.Unmarshal([]byte(vnextDirectionSceneJSON(sceneID)), &scene); err != nil {
 				return port.LLMChatResponse{}, err
 			}
-			scene["scene_id"] = sceneID
-			scenes = append(scenes, scene)
+			scenes[sceneID] = scene
 		}
 		blob, _ := json.Marshal(map[string]any{"scenes": scenes})
 		content = string(blob)
-	case strings.Contains(system, "whole-episode story skeleton"):
-		content = `{"logline":"玉佩试探","genre":"悬疑短剧","core_conflict":"玉佩归属","mood":"冷峻","style_anchor":"雨夜青灰","character_arc":"戒备到决意","characters":[{"character_id":"char_linwan","name":"林婉","role":"protagonist","decision":"create","scope":"series","visual_identity":"素衣长发","looks":[{"label":"素衣","wardrobe":"青色布裙"}]},{"character_id":"char_qingshan","name":"青衫客","role":"supporting","decision":"create","scope":"series","visual_identity":"青衫束发","looks":[{"label":"青衫","wardrobe":"青色长衫"}]}],"locations":[{"location_id":"loc_teahouse","name":"茶室","decision":"create","scope":"series","looks":[{"label":"夜茶室","body":"木窗暖灯，雨声"}]},{"location_id":"loc_alley","name":"巷口","decision":"create","scope":"series","looks":[{"label":"雨后巷口","body":"积水反光的青石巷"}]}],"global_beats":[{"beat_id":"GB01","scene_id":"S001","event":"玉佩试探"},{"beat_id":"GB02","scene_id":"S002","event":"巷口对峙"}]}`
-	case strings.Contains(system, "one scene's story facts"):
-		if strings.Contains(user, `"scene":{"scene_id":"S001"`) {
-			content = `{"dramatic_function":"试探与暴露","entry_state":"林婉独坐","exit_state":"玉佩落地","confidence":"high","heading":"第一场 夜·内·茶室","int_ext":"INT","story_time":"夜","story_day":"D1","weather":"雨","location_id":"loc_teahouse","location_look_id":"loc_teahouse_default","cast_present":["林婉","青衫客"],"dialogue_occurrences":[{"occurrence_id":"S001_D01","speaker_id":"char_linwan","text":"你怎么找到这里的？","evidence":{"source_start_line":4,"source_end_line":4,"quote":"你怎么找到这里的？"}},{"occurrence_id":"S001_D02","speaker_id":"char_qingshan","text":"玉佩会说话。","evidence":{"source_start_line":5,"source_end_line":5,"quote":"玉佩会说话。"}}],"action_occurrences":[{"occurrence_id":"S001_A01","character_id":"char_linwan","text":"林婉坐在窗边，手中把玩玉佩。"},{"occurrence_id":"S001_A02","character_id":"char_qingshan","text":"青衫客推门而入。"},{"occurrence_id":"S001_A03","character_id":"char_linwan","text":"林婉站起，玉佩落地。"}],"elements":[{"element_id":"prop_yupei","category":"prop","name":"玉佩","basis":"explicit"}],"beats":[{"source_event":"把玩入门","occurrence_ids":["S001_A01","S001_A02"],"source_start_line":2,"source_end_line":3},{"source_event":"问答落地","occurrence_ids":["S001_D01","S001_D02","S001_A03"],"source_start_line":4,"source_end_line":6}]}`
-		} else {
-			content = `{"dramatic_function":"余波与对峙","entry_state":"雨后巷口","exit_state":"现身未近","confidence":"high","heading":"第二场 日·外·巷口","int_ext":"EXT","story_time":"日","story_day":"D2","weather":"雨后","location_id":"loc_alley","location_look_id":"loc_alley_default","cast_present":["林婉","青衫客"],"action_occurrences":[{"occurrence_id":"S002_A01","character_id":"char_linwan","text":"林婉捡起玉佩，塞进袖中。"},{"occurrence_id":"S002_A02","character_id":"char_qingshan","text":"青衫客从巷尾现身，并未靠近。"}],"beats":[{"source_event":"收玉佩现身","occurrence_ids":["S002_A01","S002_A02"],"source_start_line":9,"source_end_line":11}]}`
-		}
 	case strings.Contains(system, "independent whole-story editor"), strings.Contains(system, "independent director reviewer"):
 		content = `{"issues":[]}`
-	case strings.Contains(system, "scene director"):
-		if strings.Contains(user, "S001") {
-			content = `{"shot_designs":[{"shot_size":"中景","camera_angle":"平视","camera_movement":"static","composition":"窗边侧坐","visual_action":"把玩推门","duration_sec":6,"source_beat_ids":["S001_B01"],"cast_bindings":[{"character_id":"char_linwan","look_id":"char_linwan_default"},{"character_id":"char_qingshan","look_id":"char_qingshan_default"}],"location_id":"loc_teahouse","location_look_id":"loc_teahouse_default","start_state":"独坐","end_state":"来客"},{"shot_size":"近景","camera_angle":"平视","camera_movement":"static","composition":"对切","visual_action":"问答落地","duration_sec":8,"source_beat_ids":["S001_B02"],"dialogue_lines":[{"occurrence_id":"S001_D01"},{"occurrence_id":"S001_D02"}],"cast_bindings":[{"character_id":"char_linwan","look_id":"char_linwan_default"},{"character_id":"char_qingshan","look_id":"char_qingshan_default"}],"location_id":"loc_teahouse","location_look_id":"loc_teahouse_default","start_state":"试探","end_state":"落地"}],"shot_execution":[{"shot_id":"S001_SH01","lighting":{"motivated_source":"窗灯","direction":"侧光"},"performance_plans":[{"character_id":"char_linwan","start_pose":"坐姿","action_beats":[{"start_sec":0,"end_sec":3,"action":"把玩玉佩"}]}],"audio":{"mode":"native_audio","ambience":"雨声"}},{"shot_id":"S001_SH02","lighting":{"motivated_source":"窗灯","direction":"侧光"},"performance_plans":[{"character_id":"char_linwan","start_pose":"站起","action_beats":[{"start_sec":4,"end_sec":6,"action":"玉佩脱手"}]}],"audio":{"mode":"native_audio","ambience":"雨声"}}],"generation_packages":[{"shot_id":"S001_SH01","start_visual":"窗边把玩","end_visual":"推门而入","video_prompt":"雨夜茶室把玩推门","negative_prompt":"多余人物"},{"shot_id":"S001_SH02","start_visual":"对视问答","end_visual":"玉佩坠地","video_prompt":"问答落地","negative_prompt":"多余人物"}]}`
-		} else {
-			content = `{"shot_designs":[{"shot_size":"全景","camera_angle":"平视","camera_movement":"static","composition":"巷口纵深","visual_action":"捡玉佩现身","duration_sec":7,"source_beat_ids":["S002_B01"],"cast_bindings":[{"character_id":"char_linwan","look_id":"char_linwan_default"},{"character_id":"char_qingshan","look_id":"char_qingshan_default"}],"location_id":"loc_alley","location_look_id":"loc_alley_default","start_state":"雨后空巷","end_state":"对峙未近"}],"shot_execution":[{"shot_id":"S002_SH01","lighting":{"motivated_source":"天光","direction":"顶光"},"performance_plans":[{"character_id":"char_linwan","start_pose":"俯身","action_beats":[{"start_sec":0,"end_sec":3,"action":"捡玉佩塞袖"}]}],"audio":{"mode":"native_audio","ambience":"滴水"}}],"generation_packages":[{"shot_id":"S002_SH01","start_visual":"积水反光","end_visual":"巷尾而立","video_prompt":"拾玉佩入袖现身","negative_prompt":"现代物件"}]}`
-		}
 	default:
 		return port.LLMChatResponse{}, fmt.Errorf("unexpected prompt: %s", system[:60])
 	}

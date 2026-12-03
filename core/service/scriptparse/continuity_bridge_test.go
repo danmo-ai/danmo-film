@@ -75,7 +75,7 @@ func TestFinalizeEpisodeExitNilContinuityBridge(t *testing.T) {
 		Continuity: &ContinuityReport{SceneStates: []ContinuityState{{
 			SceneID: "S01", ExitNotes: "雨停，行者收杖。",
 		}}},
-		Workflow: WorkflowState{FactsApproved: true, AwaitingReview: "shots"},
+		Workflow: WorkflowState{FactsApproved: true, AwaitingReview: "blueprint"},
 		ShotList: []ShotListItem{{ShotID: "sh1", SceneID: "S01", DurationSec: 5}},
 	}
 	exit, err := FinalizeEpisodeExit(pipe)
@@ -104,7 +104,7 @@ func TestApproveShotsPersistsReviewedExit(t *testing.T) {
 		SceneArtifacts: map[string]*SceneArtifact{
 			"S01": {Analysis: &SceneAnalysis{Beats: []SceneBeat{{BeatID: "S01_B01"}}}},
 		},
-		Workflow: WorkflowState{FactsApproved: true, AwaitingReview: "shots"},
+		Workflow: WorkflowState{FactsApproved: true, AwaitingReview: "blueprint"},
 		ShotList: []ShotListItem{{
 			ShotID: "sh1", SceneID: "S01", SourceBeatIDs: []string{"S01_B01"}, DurationSec: 5, NarrativePurpose: "承接",
 			ArtifactVersion: "v2", AudioPlan: &AudioPlan{Mode: "silent"},
@@ -120,7 +120,7 @@ func TestApproveShotsPersistsReviewedExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	pipe.ShotList[0].InputManifestHash = hash
-	if err := ApproveShots(pipe); err != nil {
+	if err := approveDirectionTechnical(pipe); err != nil {
 		t.Fatal(err)
 	}
 	if pipe.EpisodeExit == nil || pipe.EpisodeExit.SourceEpisodeID != "ep2" ||

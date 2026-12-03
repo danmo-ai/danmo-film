@@ -66,8 +66,8 @@ func Defaults() Settings {
 	return Settings{
 		"providers": map[string]any{
 			"llm_default_model": "openai-chat/gpt-5-mini",
-			// Post-2025 mainstream floor; per-model overrides live in llm_model_params.
-			"llm_default_context_window":    256000,
+			// Flagship million-context floor; per-model overrides live in llm_model_params.
+			"llm_default_context_window":    1000000,
 			"llm_default_max_output_tokens": 128000,
 			"llm_default_temperature":       0.35,
 			"llm_default_top_p":             0,

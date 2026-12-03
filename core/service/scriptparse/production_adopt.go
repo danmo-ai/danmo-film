@@ -1,9 +1,9 @@
 package scriptparse
 
 // Workbench adoption bridge: the manual-script workbench runs the same engine
-// pipeline and the same Gate decisions as the novel path. This file binds that
-// authority into the v4 production aggregates so the media phase (ShotGroup
-// compile → omni submit → ingest → EDL → render) consumes exactly the Gate 2
+// pipeline and the same blueprint decision as the novel path. This file binds
+// that authority into the v4 production aggregates so the media phase (ShotGroup
+// compile → omni submit → ingest → EDL → render) consumes exactly the blueprint
 // direction lock — there is no second media path.
 //
 // Authority rules:
@@ -132,9 +132,9 @@ func (s *ProductionService) AdoptWorkbenchPipeline(episodeID string, pipe *Scrip
 }
 
 // syncAdoptedWorkflow registers the engine snapshot pointers on the production
-// aggregate and mirrors whichever gates the workbench already approved. Every
-// publish is content-addressed, so re-syncing an unchanged snapshot is cheap
-// and creates no duplicate versions.
+// aggregate and mirrors a completed blueprint approval. Every publish is
+// content-addressed, so re-syncing an unchanged snapshot is cheap and creates
+// no duplicate versions.
 func (s *ProductionService) syncAdoptedWorkflow(episodeID string, pipe *ScriptPipeline) error {
 	agg, err := s.V4.GetAggregate(port.AggProductionPipeline, "prod_"+episodeID)
 	if err != nil || agg == nil {
@@ -150,21 +150,28 @@ func (s *ProductionService) syncAdoptedWorkflow(episodeID string, pipe *ScriptPi
 		}
 		agg = fresh
 	}
-	if pipe.Workflow.FactsApproved && pipe.StoryLockHash != "" &&
-		refKey(asMapV4(agg.State["story_lock_ref"])) == "" {
-		if _, err := s.SyncGateApproval(episodeID, "facts", "approved", "workbench", "adopted from workbench gate 1"); err != nil {
+	if pipe.Workflow.ShotsApproved && refKey(asMapV4(agg.State["direction_lock_ref"])) == "" {
+		if _, err := s.ApproveProductionBlueprint(episodeID, "", "", "workbench", "adopted blueprint approval"); err != nil {
 			return err
 		}
 	}
-	if pipe.Workflow.ShotsApproved {
+	// A workbench blueprint candidate must own the same per-entity story/direction
+	// files the novel path publishes, otherwise the single blueprint approval has
+	// no story_global_ref/shot_refs to lock. Content-addressed and idempotent.
+	if pipe.Workflow.AwaitingReview == "blueprint" && !pipe.Workflow.ShotsApproved &&
+		asMapV4(agg.State["story_global_ref"]) == nil && len(pipe.ShotList) > 0 {
 		fresh, err := s.V4.GetAggregate(port.AggProductionPipeline, agg.ID)
 		if err != nil || fresh == nil {
 			return fmt.Errorf("production aggregate lost")
 		}
-		if refKey(asMapV4(fresh.State["direction_lock_ref"])) == "" {
-			if _, err := s.SyncGateApproval(episodeID, "shots", "approved", "workbench", "adopted from workbench gate 2"); err != nil {
-				return err
-			}
+		if err := s.publishStoryLayer(fresh, pipe, "workbench"); err != nil {
+			return err
+		}
+		if _, err := s.publishStoryBaseline(fresh, pipe); err != nil {
+			return err
+		}
+		if err := s.publishDirectionLayer(fresh, pipe, "workbench"); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -196,97 +203,8 @@ func (s *ProductionService) bindWorkbenchLock(seriesID, episodeID string, projec
 	return err
 }
 
-// SyncGateApproval mirrors one human Gate decision from the workbench into the
-// production authority: it re-validates the decision against the hash-verified
-// engine snapshot, publishes the same per-entity artifacts the novel path
-// publishes, and records the same approvals. gate is "facts" or "shots";
-// decision is "approved" or "rejected". The engine snapshot must already carry
-// the decision (the workbench persists it before calling this).
-func (s *ProductionService) SyncGateApproval(episodeID, gate, decision, approvedBy, note string) (*ProductionSnapshot, error) {
-	if decision != "approved" && decision != "rejected" {
-		return nil, fmt.Errorf("gate decision must be approved or rejected")
-	}
-	if gate != "facts" && gate != "shots" {
-		return nil, fmt.Errorf("unknown gate %q", gate)
-	}
-	agg, pipe, err := s.loadRun(episodeID)
-	if err != nil {
-		return nil, err
-	}
-	model := "workbench"
-	switch gate {
-	case "facts":
-		if decision == "approved" {
-			if !pipe.Workflow.FactsApproved || pipe.StoryLockHash == "" {
-				return nil, fmt.Errorf("workbench facts gate is not approved; approve Gate 1 first")
-			}
-			if err := s.publishStoryLayer(agg, pipe, model); err != nil {
-				return nil, err
-			}
-			lockRef, err := s.publishStoryLock(agg, pipe, firstNonEmpty(approvedBy, "workbench"), note, "approved")
-			if err != nil {
-				return nil, err
-			}
-			if err := s.syncProductionState(agg.ID, "story_locked", map[string]any{
-				"story_lock_ref": refMap(lockRef), "story_lock_hash": pipe.StoryLockHash,
-				"workflow": pipe.Workflow, "llm_calls": pipe.LLMCalls,
-			}, nil); err != nil {
-				return nil, err
-			}
-			if err := s.markStoryAggregates(agg, "locked"); err != nil {
-				return nil, err
-			}
-		} else {
-			if _, err := s.publishStoryLock(agg, pipe, firstNonEmpty(approvedBy, "workbench"), note, "rejected"); err != nil {
-				// A rejection before any story layer publish has no artifacts to
-				// lock; the workflow state below still records the decision.
-				if !strings.Contains(err.Error(), "story layer artifacts missing") {
-					return nil, err
-				}
-			}
-			if err := s.syncProductionState(agg.ID, "awaiting_story_lock", map[string]any{
-				"workflow": pipe.Workflow,
-			}, []string{"story_lock_ref", "direction_lock_ref", "shot_refs", "group_refs", "timeline_ref", "render_manifest_ref", "render_asset_id", "final_review_ref", "episode_exit"}); err != nil {
-				return nil, err
-			}
-		}
-	case "shots":
-		if decision == "approved" {
-			if !pipe.Workflow.ShotsApproved {
-				return nil, fmt.Errorf("workbench shots gate is not approved; approve Gate 2 first")
-			}
-			if err := s.publishDirectionLayer(agg, pipe, model); err != nil {
-				return nil, err
-			}
-			lockRef, err := s.publishDirectionLock(agg, pipe, firstNonEmpty(approvedBy, "workbench"), note)
-			if err != nil {
-				return nil, err
-			}
-			if err := s.syncProductionState(agg.ID, "direction_locked", map[string]any{
-				"direction_lock_ref": refMap(lockRef), "episode_exit": pipe.EpisodeExit,
-				"workflow": pipe.Workflow, "llm_calls": pipe.LLMCalls,
-			}, nil); err != nil {
-				return nil, err
-			}
-			if err := s.markAggregates(agg, port.AggShotArtifact, "locked"); err != nil {
-				return nil, err
-			}
-		} else {
-			if err := s.syncProductionState(agg.ID, "awaiting_direction_lock", map[string]any{
-				"workflow": pipe.Workflow,
-			}, []string{"direction_lock_ref", "group_refs", "timeline_ref", "render_manifest_ref", "render_asset_id", "final_review_ref", "episode_exit"}); err != nil {
-				return nil, err
-			}
-			if err := s.markAggregates(agg, port.AggShotArtifact, "needs_revision"); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return s.GetProduction(episodeID)
-}
-
 // SyncShotEdit mirrors one validated workbench production edit into the shot
-// artifacts and re-opens Gate 2 exactly like ProductionService.EditShot.
+// artifacts and re-opens the blueprint exactly like ProductionService.EditShot.
 func (s *ProductionService) SyncShotEdit(episodeID, shotID string) (*ProductionSnapshot, error) {
 	agg, pipe, err := s.loadRun(episodeID)
 	if err != nil {
@@ -303,7 +221,7 @@ func (s *ProductionService) SyncShotEdit(episodeID, shotID string) (*ProductionS
 	if _, err := s.publishShot(agg, pipe, *sh, lockRef, artifacts.Producer{Model: "human_edit"}); err != nil {
 		return nil, err
 	}
-	if err := s.syncProductionState(agg.ID, "awaiting_direction_lock", map[string]any{
+	if err := s.syncProductionState(agg.ID, "awaiting_blueprint", map[string]any{
 		"workflow": pipe.Workflow,
 	}, []string{"direction_lock_ref", "group_refs", "timeline_ref", "render_manifest_ref", "render_asset_id", "final_review_ref", "episode_exit"}); err != nil {
 		return nil, err

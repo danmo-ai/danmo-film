@@ -38,7 +38,7 @@ func TestDefaultGenerationModelID(t *testing.T) {
 	}
 }
 
-func TestLegacyGenVendorsHardCut(t *testing.T) {
+func TestVolcengineProfileSupported(t *testing.T) {
 	s := Hydrate(Settings{
 		"providers": map[string]any{
 			"generation_profiles": []any{
@@ -53,12 +53,14 @@ func TestLegacyGenVendorsHardCut(t *testing.T) {
 			},
 		},
 	})
-	// Legacy volcengine profiles are dropped at parse time (hard cutover).
-	if len(GenerationProfiles(s)) != 1 {
-		t.Fatalf("legacy volcengine profile must be dropped: %+v", GenerationProfiles(s))
+	if len(GenerationProfiles(s)) != 2 {
+		t.Fatalf("volcengine profile must be kept: %+v", GenerationProfiles(s))
 	}
-	if _, _, err := FindGenVendorForModel(s, "volcengine/doubao-seedance-1-0-pro-250528"); err == nil {
-		t.Fatal("legacy seedance must fail loud")
+	if _, _, err := FindGenVendorForModel(s, "volcengine/doubao-seedance-1-0-pro-250528"); err != nil {
+		t.Fatalf("seedance pro must resolve: %v", err)
+	}
+	if !HasVerifiedOmniCapability(s, "volcengine/doubao-seedance-1-0-pro-250528") {
+		t.Fatal("seedance pro must carry a verified v4 capability row")
 	}
 	// Model ids stay vendor-owned (live refresh), but capabilities gate v4 jobs.
 	if HasVerifiedOmniCapability(s, "minimax/MiniMax-Hailuo-02") {
@@ -125,7 +127,7 @@ func TestLTXVendorRegistered(t *testing.T) {
 	if !IsKnownGenVendor("ltx") || !strings.Contains(GenVendorDefaultBaseURL("ltx"), "ltx") {
 		t.Fatal("ltx vendor preset missing")
 	}
-	if IsKnownGenVendor("volcengine") {
-		t.Fatal("volcengine must be removed from v4 video vendors")
+	if !IsKnownGenVendor("volcengine") || !strings.Contains(GenVendorDefaultBaseURL("volcengine"), "volces") {
+		t.Fatal("volcengine vendor preset missing")
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -31,9 +30,11 @@ const v4TestScript = `第一场 夜·内·茶室
 林婉捡起玉佩，塞进袖中。
 青衫客从巷尾现身，并未靠近。`
 
-// productionLLM answers the three production stage contracts deterministically.
-// sceneCalls records (stage, sceneID) for every scene-scoped call so tests can
-// prove incremental repair never pays LLM cost for unchanged scenes.
+// productionLLM answers the single-blueprint contracts deterministically: one
+// episode story bundle (global + scenes map), one episode direction bundle
+// (scenes map) and the two independent reviews. sceneCalls records
+// (stage, sceneID) for every scene actually covered by a bundle call so tests
+// can prove incremental repair never pays LLM cost for unchanged scenes.
 type productionLLM struct {
 	calls      int
 	sceneCalls []string
@@ -42,39 +43,54 @@ type productionLLM struct {
 func (m *productionLLM) ID() string      { return "production-test" }
 func (m *productionLLM) Available() bool { return true }
 
-func (m *productionLLM) Chat(_ context.Context, req port.LLMChatRequest) (port.LLMChatResponse, error) {
-	m.calls++
-	system := req.Messages[0].Content
-	user := req.Messages[len(req.Messages)-1].Content
-	if strings.Contains(system, "one scene's story facts") || strings.Contains(system, "scene director") {
-		stage := "story"
-		if strings.Contains(system, "scene director") {
-			stage = "direction"
-		}
-		scene := "S002"
-		if strings.Contains(user, `"scene_id":"S001"`) || strings.Contains(user, "S001_B01") {
-			scene = "S001"
-		}
-		m.sceneCalls = append(m.sceneCalls, stage+":"+scene)
+// bundleSceneIDs extracts the exact scene rows from the marked prompt section,
+// never from the surrounding story/registry context (which mentions all IDs).
+func bundleSceneIDs(user, startMarker, endMarker string) []string {
+	at := strings.Index(user, startMarker)
+	if at < 0 {
+		return nil
 	}
-	var content string
-	switch {
-	case strings.Contains(system, "whole-episode story skeleton"):
-		content = `{
-		 "logline":"林婉与青衫客围绕玉佩的试探","genre":"悬疑短剧","core_conflict":"玉佩归属","mood":"冷峻","style_anchor":"雨夜青灰",
-		 "character_arc":"林婉从戒备到决意","characters":[
-		  {"character_id":"char_linwan","name":"林婉","role":"protagonist","decision":"create","scope":"series","visual_identity":"素衣长发","looks":[{"label":"素衣","wardrobe":"青色布裙"}]},
-		  {"character_id":"char_qingshan","name":"青衫客","role":"supporting","decision":"create","scope":"series","visual_identity":"青衫束发","looks":[{"label":"青衫","wardrobe":"青色长衫"}]}],
-		 "locations":[
-		  {"location_id":"loc_teahouse","name":"茶室","decision":"create","scope":"series","looks":[{"label":"夜茶室","body":"木窗暖灯，雨声"}]},
-		  {"location_id":"loc_alley","name":"巷口","decision":"create","scope":"series","looks":[{"label":"雨后巷口","body":"积水反光的青石巷"}]}],
-		 "global_beats":[{"beat_id":"GB01","scene_id":"S001","event":"玉佩试探"},{"beat_id":"GB02","scene_id":"S002","event":"巷口对峙"}]}`
-	case strings.Contains(system, "one scene's story facts"):
-		if strings.Contains(user, `"scene":{"scene_id":"S001"`) {
-			if strings.Contains(user, "你到底是谁") {
-				// Edited S001 (locked_vnext scene-edit repair): new dialogue with
-				// evidence bounds matching the revised document cut.
-				content = `{
+	tail := user[at+len(startMarker):]
+	if end := strings.Index(tail, endMarker); end >= 0 {
+		tail = tail[:end]
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(tail), &rows); err != nil {
+		return nil
+	}
+	var ids []string
+	for _, row := range rows {
+		if id, _ := row["scene_id"].(string); id != "" {
+			ids = append(ids, id)
+			continue
+		}
+		if scene, _ := row["scene"].(map[string]any); scene != nil {
+			if id, _ := scene["scene_id"].(string); id != "" {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+const productionGlobalJSON = `{
+ "logline":"林婉与青衫客围绕玉佩的试探","genre":"悬疑短剧","core_conflict":"玉佩归属","mood":"冷峻","style_anchor":"雨夜青灰",
+ "character_arc":"林婉从戒备到决意","characters":[
+  {"character_id":"char_linwan","name":"林婉","role":"protagonist","decision":"create","scope":"series","visual_identity":"素衣长发","looks":[{"label":"素衣","wardrobe":"青色布裙"}]},
+  {"character_id":"char_qingshan","name":"青衫客","role":"supporting","decision":"create","scope":"series","visual_identity":"青衫束发","looks":[{"label":"青衫","wardrobe":"青色长衫"}]}],
+ "locations":[
+  {"location_id":"loc_teahouse","name":"茶室","decision":"create","scope":"series","looks":[{"label":"夜茶室","body":"木窗暖灯，雨声"}]},
+  {"location_id":"loc_alley","name":"巷口","decision":"create","scope":"series","looks":[{"label":"雨后巷口","body":"积水反光的青石巷"}]}],
+ "global_beats":[{"beat_id":"GB01","scene_id":"S001","event":"玉佩试探"},{"beat_id":"GB02","scene_id":"S002","event":"巷口对峙"}]}`
+
+// storySceneJSON keeps the original per-scene story facts verbatim; the bundle
+// response only re-wraps them into the scenes map keyed by scene_id.
+func (m *productionLLM) storySceneJSON(sceneID, user string) string {
+	if sceneID == "S001" {
+		if strings.Contains(user, "你到底是谁") {
+			// Edited S001 (locked_vnext scene-edit repair): new dialogue with
+			// evidence bounds matching the revised document cut.
+			return `{
 			 "dramatic_function":"试探与暴露","entry_state":"林婉独坐","exit_state":"玉佩落地，身份暴露","confidence":"high",
 			 "heading":"第一场 夜·内·茶室","int_ext":"INT","story_time":"夜","story_day":"D1","weather":"雨",
 			 "location_id":"loc_teahouse","location_look_id":"loc_teahouse_default",
@@ -90,84 +106,119 @@ func (m *productionLLM) Chat(_ context.Context, req port.LLMChatRequest) (port.L
 			 "beats":[
 			  {"source_event":"林婉把玩玉佩，青衫客入门凝视","occurrence_ids":["S001_A01","S001_A02"],"source_start_line":2,"source_end_line":3},
 			  {"source_event":"身份问答后玉佩落地","occurrence_ids":["S001_D01","S001_D02","S001_A03"],"source_start_line":4,"source_end_line":6}]}`
-			} else {
-				content = `{
-			 "dramatic_function":"试探与暴露","entry_state":"林婉独坐","exit_state":"玉佩落地，身份暴露","confidence":"high",
-			 "heading":"第一场 夜·内·茶室","int_ext":"INT","story_time":"夜","story_day":"D1","weather":"雨",
-			 "location_id":"loc_teahouse","location_look_id":"loc_teahouse_default",
-			 "cast_present":["林婉","青衫客"],
-			 "dialogue_occurrences":[
-			  {"occurrence_id":"S001_D01","speaker_id":"char_linwan","text":"你怎么找到这里的？","evidence":{"source_start_line":4,"source_end_line":4,"quote":"你怎么找到这里的？"}},
-			  {"occurrence_id":"S001_D02","speaker_id":"char_qingshan","text":"玉佩会说话。","evidence":{"source_start_line":5,"source_end_line":5,"quote":"玉佩会说话。"}}],
-			 "action_occurrences":[
-			  {"occurrence_id":"S001_A01","character_id":"char_linwan","text":"林婉坐在窗边，手中把玩玉佩。"},
-			  {"occurrence_id":"S001_A02","character_id":"char_qingshan","text":"青衫客推门而入。"},
-			  {"occurrence_id":"S001_A03","character_id":"char_linwan","text":"林婉站起，玉佩落地。"}],
-			 "elements":[{"element_id":"prop_yupei","category":"prop","name":"玉佩","basis":"explicit"}],
-			 "beats":[
-			  {"source_event":"林婉把玩玉佩，青衫客入门","occurrence_ids":["S001_A01","S001_A02"],"source_start_line":2,"source_end_line":3},
-			  {"source_event":"问答试探后玉佩落地","occurrence_ids":["S001_D01","S001_D02","S001_A03"],"source_start_line":4,"source_end_line":6}]}`
-			}
-		} else {
-			content = `{
-			 "dramatic_function":"余波与对峙","entry_state":"雨后巷口","exit_state":"青衫客现身未近","confidence":"high",
-			 "heading":"第二场 日·外·巷口","int_ext":"EXT","story_time":"日","story_day":"D2","weather":"雨后",
-			 "location_id":"loc_alley","location_look_id":"loc_alley_default",
-			 "cast_present":["林婉","青衫客"],
-			 "action_occurrences":[
-			  {"occurrence_id":"S002_A01","character_id":"char_linwan","text":"林婉捡起玉佩，塞进袖中。"},
-			  {"occurrence_id":"S002_A02","character_id":"char_qingshan","text":"青衫客从巷尾现身，并未靠近。"}],
-			 "beats":[
-			  {"source_event":"林婉收起玉佩，青衫客现身","occurrence_ids":["S002_A01","S002_A02"],"source_start_line":9,"source_end_line":11}]}`
 		}
-	case strings.Contains(system, "You are the episode story editor. Return JSON {\"scenes\""):
-		var input struct {
-			Rows []struct {
-				Scene struct {
-					SceneID string `json:"scene_id"`
-				} `json:"scene"`
-			} `json:"rows"`
+		return `{
+		 "dramatic_function":"试探与暴露","entry_state":"林婉独坐","exit_state":"玉佩落地，身份暴露","confidence":"high",
+		 "heading":"第一场 夜·内·茶室","int_ext":"INT","story_time":"夜","story_day":"D1","weather":"雨",
+		 "location_id":"loc_teahouse","location_look_id":"loc_teahouse_default",
+		 "cast_present":["林婉","青衫客"],
+		 "dialogue_occurrences":[
+		  {"occurrence_id":"S001_D01","speaker_id":"char_linwan","text":"你怎么找到这里的？","evidence":{"source_start_line":4,"source_end_line":4,"quote":"你怎么找到这里的？"}},
+		  {"occurrence_id":"S001_D02","speaker_id":"char_qingshan","text":"玉佩会说话。","evidence":{"source_start_line":5,"source_end_line":5,"quote":"玉佩会说话。"}}],
+		 "action_occurrences":[
+		  {"occurrence_id":"S001_A01","character_id":"char_linwan","text":"林婉坐在窗边，手中把玩玉佩。"},
+		  {"occurrence_id":"S001_A02","character_id":"char_qingshan","text":"青衫客推门而入。"},
+		  {"occurrence_id":"S001_A03","character_id":"char_linwan","text":"林婉站起，玉佩落地。"}],
+		 "elements":[{"element_id":"prop_yupei","category":"prop","name":"玉佩","basis":"explicit"}],
+		 "beats":[
+		  {"source_event":"林婉把玩玉佩，青衫客入门","occurrence_ids":["S001_A01","S001_A02"],"source_start_line":2,"source_end_line":3},
+		  {"source_event":"问答试探后玉佩落地","occurrence_ids":["S001_D01","S001_D02","S001_A03"],"source_start_line":4,"source_end_line":6}]}`
+	}
+	return `{
+	 "dramatic_function":"余波与对峙","entry_state":"雨后巷口","exit_state":"青衫客现身未近","confidence":"high",
+	 "heading":"第二场 日·外·巷口","int_ext":"EXT","story_time":"日","story_day":"D2","weather":"雨后",
+	 "location_id":"loc_alley","location_look_id":"loc_alley_default",
+	 "cast_present":["林婉","青衫客"],
+	 "action_occurrences":[
+	  {"occurrence_id":"S002_A01","character_id":"char_linwan","text":"林婉捡起玉佩，塞进袖中。"},
+	  {"occurrence_id":"S002_A02","character_id":"char_qingshan","text":"青衫客从巷尾现身，并未靠近。"}],
+	 "beats":[
+	  {"source_event":"林婉收起玉佩，青衫客现身","occurrence_ids":["S002_A01","S002_A02"],"source_start_line":9,"source_end_line":11}]}`
+}
+
+// directionSceneJSON keeps the original per-scene direction designs verbatim.
+func (m *productionLLM) directionSceneJSON(sceneID string) string {
+	if sceneID == "S001" {
+		return `{
+		 "shot_designs":[
+		  {"shot_size":"中景","camera_angle":"平视","camera_movement":"static","composition":"窗边侧坐","visual_action":"林婉把玩玉佩，青衫客推门","duration_sec":6,"source_beat_ids":["S001_B01"],
+		   "cast_bindings":[{"character_id":"char_linwan","look_id":"char_linwan_default"},{"character_id":"char_qingshan","look_id":"char_qingshan_default"}],
+		   "location_id":"loc_teahouse","location_look_id":"loc_teahouse_default","start_state":"独坐","end_state":"来客"},
+		  {"shot_size":"近景","camera_angle":"平视","camera_movement":"static","composition":"对切","visual_action":"问答后玉佩落地","duration_sec":8,"source_beat_ids":["S001_B02"],
+		   "dialogue_lines":[{"occurrence_id":"S001_D01"},{"occurrence_id":"S001_D02"}],
+		   "cast_bindings":[{"character_id":"char_linwan","look_id":"char_linwan_default"},{"character_id":"char_qingshan","look_id":"char_qingshan_default"}],
+		   "location_id":"loc_teahouse","location_look_id":"loc_teahouse_default","start_state":"试探","end_state":"玉佩落地"}],
+		 "shot_execution":[
+		  {"shot_id":"S001_SH01","lighting":{"motivated_source":"窗灯","direction":"侧光"},
+		   "performance_plans":[{"character_id":"char_linwan","start_pose":"坐姿","action_beats":[{"start_sec":0,"end_sec":3,"action":"把玩玉佩"}]}],
+		   "audio":{"mode":"native_audio","ambience":"雨声与室内低噪"}},
+		  {"shot_id":"S001_SH02","lighting":{"motivated_source":"窗灯","direction":"侧光"},
+		   "performance_plans":[{"character_id":"char_linwan","start_pose":"站起","action_beats":[{"start_sec":4,"end_sec":6,"action":"玉佩脱手"}]}],
+		   "audio":{"mode":"native_audio","ambience":"雨声"}}],
+		 "generation_packages":[
+		  {"shot_id":"S001_SH01","start_visual":"窗边素衣女子把玩玉佩","end_visual":"青衫客推门而入","video_prompt":"雨夜茶室，女子把玩玉佩，青衫客推门","negative_prompt":"多余人物"},
+		  {"shot_id":"S001_SH02","start_visual":"两人对视问答","end_visual":"玉佩坠地特写","video_prompt":"问答试探，玉佩落地","negative_prompt":"多余人物"}]}`
+	}
+	return `{
+	 "shot_designs":[
+	  {"shot_size":"全景","camera_angle":"平视","camera_movement":"static","composition":"巷口纵深","visual_action":"林婉捡玉佩，青衫客巷尾现身","duration_sec":7,"source_beat_ids":["S002_B01"],
+	   "cast_bindings":[{"character_id":"char_linwan","look_id":"char_linwan_default"},{"character_id":"char_qingshan","look_id":"char_qingshan_default"}],
+	   "location_id":"loc_alley","location_look_id":"loc_alley_default","start_state":"雨后空巷","end_state":"对峙未近"}],
+	 "shot_execution":[
+	  {"shot_id":"S002_SH01","lighting":{"motivated_source":"天光","direction":"顶光"},
+	   "performance_plans":[{"character_id":"char_linwan","start_pose":"俯身","action_beats":[{"start_sec":0,"end_sec":3,"action":"捡起玉佩塞袖"}]}],
+	   "audio":{"mode":"native_audio","ambience":"滴水与远处人声"}}],
+	 "generation_packages":[
+	  {"shot_id":"S002_SH01","start_visual":"雨后巷口积水反光","end_visual":"青衫客立于巷尾","video_prompt":"林婉拾玉佩入袖，青衫客巷尾现身","negative_prompt":"现代物件"}]}`
+}
+
+func (m *productionLLM) Chat(_ context.Context, req port.LLMChatRequest) (port.LLMChatResponse, error) {
+	m.calls++
+	system := req.Messages[0].Content
+	user := req.Messages[len(req.Messages)-1].Content
+	var content string
+	switch {
+	case strings.Contains(system, "episode story editor"):
+		ids := bundleSceneIDs(user, "Scenes to draft (complete scenes, in order):\n", "\nReturn one complete scene skeleton per scene.")
+		if len(ids) == 0 {
+			return port.LLMChatResponse{}, fmt.Errorf("story bundle prompt has no scene rows")
 		}
-		// The bundle payload carries a global object followed by complete scene
-		// rows. Identify each row by its stable scene ID without re-slicing JSON.
-		for _, sceneID := range []string{"S001", "S002"} {
-			if strings.Contains(user, `"scene_id":"`+sceneID+`"`) {
-				input.Rows = append(input.Rows, struct {
-					Scene struct {
-						SceneID string `json:"scene_id"`
-					} `json:"scene"`
-				}{Scene: struct {
-					SceneID string `json:"scene_id"`
-				}{SceneID: sceneID}})
-			}
-		}
-		if len(input.Rows) == 0 {
-			return port.LLMChatResponse{}, fmt.Errorf("bundled story test input has no scene rows")
-		}
-		var scenes []any
-		for _, row := range input.Rows {
-			sceneID := row.Scene.SceneID
+		scenes := map[string]any{}
+		for _, sceneID := range ids {
 			m.sceneCalls = append(m.sceneCalls, "story:"+sceneID)
-			response, err := m.Chat(context.Background(), port.LLMChatRequest{Messages: []port.ChatMessage{{Role: "system", Content: "one scene's story facts"}, {Role: "user", Content: `{"scene":{"scene_id":"` + sceneID + `"}`}}})
-			if err != nil {
-				return port.LLMChatResponse{}, err
-			}
 			var scene map[string]any
-			if err := json.Unmarshal([]byte(response.Content), &scene); err != nil {
+			if err := json.Unmarshal([]byte(m.storySceneJSON(sceneID, user)), &scene); err != nil {
 				return port.LLMChatResponse{}, err
 			}
-			m.calls--
-			scenes = append(scenes, scene)
+			scenes[sceneID] = scene
 		}
-		raw, err := json.Marshal(map[string]any{"scenes": scenes})
+		out := map[string]any{"scenes": scenes}
+		// The global skeleton is only requested when it does not exist yet.
+		if !strings.Contains(user, `omit "global"`) {
+			var global map[string]any
+			if err := json.Unmarshal([]byte(productionGlobalJSON), &global); err != nil {
+				return port.LLMChatResponse{}, err
+			}
+			out["global"] = global
+		}
+		raw, err := json.Marshal(out)
 		if err != nil {
 			return port.LLMChatResponse{}, err
 		}
 		content = string(raw)
-	case strings.Contains(system, "You are the episode director. Return JSON {\"scenes\""):
-		scenes, err := m.bundleScenes(context.Background(), system, user)
-		if err != nil {
-			return port.LLMChatResponse{}, err
+	case strings.Contains(system, "episode director"):
+		ids := bundleSceneIDs(user, "Complete scenes:\n", "\nDuration target")
+		if len(ids) == 0 {
+			return port.LLMChatResponse{}, fmt.Errorf("direction bundle prompt has no scene rows")
+		}
+		scenes := map[string]any{}
+		for _, sceneID := range ids {
+			m.sceneCalls = append(m.sceneCalls, "direction:"+sceneID)
+			var scene map[string]any
+			if err := json.Unmarshal([]byte(m.directionSceneJSON(sceneID)), &scene); err != nil {
+				return port.LLMChatResponse{}, err
+			}
+			scenes[sceneID] = scene
 		}
 		raw, err := json.Marshal(map[string]any{"scenes": scenes})
 		if err != nil {
@@ -176,112 +227,10 @@ func (m *productionLLM) Chat(_ context.Context, req port.LLMChatRequest) (port.L
 		content = string(raw)
 	case strings.Contains(system, "independent whole-story editor"), strings.Contains(system, "independent director reviewer"):
 		content = `{"issues":[]}`
-	case strings.Contains(system, "scene director"):
-		if strings.Contains(user, "S001_B01") {
-			content = `{
-			 "shot_designs":[
-			  {"shot_size":"中景","camera_angle":"平视","camera_movement":"static","composition":"窗边侧坐","visual_action":"林婉把玩玉佩，青衫客推门","duration_sec":6,"source_beat_ids":["S001_B01"],
-			   "cast_bindings":[{"character_id":"char_linwan","look_id":"char_linwan_default"},{"character_id":"char_qingshan","look_id":"char_qingshan_default"}],
-			   "location_id":"loc_teahouse","location_look_id":"loc_teahouse_default","start_state":"独坐","end_state":"来客"},
-			  {"shot_size":"近景","camera_angle":"平视","camera_movement":"static","composition":"对切","visual_action":"问答后玉佩落地","duration_sec":8,"source_beat_ids":["S001_B02"],
-			   "dialogue_lines":[{"occurrence_id":"S001_D01"},{"occurrence_id":"S001_D02"}],
-			   "cast_bindings":[{"character_id":"char_linwan","look_id":"char_linwan_default"},{"character_id":"char_qingshan","look_id":"char_qingshan_default"}],
-			   "location_id":"loc_teahouse","location_look_id":"loc_teahouse_default","start_state":"试探","end_state":"玉佩落地"}],
-			 "shot_execution":[
-			  {"shot_id":"S001_SH01","lighting":{"motivated_source":"窗灯","direction":"侧光"},
-			   "performance_plans":[{"character_id":"char_linwan","start_pose":"坐姿","action_beats":[{"start_sec":0,"end_sec":3,"action":"把玩玉佩"}]}],
-			   "audio":{"mode":"native_audio","ambience":"雨声与室内低噪"}},
-			  {"shot_id":"S001_SH02","lighting":{"motivated_source":"窗灯","direction":"侧光"},
-			   "performance_plans":[{"character_id":"char_linwan","start_pose":"站起","action_beats":[{"start_sec":4,"end_sec":6,"action":"玉佩脱手"}]}],
-			   "audio":{"mode":"native_audio","ambience":"雨声"}}],
-			 "generation_packages":[
-			  {"shot_id":"S001_SH01","start_visual":"窗边素衣女子把玩玉佩","end_visual":"青衫客推门而入","video_prompt":"雨夜茶室，女子把玩玉佩，青衫客推门","negative_prompt":"多余人物"},
-			  {"shot_id":"S001_SH02","start_visual":"两人对视问答","end_visual":"玉佩坠地特写","video_prompt":"问答试探，玉佩落地","negative_prompt":"多余人物"}]}`
-		} else {
-			content = `{
-			 "shot_designs":[
-			  {"shot_size":"全景","camera_angle":"平视","camera_movement":"static","composition":"巷口纵深","visual_action":"林婉捡玉佩，青衫客巷尾现身","duration_sec":7,"source_beat_ids":["S002_B01"],
-			   "cast_bindings":[{"character_id":"char_linwan","look_id":"char_linwan_default"},{"character_id":"char_qingshan","look_id":"char_qingshan_default"}],
-			   "location_id":"loc_alley","location_look_id":"loc_alley_default","start_state":"雨后空巷","end_state":"对峙未近"}],
-			 "shot_execution":[
-			  {"shot_id":"S002_SH01","lighting":{"motivated_source":"天光","direction":"顶光"},
-			   "performance_plans":[{"character_id":"char_linwan","start_pose":"俯身","action_beats":[{"start_sec":0,"end_sec":3,"action":"捡起玉佩塞袖"}]}],
-			   "audio":{"mode":"native_audio","ambience":"滴水与远处人声"}}],
-			 "generation_packages":[
-			  {"shot_id":"S002_SH01","start_visual":"雨后巷口积水反光","end_visual":"青衫客立于巷尾","video_prompt":"林婉拾玉佩入袖，青衫客巷尾现身","negative_prompt":"现代物件"}]}`
-		}
 	default:
 		return port.LLMChatResponse{}, fmt.Errorf("unexpected production prompt: %s", system[:60])
 	}
 	return port.LLMChatResponse{Content: content, Done: true, Usage: &port.LLMUsage{PromptTokens: 100, CompletionTokens: 200, TotalTokens: 300}}, nil
-}
-
-func (m *productionLLM) bundleScenes(ctx context.Context, system, user string) ([]map[string]any, error) {
-	var input struct {
-		Scene struct {
-			SceneID string `json:"scene_id"`
-		} `json:"scene"`
-		SceneID string `json:"scene_id"`
-		Rows    []struct {
-			Scene struct {
-				SceneID string `json:"scene_id"`
-			} `json:"scene"`
-			SceneID string `json:"scene_id"`
-		} `json:"rows"`
-	}
-	var ids []string
-	if err := json.Unmarshal([]byte(user), &input); err == nil {
-		for _, row := range input.Rows {
-			if row.Scene.SceneID != "" {
-				ids = append(ids, row.Scene.SceneID)
-			} else if row.SceneID != "" {
-				ids = append(ids, row.SceneID)
-			}
-		}
-	}
-	if len(ids) == 0 {
-		marker := "Complete scenes:\n"
-		if at := strings.Index(user, marker); at >= 0 {
-			tail := user[at+len(marker):]
-			if end := strings.Index(tail, "\nDuration target"); end >= 0 {
-				tail = tail[:end]
-			}
-			var rows []struct {
-				SceneID string `json:"scene_id"`
-			}
-			if err := json.Unmarshal([]byte(tail), &rows); err == nil {
-				for _, row := range rows {
-					ids = append(ids, row.SceneID)
-				}
-			}
-		}
-	}
-	if len(ids) == 0 {
-		re := regexp.MustCompile(`"scene_id"\s*:\s*"(S[0-9]+)"`)
-		for _, match := range re.FindAllStringSubmatch(user, -1) {
-			if len(match) == 2 && (len(ids) == 0 || ids[len(ids)-1] != match[1]) {
-				ids = append(ids, match[1])
-			}
-		}
-	}
-	if len(ids) == 0 {
-		return nil, fmt.Errorf("bundle has no scene rows")
-	}
-	var scenes []map[string]any
-	for _, sceneID := range ids {
-		m.sceneCalls = append(m.sceneCalls, "direction:"+sceneID)
-		response, err := m.Chat(ctx, port.LLMChatRequest{Messages: []port.ChatMessage{{Role: "system", Content: "scene director"}, {Role: "user", Content: sceneID + "_B01"}}})
-		if err != nil {
-			return nil, err
-		}
-		var scene map[string]any
-		if err := json.Unmarshal([]byte(response.Content), &scene); err != nil {
-			return nil, err
-		}
-		m.calls--
-		scenes = append(scenes, scene)
-	}
-	return scenes, nil
 }
 
 // ---- external-test helpers (public surfaces only) ----
@@ -424,7 +373,7 @@ func v4EpisodeFixture(t *testing.T) (*scriptparse.ProductionService, string, str
 	return svc, series.ID, project.ID, lockRef
 }
 
-func TestV4ProductionThreeLayersAndGates(t *testing.T) {
+func TestV4ProductionBlueprintSingleApproval(t *testing.T) {
 	svc, seriesID, episodeID, lockRef := v4EpisodeFixture(t)
 	ctx := context.Background()
 
@@ -437,13 +386,14 @@ func TestV4ProductionThreeLayersAndGates(t *testing.T) {
 		t.Fatalf("start snapshot: %+v", snap)
 	}
 
-	// Story layer → Gate 1 awaiting review.
-	snap, err = svc.RunStoryLayer(ctx, episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh"})
+	// One blueprint run generates and independently reviews both layers, then
+	// waits for the single human confirmation.
+	snap, err = svc.RunProductionBlueprint(ctx, episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Status != "awaiting_story_lock" {
-		t.Fatalf("story status: %+v", snap)
+	if snap.Status != "awaiting_blueprint" {
+		t.Fatalf("blueprint status: %+v", snap)
 	}
 	// Per-entity files: registry, characters, looks, locations, breakdowns, beats.
 	regRef, err := refFromMapV4(snap.State["registry_ref"].(map[string]any))
@@ -475,31 +425,8 @@ func TestV4ProductionThreeLayersAndGates(t *testing.T) {
 		t.Fatalf("registry closure: %v", err)
 	}
 
-	snap, err = svc.ApproveStoryLock(episodeID, "", snap.StoryHash, "tester", "故事通过")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if snap.Status != "story_locked" || snap.StoryLockRef == nil {
-		t.Fatalf("gate1 snapshot: %+v", snap)
-	}
-	storyLockRef, _ := refFromMapV4(snap.StoryLockRef)
-	storyLockBody := loadBodyV4(t, svc, storyLockRef)
-	if storyLockBody["story_lock_hash"] != snap.StoryHash {
-		t.Fatal("story lock body hash mismatch")
-	}
-	approvals, err := svc.V4.ListApprovals(port.AggProductionPipeline, snap.ProductionID)
-	if err != nil || len(approvals) == 0 {
-		t.Fatalf("story lock approval missing: %v", err)
-	}
-
-	// Direction layer → Gate 2.
-	snap, err = svc.RunDirectionLayer(ctx, episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if snap.Status != "awaiting_direction_lock" {
-		t.Fatalf("direction status: %+v", snap)
-	}
+	// Direction artifacts are published by the same run: per-shot files with
+	// their own audio plans and beat lineage.
 	shotRefs := asMapsExt(snap.State["shot_refs"])
 	if len(shotRefs) != 3 {
 		t.Fatalf("expected 3 shot files, got %d", len(shotRefs))
@@ -529,13 +456,30 @@ func TestV4ProductionThreeLayersAndGates(t *testing.T) {
 		t.Fatal("story beat → shot lineage missing")
 	}
 
-	// Gate 2 locks direction and produces the structured episode exit.
-	snap, err = svc.ApproveDirectionLock(episodeID, "tester", "镜头通过")
+	// The review packet must be independently reviewed and revalidated against
+	// the exact content hash before the single approval is allowed.
+	packet, err := svc.ProductionReviewPacket(episodeID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Status != "direction_locked" || snap.DirectionRef == nil {
-		t.Fatalf("gate2 snapshot: %+v", snap)
+	if packet.Status != scriptparse.ArtifactReadyForReview || !packet.Reviewed || packet.ReviewedHash != packet.ContentHash {
+		t.Fatalf("blueprint candidate not ready for review: %+v", packet)
+	}
+	snap, err = svc.ApproveProductionBlueprint(episodeID, packet.Version, packet.ContentHash, "tester", "故事与镜头通过")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Status != "blueprint_approved" || snap.StoryLockRef == nil || snap.DirectionRef == nil {
+		t.Fatalf("blueprint approval snapshot: %+v", snap)
+	}
+	storyLockRef, _ := refFromMapV4(snap.StoryLockRef)
+	storyLockBody := loadBodyV4(t, svc, storyLockRef)
+	if storyLockBody["story_lock_hash"] != snap.StoryHash {
+		t.Fatal("story lock body hash mismatch")
+	}
+	approvals, err := svc.V4.ListApprovals(port.AggProductionPipeline, snap.ProductionID)
+	if err != nil || len(approvals) == 0 {
+		t.Fatalf("blueprint approval missing: %v", err)
 	}
 	dirRef, _ := refFromMapV4(snap.DirectionRef)
 	dirBody := loadBodyV4(t, svc, dirRef)
@@ -543,10 +487,10 @@ func TestV4ProductionThreeLayersAndGates(t *testing.T) {
 		t.Fatal("direction lock must carry the episode exit handoff")
 	}
 
-	// No media aggregates exist: production is text/gates only at this phase.
+	// No media aggregates exist: production is text/approval only at this phase.
 	takes, err := svc.V4.ListAggregates(port.AggMediaTake, seriesID, episodeID, 10)
 	if err != nil || len(takes) != 0 {
-		t.Fatalf("three-layer phase must not create media takes: %v", err)
+		t.Fatalf("blueprint phase must not create media takes: %v", err)
 	}
 	// SQLite state never embeds content bodies.
 	agg, _ := svc.V4.GetAggregate(port.AggProductionPipeline, snap.ProductionID)
@@ -558,32 +502,16 @@ func TestV4ProductionThreeLayersAndGates(t *testing.T) {
 	}
 }
 
-func TestV4ProductionEditInvalidatesGate2Only(t *testing.T) {
+func TestV4ProductionEditReopensBlueprintOnly(t *testing.T) {
 	svc, _, episodeID, _ := v4EpisodeFixture(t)
-	ctx := context.Background()
-	if _, err := svc.RunStoryLayer(ctx, episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh"}); err != nil {
-		t.Fatal(err)
-	}
-	snap, err := svc.GetProduction(episodeID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ApproveStoryLock(episodeID, "", snap.StoryHash, "tester", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.RunDirectionLayer(ctx, episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ApproveDirectionLock(episodeID, "tester", ""); err != nil {
-		t.Fatal(err)
-	}
+	runApprovedBlueprint(t, svc, episodeID)
 	newPurpose := "更强的压迫感"
-	snap, err = svc.EditShot(episodeID, "S001_SH01", scriptparse.ShotProductionEdit{NarrativePurpose: &newPurpose})
+	snap, err := svc.EditShot(episodeID, "S001_SH01", scriptparse.ShotProductionEdit{NarrativePurpose: &newPurpose})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Status != "awaiting_direction_lock" || snap.DirectionRef != nil {
-		t.Fatalf("edit must invalidate Gate 2: %+v", snap)
+	if snap.Status != "awaiting_blueprint" || snap.DirectionRef != nil {
+		t.Fatalf("edit must re-open the blueprint: %+v", snap)
 	}
 	if snap.StoryLockRef == nil || snap.StoryHash == "" {
 		t.Fatal("production edit must not invalidate the story lock")
@@ -598,30 +526,26 @@ func TestV4ProductionEditInvalidatesGate2Only(t *testing.T) {
 	}
 }
 
-// fullV4Production drives an episode through story lock, direction lock,
+// runApprovedBlueprint drives the single generation path (one blueprint run)
+// and the single human confirmation every v4 test starts from.
+func runApprovedBlueprint(t *testing.T, svc *scriptparse.ProductionService, episodeID string) {
+	t.Helper()
+	if _, err := svc.RunProductionBlueprint(context.Background(), episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ApproveProductionBlueprint(episodeID, "", "", "tester", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fullV4Production drives an episode through the approved blueprint,
 // deterministic group compile, simulated media ingest and human acceptance so
 // locked-vnext tests start from a fully produced episode with accepted takes.
 func fullV4Production(t *testing.T) (*scriptparse.ProductionService, *productionLLM, string, string, *scriptparse.ProductionSnapshot) {
 	t.Helper()
 	svc, seriesID, episodeID, _ := v4EpisodeFixture(t)
 	llm := svc.LLM.(*productionLLM)
-	ctx := context.Background()
-	if _, err := svc.RunStoryLayer(ctx, episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh"}); err != nil {
-		t.Fatal(err)
-	}
-	snap, err := svc.GetProduction(episodeID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ApproveStoryLock(episodeID, "", snap.StoryHash, "tester", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.RunDirectionLayer(ctx, episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ApproveDirectionLock(episodeID, "tester", ""); err != nil {
-		t.Fatal(err)
-	}
+	runApprovedBlueprint(t, svc, episodeID)
 	groups, err := svc.CompileEpisodeGroups(episodeID, testMediaOptions())
 	if err != nil || len(groups) != 2 {
 		t.Fatalf("compile groups: %v (%d groups)", err, len(groups))
@@ -634,7 +558,7 @@ func fullV4Production(t *testing.T) (*scriptparse.ProductionService, *production
 			t.Fatal(err)
 		}
 	}
-	snap, err = svc.GetProduction(episodeID)
+	snap, err := svc.GetProduction(episodeID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -746,14 +670,14 @@ func TestV4LockedVNextPureReorderAndTakeReuse(t *testing.T) {
 	}
 
 	// Fresh risk review of the carried shots in the new cut order — no scene
-	// direction LLM calls — then Gate 2 re-approval and group recompile.
+	// direction LLM calls — then blueprint re-approval and group recompile.
 	if _, err := svc.RunIncrementalRepair(ctx, episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh", ReviewOnly: true}); err != nil {
 		t.Fatal(err)
 	}
 	if len(llm.sceneCalls) != 0 {
 		t.Fatalf("pure reorder must not regenerate any scene: %v", llm.sceneCalls)
 	}
-	if _, err := svc.ApproveDirectionLock(episodeID, "tester", "reordered cut"); err != nil {
+	if _, err := svc.ApproveProductionBlueprint(episodeID, "", "", "tester", "reordered cut"); err != nil {
 		t.Fatal(err)
 	}
 	groups, err := svc.CompileEpisodeGroups(episodeID, testMediaOptions())
@@ -845,45 +769,26 @@ func TestV4LockedVNextSceneEditAndIncrementalRepair(t *testing.T) {
 			t.Fatalf("incremental repair must not pay LLM for unchanged S002: %v", llm.sceneCalls)
 		}
 	}
-	storyCalls := 0
+	storyCalls, dirCalls := 0, 0
 	for _, call := range llm.sceneCalls {
 		if call == "story:S001" {
 			storyCalls++
 		}
+		if call == "direction:S001" {
+			dirCalls++
+		}
 	}
-	if storyCalls != 1 {
-		t.Fatalf("repair must regenerate exactly one S001 story pass, got %v", llm.sceneCalls)
+	if storyCalls != 1 || dirCalls != 1 {
+		t.Fatalf("repair must regenerate exactly one S001 story and direction pass, got %v", llm.sceneCalls)
 	}
 	snap, err := svc.GetProduction(episodeID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Status != "awaiting_story_lock" {
-		t.Fatalf("repair must stop at Gate 1, got %+v", snap)
+	if snap.Status != "awaiting_blueprint" {
+		t.Fatalf("repair must stop at the blueprint checkpoint, got %+v", snap)
 	}
-	if _, err := svc.ApproveStoryLock(episodeID, "", snap.StoryHash, "tester", ""); err != nil {
-		t.Fatal(err)
-	}
-
-	llm.calls, llm.sceneCalls = 0, nil
-	if _, err := svc.RunDirectionLayer(ctx, episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh", OnlySceneIDs: []string{"S001"}}); err != nil {
-		t.Fatal(err)
-	}
-	for _, call := range llm.sceneCalls {
-		if strings.HasSuffix(call, ":S002") {
-			t.Fatalf("direction repair must not pay LLM for unchanged S002: %v", llm.sceneCalls)
-		}
-	}
-	dirCalls := 0
-	for _, call := range llm.sceneCalls {
-		if call == "direction:S001" {
-			dirCalls++
-		}
-	}
-	if dirCalls != 1 {
-		t.Fatalf("repair must regenerate exactly one S001 direction pass, got %v", llm.sceneCalls)
-	}
-	if _, err := svc.ApproveDirectionLock(episodeID, "tester", ""); err != nil {
+	if _, err := svc.ApproveProductionBlueprint(episodeID, "", "", "tester", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -925,7 +830,7 @@ func TestV4ProductionRejectsTamperedScriptAndLegacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	llm := svc.LLM.(*productionLLM)
-	if _, err := svc.RunStoryLayer(context.Background(), episodeID, scriptparse.ProductionRunOptions{Model: "m"}); err == nil || !strings.Contains(err.Error(), "tampered") {
+	if _, err := svc.RunProductionBlueprint(context.Background(), episodeID, scriptparse.ProductionRunOptions{Model: "m"}); err == nil || !strings.Contains(err.Error(), "tampered") {
 		t.Fatalf("tampered script must fail loud: %v", err)
 	}
 	if llm.calls != 0 {

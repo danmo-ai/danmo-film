@@ -407,6 +407,13 @@ func CompileShotGroups(pipe *ScriptPipeline, modelProfile string, capability por
 		if err != nil {
 			return nil, err
 		}
+		if capability.FramesExcludeReferences && sem == port.SemanticKeyframedShot {
+			for _, ref := range input.References {
+				if ref.Role != "start_frame" && ref.Role != "end_frame" {
+					return nil, fmt.Errorf("group %s: model %s temporal frames are exclusive with reference media; split the group, unbind the frames, or choose a model that combines them", g.GroupID, capability.ModelID)
+				}
+			}
+		}
 		if sem == port.SemanticAudioDriven {
 			track := audioTracks[g.GroupID]
 			if track == nil {

@@ -6,9 +6,9 @@ import (
 )
 
 // KnownGenVendors are adapter presets (not unique instance ids).
-// v4 video: Wan 3.0 (dashscope), MiniMax H3 (minimax), LTX 2.5 (ltx).
-// danmo-make stays an image/audio peer. Legacy volcengine/Seedance is removed.
-var KnownGenVendors = []string{"danmo-make", "dashscope", "minimax", "ltx"}
+// v4 video: Wan 3.0 (dashscope), MiniMax H3 (minimax), LTX 2.5 (ltx),
+// Seedance (volcengine). danmo-make stays an image/audio peer.
+var KnownGenVendors = []string{"danmo-make", "dashscope", "minimax", "ltx", "volcengine"}
 
 // GenModel is one enabled/disabled model row on a video profile.
 type GenModel struct {
@@ -76,6 +76,8 @@ func GenVendorDefaultBaseURL(vendor string) string {
 		return "https://api.minimax.chat"
 	case "ltx":
 		return "https://api.ltx.io"
+	case "volcengine":
+		return "https://ark.cn-beijing.volces.com"
 	default:
 		return ""
 	}
@@ -150,6 +152,8 @@ func NormalizeGenVendorID(raw string) string {
 		return "minimax"
 	case "ltx":
 		return "ltx"
+	case "volcengine":
+		return "volcengine"
 	case "danmo-make":
 		return "danmo-make"
 	default:

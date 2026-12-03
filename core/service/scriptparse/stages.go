@@ -26,8 +26,7 @@ type ProcessOpts struct {
 	Existing           *ScriptPipeline
 	ExistingRoster     *ExistingRoster
 	ContinuityBridge   *ContinuityBridge
-	StopAt             string
-	UntilShots         bool
+	ReviewOnly         bool
 	TargetDurationSec  float64
 	SegmentDurationSec float64
 	MaxClipSec         float64

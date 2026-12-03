@@ -14,7 +14,7 @@ func validShotApprovalPipeline() *ScriptPipeline {
 		SceneIndex: []SceneIndexEntry{{SceneID: "S01"}}, Continuity: &ContinuityReport{SceneStates: []ContinuityState{{SceneID: "S01", ExitNotes: "结束"}}},
 		SceneArtifacts: map[string]*SceneArtifact{"S01": {SceneID: "S01", Analysis: &SceneAnalysis{SceneID: "S01", Beats: []SceneBeat{{BeatID: "S01_B01", SourceEvent: "wait"}}}}},
 		ShotList:       []ShotListItem{{ShotID: "S01_SH01", SceneID: "S01", SourceBeatIDs: []string{"S01_B01"}, DurationSec: 5, ArtifactVersion: "v1", AudioPlan: &AudioPlan{Mode: "silent"}}},
-		GenPackages:    []GenerationPackage{{ShotID: "S01_SH01", KeyframePrompt: "A waits", ArtifactVersion: "v1"}}, Workflow: WorkflowState{FactsApproved: true, AwaitingReview: "shots"}}
+		GenPackages:    []GenerationPackage{{ShotID: "S01_SH01", KeyframePrompt: "A waits", ArtifactVersion: "v1"}}, Workflow: WorkflowState{FactsApproved: true, AwaitingReview: "blueprint"}}
 	pipe.ShotList[0].PlanVersion = "v1"
 	hash, err := ShotArtifactManifestHash(pipe.ShotList[0])
 	if err != nil {
@@ -26,7 +26,7 @@ func validShotApprovalPipeline() *ScriptPipeline {
 
 func TestApproveShotsRequiresFreshAudit(t *testing.T) {
 	pipe := validShotApprovalPipeline()
-	if err := ApproveShots(pipe); err != nil {
+	if err := approveDirectionTechnical(pipe); err != nil {
 		t.Fatalf("no-risk direction does not need fixed per-shot review: %v", err)
 	}
 	if !pipe.Workflow.ShotsApproved {
@@ -36,7 +36,7 @@ func TestApproveShotsRequiresFreshAudit(t *testing.T) {
 
 func TestApproveShotsPersistsReviewedExitContract(t *testing.T) {
 	pipe := validShotApprovalPipeline()
-	if err := ApproveShots(pipe); err != nil {
+	if err := approveDirectionTechnical(pipe); err != nil {
 		t.Fatal(err)
 	}
 	if pipe.EpisodeExit == nil || pipe.ShotList[0].ReviewStatus != ReviewApproved {
@@ -50,14 +50,14 @@ func TestApproveShotsRequiresFreshAuditOnRisk(t *testing.T) {
 	pipe.ShotList[0].AudioPlan.Mode = "post_tts_lipsync_pending"
 	hash, _ := ShotArtifactManifestHash(pipe.ShotList[0])
 	pipe.ShotList[0].InputManifestHash = hash
-	if err := ApproveShots(pipe); err == nil || !strings.Contains(err.Error(), "risk-triggered direction review") {
+	if err := approveDirectionTechnical(pipe); err == nil || !strings.Contains(err.Error(), "risk-triggered direction review") {
 		t.Fatalf("expected risk review blocker, got %v", err)
 	}
 }
 
 func TestApproveFactsRequiresIndependentReview(t *testing.T) {
-	pipe := &ScriptPipeline{SchemaVersion: PipelineSchemaVersion, StoryMap: &StoryMap{Logline: "x"}, Workflow: WorkflowState{AwaitingReview: "facts"}, SceneIndex: []SceneIndexEntry{{SceneID: "S001"}}, SceneArtifacts: map[string]*SceneArtifact{"S001": {SceneID: "S001"}}}
-	if err := ApproveFacts(pipe); err == nil || !strings.Contains(err.Error(), "independent story review") {
+	pipe := &ScriptPipeline{SchemaVersion: PipelineSchemaVersion, StoryMap: &StoryMap{Logline: "x"}, Workflow: WorkflowState{AwaitingReview: "blueprint"}, SceneIndex: []SceneIndexEntry{{SceneID: "S001"}}, SceneArtifacts: map[string]*SceneArtifact{"S001": {SceneID: "S001"}}}
+	if err := approveStoryTechnical(pipe); err == nil || !strings.Contains(err.Error(), "independent story review") {
 		t.Fatalf("expected review blocker, got %v", err)
 	}
 }
@@ -75,7 +75,7 @@ func TestApplyRepairPreviewReturnsToCorrectGate(t *testing.T) {
 	shots := validShotApprovalPipeline()
 	shots.Workflow.ShotsApproved = true
 	shots.PendingRepairImpact = "shots"
-	shots.Workflow.AwaitingReview = "shots"
+	shots.Workflow.AwaitingReview = "blueprint"
 	lock, err := storyLockHash(shots)
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +91,7 @@ func TestApplyRepairPreviewReturnsToCorrectGate(t *testing.T) {
 
 func TestTrackStageRunRecordsRetryAndFailure(t *testing.T) {
 	pipe := &ScriptPipeline{}
-	calls, err := trackStageRun(pipe, StageStoryGlobal, ProcessOpts{}, func() (int, error) { return 2, nil })
+	calls, err := trackStageRun(pipe, StageStoryScenes, ProcessOpts{}, func() (int, error) { return 2, nil })
 	if err != nil || calls != 2 || pipe.StageRuns[0].AutoRetries != 1 {
 		t.Fatalf("retry not recorded: %+v", pipe.StageRuns)
 	}
@@ -104,7 +104,7 @@ func TestTrackStageRunRecordsRetryAndFailure(t *testing.T) {
 func TestGate2ReviewMetadataDoesNotInvalidateManifest(t *testing.T) {
 	pipe := validShotApprovalPipeline()
 	before := pipe.ShotList[0].InputManifestHash
-	if err := ApproveShots(pipe); err != nil {
+	if err := approveDirectionTechnical(pipe); err != nil {
 		t.Fatal(err)
 	}
 	after, err := ShotArtifactManifestHash(pipe.ShotList[0])

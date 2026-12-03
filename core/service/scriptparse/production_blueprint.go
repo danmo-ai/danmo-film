@@ -14,7 +14,7 @@ func (s *ProductionService) RunProductionBlueprint(ctx context.Context, episodeI
 	if err != nil {
 		return nil, err
 	}
-	if pipe.Workflow.FactsApproved && pipe.Workflow.ShotsApproved && len(pipe.ShotList) > 0 {
+	if pipe.Workflow.ShotsApproved && len(pipe.ShotList) > 0 {
 		return s.snapshot(agg)
 	}
 	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, agg.Revision, "direction_running", nil, "", ""); err != nil {
@@ -34,6 +34,7 @@ func (s *ProductionService) RunProductionBlueprint(ctx context.Context, episodeI
 		Model: opts.Model, Locale: opts.Locale, ExistingRoster: roster, Artifacts: s.engine,
 		OnlySceneIDs: opts.OnlySceneIDs, TargetDurationSec: opts.TargetDurationSec,
 		SegmentDurationSec: opts.PreferredShotSec, MaxClipSec: opts.MaxShotSec, Instruction: opts.Instruction,
+		ReviewOnly: opts.ReviewOnly, RerunStage: opts.RerunStage,
 	}, nil)
 	if err := s.persistAfterRun(agg, pipe, runErr); err != nil {
 		return nil, err
@@ -80,7 +81,7 @@ func (s *ProductionService) ApproveProductionBlueprint(episodeID, version, hash,
 	if hash != "" && hash != packet.ContentHash {
 		return nil, fmt.Errorf("blueprint hash conflict: reviewed %s, current %s", hash, packet.ContentHash)
 	}
-	if err := ApproveFacts(pipe); err != nil {
+	if err := approveStoryTechnical(pipe); err != nil {
 		return nil, err
 	}
 	lockRef, err := s.publishStoryLock(agg, pipe, approvedBy, note, "approved")
@@ -95,16 +96,16 @@ func (s *ProductionService) ApproveProductionBlueprint(episodeID, version, hash,
 	if err != nil || fresh == nil {
 		return nil, fmt.Errorf("production aggregate lost")
 	}
-	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, "story_locked", state, lockRef.Version, lockRef.Hash); err != nil {
+	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, "", state, lockRef.Version, lockRef.Hash); err != nil {
 		return nil, err
 	}
 	if err := s.markStoryAggregates(agg, "locked"); err != nil {
 		return nil, err
 	}
-	if err := ApproveShots(pipe); err != nil {
+	if err := approveDirectionTechnical(pipe); err != nil {
 		return nil, err
 	}
-	if err := persistLocalStage(pipe, s.engine, StageGate2, map[string]any{"decision": "blueprint_approved", "content_hash": packet.ContentHash}); err != nil {
+	if err := persistLocalStage(pipe, s.engine, StageBlueprint, map[string]any{"decision": "blueprint_approved", "content_hash": packet.ContentHash}); err != nil {
 		return nil, err
 	}
 	directionRef, err := s.publishDirectionLock(agg, pipe, approvedBy, note)
@@ -122,7 +123,7 @@ func (s *ProductionService) ApproveProductionBlueprint(episodeID, version, hash,
 	state["direction_lock_ref"] = refMap(directionRef)
 	state["episode_exit"] = pipe.EpisodeExit
 	state["blueprint_approval_hash"] = packet.ContentHash
-	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, "direction_locked", state, directionRef.Version, directionRef.Hash); err != nil {
+	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, "blueprint_approved", state, directionRef.Version, directionRef.Hash); err != nil {
 		return nil, err
 	}
 	if err := s.markAggregates(agg, port.AggShotArtifact, "locked"); err != nil {

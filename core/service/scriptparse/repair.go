@@ -213,10 +213,8 @@ func RepairPreview(ctx context.Context, llm port.LLMProvider, opts RepairPreview
 	stageRunID = repairStage + "_" + fmt.Sprint(time.Now().UnixNano())
 	if impact == "facts" {
 		pipe.Workflow.FactsApproved = false
-		pipe.Workflow.AwaitingReview = "facts"
-	} else {
-		pipe.Workflow.AwaitingReview = "shots"
 	}
+	pipe.Workflow.AwaitingReview = "blueprint"
 	pipe.StageRuns = append(pipe.StageRuns, StageRun{ID: stageRunID, Stage: repairStage, Status: "running", StartedAt: time.Now().UTC().Format(time.RFC3339)})
 	if opts.Artifacts != nil {
 		var err error
@@ -391,21 +389,17 @@ func ApplyRepairPreview(pipe *ScriptPipeline) (*ScriptPipeline, error) {
 		if pipe.Continuity != nil {
 			pipe.Continuity.ReviewStatus = ReviewNeedsRevision
 		}
-		pipe.Workflow.Stage = StageGate1
-		pipe.Workflow.Status = "awaiting_review"
-		pipe.Workflow.AwaitingReview = "facts"
-	} else {
-		pipe.Workflow.Stage = StageGate2
-		pipe.Workflow.Status = "awaiting_review"
-		pipe.Workflow.AwaitingReview = "shots"
 	}
+	pipe.Workflow.Stage = StageBlueprint
+	pipe.Workflow.Status = "awaiting_review"
+	pipe.Workflow.AwaitingReview = "blueprint"
 	if pipe.Workflow.FactsApproved && pipe.StoryLockHash != "" {
 		lock, err := storyLockHash(pipe)
 		if err != nil {
 			return nil, err
 		}
 		if lock != pipe.StoryLockHash {
-			return nil, fmt.Errorf("production edit changed locked story; return to Gate 1")
+			return nil, fmt.Errorf("production edit changed locked story; the blueprint must be re-confirmed")
 		}
 	}
 	LintPipeline(pipe)
@@ -1046,7 +1040,7 @@ func summarizePath(artifact any, fieldPath string) any {
 }
 
 func repairStageForTargets(pipe *ScriptPipeline, targets []RepairTarget) string {
-	if pipe != nil && (pipe.Workflow.AwaitingReview == "facts" || !pipe.Workflow.FactsApproved) {
+	if pipe != nil && !pipe.Workflow.FactsApproved {
 		return StageStoryRepair
 	}
 	for _, t := range targets {

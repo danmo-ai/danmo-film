@@ -5,8 +5,9 @@ import (
 	"strings"
 )
 
-// ShotProductionEdit is the only server-accepted Gate2 mutation surface. Story
-// facts and dialogue text/speakers are deliberately absent: edit those at Gate1.
+// ShotProductionEdit is the only server-accepted production mutation surface.
+// Story facts and dialogue text/speakers are deliberately absent: those are
+// story-layer changes that re-open the whole blueprint.
 type ShotProductionEdit struct {
 	NarrativePurpose    *string            `json:"narrative_purpose,omitempty"`
 	ShotSize            *string            `json:"shot_size,omitempty"`
@@ -34,6 +35,7 @@ type ShotProductionEdit struct {
 	StartFrameAssetRef  *string            `json:"start_frame_asset_ref,omitempty"`
 	EndFrameAssetRef    *string            `json:"end_frame_asset_ref,omitempty"`
 	SourceVideoAssetRef *string            `json:"source_video_asset_ref,omitempty"`
+	AmbienceAssetRef    *string            `json:"ambience_asset_ref,omitempty"`
 }
 
 func EditShotProduction(pipe *ScriptPipeline, shotID string, edit ShotProductionEdit) error {
@@ -43,12 +45,12 @@ func EditShotProduction(pipe *ScriptPipeline, shotID string, edit ShotProduction
 	if !pipe.Workflow.FactsApproved || pipe.StoryLockHash == "" {
 		return fmt.Errorf("story lock required for production edit")
 	}
-	if !pipe.Workflow.ShotsApproved && pipe.Workflow.AwaitingReview != "shots" {
-		return fmt.Errorf("shots are not in Gate 2 review")
+	if !pipe.Workflow.ShotsApproved && pipe.Workflow.AwaitingReview != "blueprint" {
+		return fmt.Errorf("shots are not in blueprint review")
 	}
 	before, err := storyLockHash(pipe)
 	if err != nil || before != pipe.StoryLockHash {
-		return fmt.Errorf("story lock mismatch; return to Gate 1")
+		return fmt.Errorf("story lock mismatch; the blueprint must be re-confirmed")
 	}
 	var sh *ShotListItem
 	for i := range pipe.ShotList {
@@ -109,6 +111,9 @@ func EditShotProduction(pipe *ScriptPipeline, shotID string, edit ShotProduction
 		sh.AudioPlan.Mode = *edit.AudioMode
 	}
 	sh.AudioPlan.Dialogue = sh.DialogueLines
+	if edit.AmbienceAssetRef != nil {
+		sh.AudioPlan.AmbienceAssetRef = strings.TrimSpace(*edit.AmbienceAssetRef)
+	}
 	var pack *GenerationPackage
 	for i := range pipe.GenPackages {
 		if pipe.GenPackages[i].ShotID == shotID {
@@ -128,8 +133,8 @@ func EditShotProduction(pipe *ScriptPipeline, shotID string, edit ShotProduction
 	if edit.KeyframePrompt != nil {
 		pack.StartVisual = pack.KeyframePrompt
 	}
-	pipe.Workflow.ShotsApproved, pipe.Workflow.AwaitingReview = false, "shots"
-	pipe.Workflow.Stage, pipe.Workflow.Status = StageGate2, "awaiting_review"
+	pipe.Workflow.ShotsApproved, pipe.Workflow.AwaitingReview = false, "blueprint"
+	pipe.Workflow.Stage, pipe.Workflow.Status = StageBlueprint, "awaiting_review"
 	pipe.AuditReport = nil
 	for i := range pipe.ShotList {
 		// Unchanged shots retain their exact plan version and deterministic hash.

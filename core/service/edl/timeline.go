@@ -48,6 +48,7 @@ type Clip struct {
 	Gain             float64  `json:"gain,omitempty"` // zero means the legacy default (1.0); use Muted for silence
 	Muted            bool     `json:"muted,omitempty"`
 	NativeAudio      bool     `json:"native_audio,omitempty"` // video clip carries its own audiovisual take audio
+	PreviewOnly      bool     `json:"preview_only,omitempty"` // animatic still frame: no take exists yet
 	FadeInSec        float64  `json:"fade_in_sec,omitempty"`
 	FadeOutSec       float64  `json:"fade_out_sec,omitempty"`
 	LineageRefs      []string `json:"lineage_refs,omitempty"`
@@ -218,6 +219,12 @@ func (t *Timeline) ValidateSources(sources []SourceDuration) error {
 		}
 		if tr.Kind == TrackVideo {
 			for _, cl := range tr.Clips {
+				if cl.PreviewOnly {
+					if len(cl.LineageRefs) == 0 {
+						return fmt.Errorf("preview clip %s requires shot lineage", cl.ClipID)
+					}
+					continue
+				}
 				if strings.TrimSpace(cl.TakeRef) == "" || len(cl.LineageRefs) == 0 {
 					return fmt.Errorf("video clip %s requires take_ref and shot lineage", cl.ClipID)
 				}

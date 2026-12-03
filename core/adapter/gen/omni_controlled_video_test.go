@@ -91,38 +91,122 @@ func TestDashScopeVideoExtendUsesOnlyReferenceVideo(t *testing.T) {
 	req.References = []port.OmniReference{{AssetRef: "https://cdn.example/source.mp4", Kind: "video", Role: "motion"}}
 	_, err = provider.buildWan3OmniPayload("wan3.0-video", req)
 	requireAdapterError(t, err, "role=source_video")
-
-	for _, role := range []string{"start_frame", "end_frame"} {
-		req.GenerationSemantic = port.SemanticKeyframedShot
-		req.References = []port.OmniReference{{AssetRef: "https://cdn.example/frame.png", Kind: "image", Role: role}}
-		_, err = provider.buildWan3OmniPayload("wan3.0-video", req)
-		requireAdapterError(t, err, "not verified")
-	}
 }
 
-func TestMiniMaxRejectsUnverifiedControlledVideoMappings(t *testing.T) {
-	for _, tc := range []struct {
-		role string
-		kind string
-	}{
-		{role: "start_frame", kind: "image"},
-		{role: "end_frame", kind: "image"},
-		{role: "source_video", kind: "video"},
-	} {
-		req := adapterControlledRequest(port.SemanticKeyframedShot)
-		req.References = []port.OmniReference{{AssetRef: "data:application/octet-stream;base64,AA==", Kind: tc.kind, Role: tc.role}}
-		_, err := buildMiniMaxH3OmniPayload("MiniMax-H3", req, func(id string) string { return id })
-		requireAdapterError(t, err, "not verified")
+func TestDashScopeKeyframedMapsTemporalFrames(t *testing.T) {
+	provider := NewDashScope("https://example.invalid", "key", "wan3.0-video")
+	req := adapterControlledRequest(port.SemanticKeyframedShot)
+	req.CapabilitySnapshot.LastFrame = true
+	req.CapabilitySnapshot.FramesExcludeReferences = true
+	req.References = []port.OmniReference{{AssetRef: "https://cdn.example/start.png", Kind: "image", Role: "start_frame"}}
+	payload, err := provider.buildWan3OmniPayload("wan3.0-video", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media := payload["input"].(map[string]any)["media"].([]map[string]any)
+	if len(media) != 1 || media[0]["type"] != "first_frame" {
+		t.Fatalf("start_frame media = %+v", media)
 	}
 
-	req := adapterControlledRequest(port.SemanticReferenceGroup)
-	req.References = []port.OmniReference{{AssetRef: "data:image/png;base64,bG9vaw==", Kind: "image", Role: "look"}}
+	req.References = append(req.References, port.OmniReference{AssetRef: "https://cdn.example/end.png", Kind: "image", Role: "end_frame"})
+	payload, err = provider.buildWan3OmniPayload("wan3.0-video", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media = payload["input"].(map[string]any)["media"].([]map[string]any)
+	if len(media) != 2 || media[0]["type"] != "first_frame" || media[1]["type"] != "last_frame" {
+		t.Fatalf("keyframed media = %+v", media)
+	}
+
+	req.References = []port.OmniReference{{AssetRef: "https://cdn.example/end.png", Kind: "image", Role: "end_frame"}}
+	_, err = provider.buildWan3OmniPayload("wan3.0-video", req)
+	requireAdapterError(t, err, "requires a first_frame")
+
+	req.References = []port.OmniReference{
+		{AssetRef: "https://cdn.example/start.png", Kind: "image", Role: "start_frame"},
+		{AssetRef: "https://cdn.example/look.png", Kind: "image", Role: "look"},
+	}
+	_, err = provider.buildWan3OmniPayload("wan3.0-video", req)
+	requireAdapterError(t, err, "exclusive")
+}
+
+func TestMiniMaxControlledVideoMappings(t *testing.T) {
+	req := adapterControlledRequest(port.SemanticKeyframedShot)
+	req.References = []port.OmniReference{{AssetRef: "data:image/png;base64,c3RhcnQ=", Kind: "image", Role: "start_frame"}}
 	payload, err := buildMiniMaxH3OmniPayload("MiniMax-H3", req, func(id string) string { return id })
 	if err != nil {
 		t.Fatal(err)
 	}
 	content := payload["content"].([]map[string]any)
+	if content[1]["role"] != "first_frame" {
+		t.Fatalf("start_frame content = %+v", content)
+	}
+
+	req.References = append(req.References, port.OmniReference{AssetRef: "data:image/png;base64,ZW5k", Kind: "image", Role: "end_frame"})
+	payload, err = buildMiniMaxH3OmniPayload("MiniMax-H3", req, func(id string) string { return id })
+	if err != nil {
+		t.Fatal(err)
+	}
+	content = payload["content"].([]map[string]any)
+	if content[1]["role"] != "first_frame" || content[2]["role"] != "last_frame" {
+		t.Fatalf("keyframed content = %+v", content)
+	}
+
+	req.References = []port.OmniReference{{AssetRef: "data:image/png;base64,ZW5k", Kind: "image", Role: "end_frame"}}
+	_, err = buildMiniMaxH3OmniPayload("MiniMax-H3", req, func(id string) string { return id })
+	requireAdapterError(t, err, "requires a first_frame")
+
+	req.References = []port.OmniReference{
+		{AssetRef: "data:image/png;base64,c3RhcnQ=", Kind: "image", Role: "start_frame"},
+		{AssetRef: "data:image/png;base64,bG9vaw==", Kind: "image", Role: "look"},
+	}
+	_, err = buildMiniMaxH3OmniPayload("MiniMax-H3", req, func(id string) string { return id })
+	requireAdapterError(t, err, "exclusive")
+
+	req.References = []port.OmniReference{{AssetRef: "data:video/mp4;base64,c291cmNl", Kind: "video", Role: "source_video"}}
+	_, err = buildMiniMaxH3OmniPayload("MiniMax-H3", req, func(id string) string { return id })
+	requireAdapterError(t, err, "not verified")
+
+	req = adapterControlledRequest(port.SemanticReferenceGroup)
+	req.References = []port.OmniReference{{AssetRef: "data:image/png;base64,bG9vaw==", Kind: "image", Role: "look"}}
+	payload, err = buildMiniMaxH3OmniPayload("MiniMax-H3", req, func(id string) string { return id })
+	if err != nil {
+		t.Fatal(err)
+	}
+	content = payload["content"].([]map[string]any)
 	if content[1]["role"] != "reference_image" {
 		t.Fatalf("ordinary look reference changed role: %+v", content)
 	}
+}
+
+func TestSeedanceControlledVideoMappings(t *testing.T) {
+	provider := NewVolcengine("https://example.invalid", "key", "doubao-seedance-1-0-pro-250528")
+	req := adapterControlledRequest(port.SemanticKeyframedShot)
+	req.References = []port.OmniReference{
+		{AssetRef: "data:image/png;base64,c3RhcnQ=", Kind: "image", Role: "start_frame"},
+		{AssetRef: "data:image/png;base64,ZW5k", Kind: "image", Role: "end_frame"},
+	}
+	payload, err := provider.buildSeedancePayload("doubao-seedance-1-0-pro-250528", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := payload["content"].([]map[string]any)
+	if content[1]["role"] != "first_frame" || content[2]["role"] != "last_frame" {
+		t.Fatalf("seedance keyframed content = %+v", content)
+	}
+	if payload["duration"] != 6 || payload["ratio"] != "adaptive" {
+		t.Fatalf("seedance params = %+v", payload)
+	}
+
+	req.References = append(req.References, port.OmniReference{AssetRef: "data:image/png;base64,bG9vaw==", Kind: "image", Role: "look"})
+	_, err = provider.buildSeedancePayload("doubao-seedance-1-0-pro-250528", req)
+	requireAdapterError(t, err, "exclusive")
+
+	req.References = []port.OmniReference{{AssetRef: "data:video/mp4;base64,c291cmNl", Kind: "video", Role: "source_video"}}
+	_, err = provider.buildSeedancePayload("doubao-seedance-1-0-pro-250528", req)
+	requireAdapterError(t, err, "no verified source_video extension")
+
+	req.References = []port.OmniReference{{AssetRef: "data:audio/mp3;base64,AA==", Kind: "audio", Role: "voice"}}
+	_, err = provider.buildSeedancePayload("doubao-seedance-1-0-pro-250528", req)
+	requireAdapterError(t, err, "no reference audio")
 }

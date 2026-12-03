@@ -1,7 +1,6 @@
 package scriptparse_test
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,23 +18,7 @@ import (
 func edlAcceptedEpisodeFixture(t *testing.T) (*scriptparse.ProductionService, string) {
 	t.Helper()
 	svc, seriesID, episodeID, _ := v4EpisodeFixture(t)
-	ctx := context.Background()
-	if _, err := svc.RunStoryLayer(ctx, episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh"}); err != nil {
-		t.Fatal(err)
-	}
-	snap, err := svc.GetProduction(episodeID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ApproveStoryLock(episodeID, "", snap.StoryHash, "tester", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.RunDirectionLayer(ctx, episodeID, scriptparse.ProductionRunOptions{Model: "test/model", Locale: "zh"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ApproveDirectionLock(episodeID, "tester", ""); err != nil {
-		t.Fatal(err)
-	}
+	runApprovedBlueprint(t, svc, episodeID)
 	groups, err := svc.CompileEpisodeGroups(episodeID, testMediaOptions())
 	if err != nil {
 		t.Fatal(err)
