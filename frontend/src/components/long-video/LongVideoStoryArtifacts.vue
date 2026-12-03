@@ -2,7 +2,6 @@
   <section class="lv-story-artifacts lv-section" aria-labelledby="lv-story-artifacts-title">
     <header class="lv-story-artifacts__header">
       <div class="lv-story-artifacts__heading">
-        <p class="film-eyebrow">{{ $tt('video.longVideoArtifactsSectionStory') }}</p>
         <h2 id="lv-story-artifacts-title">{{ $tt('video.longVideoArtifactsTitle') }}</h2>
         <p>{{ copy('按故事产物查看：场 → 节拍 → 关联镜头。镜头仅通过 source_beat_ids 关联，不包含 ShotGroup 层级。', 'Scene → beat → related shots. Shots are linked only by source_beat_ids; ShotGroups are not part of the story hierarchy.') }}</p>
       </div>

@@ -64,11 +64,6 @@
           <div class="lv-workbench__editor lv-editor-workspace">
           <div class="lv-editor-pane-host">
         <div v-show="editorTab === 'script'" class="lv-editor-pane lv-editor-pane--script">
-          <LongVideoStoryArtifacts
-            v-if="activeScriptPipeline"
-            :pipeline="activeScriptPipeline"
-            @open-shot="onOpenStoryboardShot"
-          />
           <LongVideoBriefPanel
             ref="briefPanelRef"
             :script-text="scriptText"
@@ -105,6 +100,11 @@
             @expand-script="onScriptExpand"
             @parse-script="onScriptParse"
             @save="saveProject"
+          />
+          <LongVideoStoryArtifacts
+            v-if="activeScriptPipeline"
+            :pipeline="activeScriptPipeline"
+            @open-shot="onOpenStoryboardShot"
           />
         </div>
 

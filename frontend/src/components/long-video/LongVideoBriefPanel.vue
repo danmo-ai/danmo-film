@@ -3,7 +3,7 @@
     <div class="lv-script-studio__body">
         <div class="lv-script-studio__composer">
         <div class="lv-script-studio__composer-bar">
-          <button type="button" class="lv-script-studio__composer-toggle" :aria-expanded="composerOpen" @click="composerOpen = !composerOpen">
+          <button type="button" class="lv-script-studio__composer-toggle" :aria-expanded="composerOpen" @click="toggleComposer">
             <svg class="lv-script-studio__composer-caret" :class="{ 'is-open': composerOpen }" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
               <path d="M4 2 L9 6 L4 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
@@ -93,7 +93,17 @@ const emit = defineEmits<{
 
 const { t: $tt, locale } = useI18n();
 const fileInputRef = ref<HTMLInputElement | null>(null);
-const composerOpen = ref(true);
+// Collapse by default once the episode already has products; the user can
+// still expand it and their choice sticks for the session.
+const composerUserToggled = ref(false);
+const composerOpen = ref(!props.scriptPipeline);
+watch(() => props.scriptPipeline, (pipe) => {
+  if (!composerUserToggled.value && pipe) composerOpen.value = false;
+});
+function toggleComposer() {
+  composerUserToggled.value = true;
+  composerOpen.value = !composerOpen.value;
+}
 const parseLoading = computed(() => Boolean(props.parsing || props.generatingStoryboard || props.pipelineApproving || props.pipelineRepairing || props.pipelineApplyingRepair));
 const resumeStageLabel = computed(() => resumeStageFromPipeline(props.scriptPipeline) || '');
 const canResumePipeline = computed(() => Boolean(resumeStageLabel.value));
