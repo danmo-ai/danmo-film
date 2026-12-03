@@ -131,16 +131,16 @@
           <p class="muted">{{ $tt('video.longVideoInspectorTitle') }}</p>
         </div>
       </div>
-      <LongVideoStepSaveBar
-        :save-label="$tt('video.longVideoSaveStepStoryboard')"
-        :hint="$tt('video.longVideoSaveStepStoryboardHint')"
+    </div>
+    <LongVideoStepSaveBar
+      :save-label="$tt('video.longVideoSaveStepStoryboard')"
+      :hint="$tt('video.longVideoSaveStepStoryboardHint')"
       :loading="saving"
       :next-label="$tt('video.longVideoStepNextDelivery')"
       flush
       @save="$emit('save')"
       @next="$emit('next')"
     />
-    </div>
   </section>
 </template>
 
@@ -297,7 +297,6 @@ watch(
   gap: 12px;
   flex: 1;
   min-height: 0;
-  height: 100%;
 }
 
 .lv-storyboard-workshop__toolbar {
