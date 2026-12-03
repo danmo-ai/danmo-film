@@ -8,19 +8,24 @@
               <path d="M3 1.5 L8.5 5 L3 8.5 Z" fill="currentColor" />
             </svg>
             <span class="lv-script-studio__composer-title">{{ locale.startsWith('zh') ? '剧本原文' : 'Source script' }}</span>
-            <span v-if="editorFootStat" class="lv-script-studio__composer-stat">{{ editorFootStat }}</span>
-            <span v-if="expandHint" class="lv-script-studio__composer-hint">{{ expandHint }}</span>
           </button>
+          <input ref="fileInputRef" type="file" accept=".txt,text/plain" class="lv-script-studio__file-input" @change="onFileSelected" />
+        </div>
+        <template v-if="composerOpen">
+        <div class="lv-script-studio__composer-actions">
+          <input class="lv-script-studio__chapter-title dq-input" type="text" :value="chapterTitle" :placeholder="$tt('video.longVideoChapterTitlePh')" @input="onChapterTitleInput" />
           <div class="lv-script-studio__composer-bar-actions">
-            <input class="lv-script-studio__chapter-title dq-input" type="text" :value="chapterTitle" :placeholder="$tt('video.longVideoChapterTitlePh')" @input="onChapterTitleInput" />
             <DqButton size="sm" type="text" @click="fileInputRef?.click()">{{ $tt('video.longVideoScriptUploadTxt') }}</DqButton>
             <DqButton size="sm" :loading="scriptExpanding" :disabled="scriptExpanding || parsing || !scriptText.trim()" @click="emit('expand-script')">{{ scriptExpanding ? $tt('video.longVideoScriptExpanding') : $tt('video.longVideoScriptExpand') }}</DqButton>
             <DqButton size="sm" type="primary" :loading="parsing" :disabled="parsing || !scriptText.trim()" @click="emit('parse-script')">{{ parsing ? $tt('video.longVideoScriptParsing') : $tt('video.longVideoScriptParseUnified') }}</DqButton>
             <DqButton size="sm" :loading="saving" @click="emit('save')">{{ $tt('video.longVideoSaveStepScript') }}</DqButton>
           </div>
-          <input ref="fileInputRef" type="file" accept=".txt,text/plain" class="lv-script-studio__file-input" @change="onFileSelected" />
         </div>
-        <template v-if="composerOpen">
+        <div v-if="editorFootStat || expandHint" class="lv-script-studio__composer-meta">
+          <span v-if="editorFootStat">{{ editorFootStat }}</span>
+          <span v-if="editorFootStat && expandHint" aria-hidden="true">·</span>
+          <span v-if="expandHint" class="lv-script-studio__composer-hint">{{ expandHint }}</span>
+        </div>
         <textarea class="lv-script-studio__textarea dq-input dq-input--textarea lv-script-studio__textarea--long" :value="scriptText" :placeholder="$tt('video.longVideoScriptInputPlaceholder')" @input="onScriptInput" />
         <div v-if="parseLoading && parseProgressPhase" class="lv-script-studio__parse-progress" role="status" aria-live="polite">
           <span class="lv-script-studio__parse-progress-label">{{ parseProgressMessage || $tt('video.longVideoParseProgressTitle') }}</span>
@@ -145,6 +150,7 @@ async function onFileSelected(event: Event) {
 .lv-script-studio__file-input { display: none; }
 .lv-script-studio__composer { display: flex; flex-direction: column; gap: 12px; }
 .lv-script-studio__composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 8px; border-bottom: 1px solid var(--dq-border); }
+.lv-script-studio__composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .lv-script-studio__composer-bar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
 .lv-script-studio__composer-toggle { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .lv-script-studio__composer-toggle:hover .lv-script-studio__composer-title { color: var(--dq-primary); }
