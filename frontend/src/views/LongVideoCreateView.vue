@@ -87,7 +87,6 @@
             :parse-blocked-reason="scriptParseHardBlockedReason"
             :script-pipeline="activeScriptPipeline"
             :series-episode="Boolean(project?.series_id)"
-            :episode-exit="project?.episode_exit"
             :pipeline-approving="pipelineApproving"
             :pipeline-repairing="pipelineRepairing"
             :pipeline-applying-repair="pipelineApplyingRepair"
@@ -101,7 +100,6 @@
             @regenerate-beat="onRegenerateBeat"
             @clear-parse-blocked="clearParseBlocked"
             @approve-blueprint="onApprovePipelineBlueprint"
-            @update-episode-exit="onUpdateEpisodeExit"
             @resume-pipeline="onResumePipeline"
             @open-task-center="openScriptReviewTaskCenter"
             @expand-script="onScriptExpand"
@@ -2980,16 +2978,6 @@ async function applyPipelineResult(
         : base.chapter_analysis?.scene_beats ?? [],
     },
     shots: nextShots,
-  });
-}
-
-function onUpdateEpisodeExit(exit: NonNullable<LongVideoProjectState['episode_exit']>) {
-  const pipe = activeScriptPipeline.value;
-  if (!pipe) return;
-  const nextExit = { ...exit, source_episode_id: project.value?.project_id, source_version_id: pipe.version_id };
-  longVideoProject.patchProject({
-    episode_exit: nextExit,
-    script_pipeline: { ...pipe, episode_exit: nextExit },
   });
 }
 

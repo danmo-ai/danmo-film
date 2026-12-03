@@ -38,11 +38,6 @@
         </DqAlert>
         </template>
       </div>
-      <section v-if="seriesEpisode && scriptPipeline" class="lv-script-exit">
-        <label for="lv-script-ending-summary">{{ $tt('video.longVideoEpisodeExitSummary') }}</label>
-        <textarea id="lv-script-ending-summary" v-model="endingSummaryDraft" class="dq-input" rows="2" :disabled="blueprintApproved" />
-        <DqButton size="sm" :disabled="endingSummarySaved || parseLoading || blueprintApproved" @click="saveEndingSummary">{{ $tt('video.longVideoSaveStepScript') }}</DqButton>
-      </section>
       <section v-if="awaitingBlueprint" class="lv-script-review" aria-label="Script review">
         <div class="lv-script-review__copy">
           <span class="lv-script-review__eyebrow">{{ locale.startsWith('zh') ? '复验后的制作蓝图' : 'Revalidated production blueprint' }}</span>
@@ -82,7 +77,6 @@ const props = defineProps<{
   parseBlockedReason?: string;
   scriptPipeline?: ScriptPipeline | null;
   seriesEpisode?: boolean;
-  episodeExit?: import('@/types').EpisodeExitState;
   pipelineApproving?: boolean;
   pipelineRepairing?: boolean;
   pipelineApplyingRepair?: boolean;
@@ -95,7 +89,6 @@ const emit = defineEmits<{
   (e: 'update:chapterTitle', value: string): void;
   (e: 'generate-storyboard' | 'clear-parse-blocked' | 'resume-pipeline' | 'parse-script' | 'expand-script' | 'save'): void;
   (e: 'approve-blueprint' | 'open-task-center'): void;
-  (e: 'update-episode-exit', value: import('@/types').EpisodeExitState): void;
 }>();
 
 const { t: $tt, locale } = useI18n();
@@ -136,13 +129,6 @@ async function onFileSelected(event: Event) {
   try { emit('update:scriptText', await file.text()); } catch { toast.error($tt('video.longVideoChapterFileReadFailed')); }
   input.value = '';
 }
-const endingSummaryDraft = ref(props.episodeExit?.ending_summary ?? '');
-watch(() => props.episodeExit?.ending_summary, (value) => { endingSummaryDraft.value = value ?? ''; });
-const endingSummarySaved = computed(() => endingSummaryDraft.value === (props.episodeExit?.ending_summary ?? ''));
-function saveEndingSummary() {
-  if (!props.scriptPipeline) return;
-  emit('update-episode-exit', { ...(props.scriptPipeline.episode_exit ?? {}), ending_summary: endingSummaryDraft.value.trim() });
-}
 </script>
 
 <style scoped>
@@ -168,8 +154,5 @@ function saveEndingSummary() {
 .lv-script-review__eyebrow { color: var(--dq-primary); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
 .lv-script-review__actions { justify-content: flex-end; }
 .lv-script-review__issues { color: var(--dq-warning) !important; }
-.lv-script-exit { display: grid; gap: 8px; padding: 16px 20px; border: 1px solid var(--dq-border); border-radius: 12px; background: var(--dq-bg-container); }
-.lv-script-exit label { font-weight: 600; }
-.lv-script-exit button { justify-self: end; }
 @media (max-width: 760px) { .lv-script-review { align-items: stretch; flex-direction: column; } .lv-script-review__actions { justify-content: flex-start; } .lv-script-studio__composer-bar { align-items: flex-start; flex-direction: column; } }
 </style>
