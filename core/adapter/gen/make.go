@@ -387,7 +387,40 @@ func (p *MakeProvider) CreateAudio(ctx context.Context, req port.AudioRequest) (
 
 func (p *MakeProvider) GetTask(ctx context.Context, taskID string) (map[string]any, error) {
 	m, _, _, err := p.doJSON(ctx, http.MethodGet, "/api/tasks/"+taskID, nil)
-	return m, err
+	if err != nil {
+		return nil, err
+	}
+	// Make nests produced assets under result.asset_ids; the ingest path reads
+	// the flat envelope shape shared by the cloud adapters.
+	if _, ok := m["asset_ids"]; !ok {
+		if res, ok := m["result"].(map[string]any); ok {
+			if ids := rawAssetIDList(res["asset_ids"]); len(ids) > 0 {
+				m["asset_ids"] = ids
+			}
+			if errText := strVal(res["error"]); errText != "" && strVal(m["error"]) == "" {
+				m["error"] = errText
+			}
+		}
+	}
+	if strVal(m["error"]) == "" {
+		m["error"] = strVal(m["error_message"])
+	}
+	return m, nil
+}
+
+func rawAssetIDList(v any) []string {
+	var out []string
+	switch raw := v.(type) {
+	case []any:
+		for _, item := range raw {
+			if id := strVal(item); id != "" {
+				out = append(out, id)
+			}
+		}
+	case []string:
+		out = append(out, raw...)
+	}
+	return out
 }
 
 func (p *MakeProvider) CancelTask(ctx context.Context, taskID string) error {
