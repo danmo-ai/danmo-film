@@ -36,6 +36,7 @@ type ShotProductionEdit struct {
 	EndFrameAssetRef    *string            `json:"end_frame_asset_ref,omitempty"`
 	SourceVideoAssetRef *string            `json:"source_video_asset_ref,omitempty"`
 	AmbienceAssetRef    *string            `json:"ambience_asset_ref,omitempty"`
+	QualityTier         *string            `json:"quality_tier,omitempty"`
 }
 
 func EditShotProduction(pipe *ScriptPipeline, shotID string, edit ShotProductionEdit) error {
@@ -113,6 +114,13 @@ func EditShotProduction(pipe *ScriptPipeline, shotID string, edit ShotProduction
 	sh.AudioPlan.Dialogue = sh.DialogueLines
 	if edit.AmbienceAssetRef != nil {
 		sh.AudioPlan.AmbienceAssetRef = strings.TrimSpace(*edit.AmbienceAssetRef)
+	}
+	if edit.QualityTier != nil {
+		tier := strings.ToUpper(strings.TrimSpace(*edit.QualityTier))
+		if tier != "A" && tier != "B" && tier != "C" {
+			return fmt.Errorf("quality_tier must be A, B or C")
+		}
+		sh.QualityTier = tier
 	}
 	var pack *GenerationPackage
 	for i := range pipe.GenPackages {

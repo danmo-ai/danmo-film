@@ -46,7 +46,7 @@ func (c *OpenAIResponsesClient) Chat(ctx context.Context, req port.LLMChatReques
 	}
 	input := make([]map[string]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
-		input = append(input, map[string]any{"role": m.Role, "content": m.Content})
+		input = append(input, map[string]any{"role": m.Role, "content": responsesContent(m)})
 	}
 	body := map[string]any{"model": model, "input": input}
 	if req.GenParams != nil {

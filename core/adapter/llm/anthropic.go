@@ -54,7 +54,7 @@ func (c *AnthropicClient) Chat(ctx context.Context, req port.LLMChatRequest) (po
 			system = m.Content
 			continue
 		}
-		msgs = append(msgs, map[string]any{"role": m.Role, "content": m.Content})
+		msgs = append(msgs, map[string]any{"role": m.Role, "content": anthropicContent(m)})
 	}
 	maxTok := 4096
 	temp := 0.35

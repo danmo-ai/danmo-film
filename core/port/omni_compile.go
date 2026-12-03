@@ -69,6 +69,9 @@ type OmniGroupInput struct {
 	EndFrameAssetRef    string `json:"end_frame_asset_ref,omitempty"`
 	SourceVideoAssetRef string `json:"source_video_asset_ref,omitempty"`
 	InputManifest       string `json:"input_manifest_hash"`
+	// RepairNote carries one semantic repair round's findings into the scene
+	// prompt; it is bound into the request hash like every other input.
+	RepairNote string `json:"repair_note,omitempty"`
 }
 
 // CompiledOmniGroup is the deterministic submit plan for one ShotGroup.
@@ -369,6 +372,9 @@ func CompileOmniGroup(input OmniGroupInput, semantic GenerationSemantic, modelPr
 	scenePrompt := strings.TrimSpace(input.ScenePrompt)
 	if scenePrompt == "" {
 		scenePrompt = compileOmniScenePrompt(input, specs, refs)
+	}
+	if note := strings.TrimSpace(input.RepairNote); note != "" {
+		scenePrompt += "\nRepair direction (fix only these findings; keep everything else unchanged): " + note
 	}
 
 	req := OmniVideoRequest{

@@ -28,6 +28,7 @@ func (a *App) registerMedia(r *gin.Engine) {
 	g.POST("/media/groups/:group_id/ingest", a.mediaIngestGroup)
 	g.GET("/media/candidates", a.mediaCandidates)
 	g.POST("/media/groups/:group_id/accept", a.mediaAcceptGroup)
+	g.POST("/media/groups/:group_id/review", a.mediaReviewGroup)
 	g.POST("/preview-frames/generate", a.productionGeneratePreviewFrame)
 	g.POST("/preview-frames/bind", a.productionBindPreviewFrame)
 	g.POST("/animatic/render", a.productionRenderAnimatic)
@@ -198,4 +199,31 @@ func (a *App) mediaAcceptGroup(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "accepted"})
+}
+
+// mediaReviewGroup runs the batch semantic review, at most one repair round,
+// and B/C auto-adoption for one group. The review LLM must support images.
+func (a *App) mediaReviewGroup(c *gin.Context) {
+	if !a.requireProductionDeps(c) {
+		return
+	}
+	var body struct {
+		mediaCompileBody
+		ReviewModel string `json:"review_model"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		fail(c, http.StatusBadRequest, err)
+		return
+	}
+	opts, err := a.mediaOptions(body.mediaCompileBody)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err)
+		return
+	}
+	result, err := a.productionService().ReviewAndSelectGroupMedia(c.Request.Context(), c.Param("episode_id"), c.Param("group_id"), a.llm(), a.generation(), opts, body.ReviewModel)
+	if err != nil {
+		productionFail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }

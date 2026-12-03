@@ -392,7 +392,8 @@ func dedupeStrings(in []string) []string {
 // CompileShotGroups deterministically compiles every locked group into a typed
 // OmniVideoRequest. audioTracks supplies the deterministic TTS tracks required
 // by audio_driven groups (keyed by group id); missing tracks fail loud.
-func CompileShotGroups(pipe *ScriptPipeline, modelProfile string, capability port.OmniCapability, semantic string, audioTracks map[string]*port.OmniAudioTrack) (*ShotGroupCompileResult, error) {
+// repairNotes injects one semantic repair round's findings per group.
+func CompileShotGroups(pipe *ScriptPipeline, modelProfile string, capability port.OmniCapability, semantic string, audioTracks map[string]*port.OmniAudioTrack, repairNotes map[string]string) (*ShotGroupCompileResult, error) {
 	groups, err := BuildShotGroups(pipe, capability)
 	if err != nil {
 		return nil, err
@@ -403,6 +404,7 @@ func CompileShotGroups(pipe *ScriptPipeline, modelProfile string, capability por
 		if err != nil {
 			return nil, err
 		}
+		input.RepairNote = repairNotes[g.GroupID]
 		sem, err := selectGroupSemantic(g, capability, semantic, len(input.References) > 0)
 		if err != nil {
 			return nil, err

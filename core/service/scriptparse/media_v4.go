@@ -24,6 +24,9 @@ type MediaCompileOptions struct {
 	Semantic     string                          `json:"generation_semantic,omitempty"`
 	Capability   port.OmniCapability             `json:"-"`
 	AudioTracks  map[string]*port.OmniAudioTrack `json:"-"` // group_id → deterministic TTS track
+	// RepairNotes injects one semantic repair round's findings per group into
+	// the compiled scene prompt (bound into the request hash).
+	RepairNotes map[string]string `json:"-"`
 	// StageRef stages one Film fas_* asset on the owning provider for the job
 	// only (ephemeral input, never ownership transfer). Supplied by the HTTP
 	// adapter; nil means refs are already provider-native.
@@ -71,7 +74,7 @@ func (s *ProductionService) CompileEpisodeGroups(episodeID string, opts MediaCom
 	}
 	dirRef, err := refFromMap(asMapV4(agg.State["direction_lock_ref"]))
 	if err != nil {
-		return nil, fmt.Errorf("Gate 2 direction lock required before media compilation")
+		return nil, fmt.Errorf("blueprint direction lock required before media compilation")
 	}
 	if _, err := s.Files.Load(dirRef); err != nil {
 		return nil, fmt.Errorf("direction lock verification failed: %w", err)
@@ -82,7 +85,7 @@ func (s *ProductionService) CompileEpisodeGroups(episodeID string, opts MediaCom
 	if err := opts.Capability.Validate(); err != nil {
 		return nil, err
 	}
-	result, err := CompileShotGroups(pipe, opts.ModelProfile, opts.Capability, opts.Semantic, opts.AudioTracks)
+	result, err := CompileShotGroups(pipe, opts.ModelProfile, opts.Capability, opts.Semantic, opts.AudioTracks, opts.RepairNotes)
 	if err != nil {
 		return nil, err
 	}
@@ -143,6 +146,7 @@ func (s *ProductionService) PreviewEpisodeGroups(episodeID string, opts MediaCom
 		if err != nil {
 			return nil, err
 		}
+		input.RepairNote = opts.RepairNotes[g.GroupID]
 		sem, err := selectGroupSemantic(g, opts.Capability, opts.Semantic, len(input.References) > 0)
 		if err != nil {
 			return nil, err
@@ -268,9 +272,12 @@ func (s *ProductionService) publishShotGroup(agg *port.V4Aggregate, pipe *Script
 	}
 	// Traceable media reuse: after locked_vnext invalidation, a group whose
 	// input manifest hash is unchanged keeps its already-ingested takes instead
-	// of paying for a duplicate generation.
-	if err := s.reuseMatchingGroupTakes(agg, groupID, groupRef, g.InputManifestHash); err != nil {
-		return MediaGroupView{}, err
+	// of paying for a duplicate generation. A semantic repair round deliberately
+	// regenerates the same plan, so reuse is skipped for noted groups.
+	if opts.RepairNotes[g.GroupID] == "" {
+		if err := s.reuseMatchingGroupTakes(agg, groupID, groupRef, g.InputManifestHash); err != nil {
+			return MediaGroupView{}, err
+		}
 	}
 	groupStatus := "locked"
 	if row, err := s.V4.GetAggregate(port.AggShotGroup, groupID); err == nil && row != nil {
@@ -322,7 +329,7 @@ func (s *ProductionService) SubmitGroupJob(ctx context.Context, episodeID, group
 			return nil, fmt.Errorf("shot group %s already has task %s in flight; poll it instead of resubmitting", groupID, taskID)
 		}
 	}
-	result, err := CompileShotGroups(pipe, opts.ModelProfile, opts.Capability, opts.Semantic, opts.AudioTracks)
+	result, err := CompileShotGroups(pipe, opts.ModelProfile, opts.Capability, opts.Semantic, opts.AudioTracks, opts.RepairNotes)
 	if err != nil {
 		return nil, err
 	}

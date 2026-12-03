@@ -6,7 +6,9 @@ import (
 	"io"
 	"mime"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/danmo-ai/danmo-film/core/port"
@@ -114,6 +116,16 @@ func IngestProviderAsset(ctx context.Context, gen port.GenerationProvider, store
 			mt = "audio/wav"
 		default:
 			mt = "video/mp4"
+		}
+	}
+	// Probe real duration so media QA judges against measured bytes, not
+	// provider claims. A missing probe leaves QA pending (human), never fake.
+	if (kind == "video" || kind == "audio") && metadata["duration_sec"] == nil {
+		if d, probeErr := probeMediaDuration(tmp.Name()); probeErr == nil && d > 0 {
+			if metadata == nil {
+				metadata = map[string]any{}
+			}
+			metadata["duration_sec"] = d
 		}
 	}
 	return store.CreateFromFile(tmp.Name(), port.CreateAssetOpts{
@@ -382,4 +394,17 @@ func copyFile(src, dst string) error {
 	defer out.Close()
 	_, err = io.Copy(out, in)
 	return err
+}
+
+// probeMediaDuration measures the real container duration with ffprobe.
+func probeMediaDuration(path string) (float64, error) {
+	exe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		return 0, err
+	}
+	out, err := exec.Command(exe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
 }
