@@ -2812,6 +2812,8 @@ async function runScriptParsePipeline(instruction = '') {
     target_duration_sec: lv.target_duration_sec,
     preferred_shot_sec: lv.segment_duration_sec,
     instruction,
+    script_text: text,
+    title: lv.title,
   });
   scriptParseProgressPhase.value = '';
   scriptParseProgressMessage.value = '';

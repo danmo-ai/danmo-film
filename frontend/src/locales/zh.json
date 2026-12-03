@@ -1997,7 +1997,8 @@
     "longVideoGroupStatusLocked": "待生成",
     "longVideoGroupStatusMediaReady": "待验收",
     "longVideoGroupStatusAccepted": "已验收",
-    "longVideoEdlTitle": "时间线 EDL（六轨）",    "longVideoEdlHint": "服务器权威时间线：视频 / 对白 / 旁白 / 环境 / 音乐 / 字幕。需先验收镜头组媒体再编译。",
+    "longVideoEdlTitle": "时间线 EDL（六轨）",
+    "longVideoEdlHint": "服务器权威时间线：视频 / 对白 / 旁白 / 环境 / 音乐 / 字幕。需先验收镜头组媒体再编译。",
     "longVideoEdlCompile": "编译 EDL",
     "longVideoEdlRecompile": "重新编译 EDL",
     "longVideoEdlEmpty": "尚未编译 EDL。",
@@ -2268,7 +2269,8 @@
     "longVideoWardrobeRefDone": "装扮参考已生成",
     "longVideoIdentityFrontRequired": "请先生成或导入身份主视图（正面）",
     "longVideoBlockerMissingWardrobeRef": "缺少装扮参考图",
-    "longVideoSeriesIdentityGalleryHint": "项目页暂不支持从图库导入；请使用「生成」或在分集页导入后再提升到项目"
+    "longVideoSeriesIdentityGalleryHint": "项目页暂不支持从图库导入；请使用「生成」或在分集页导入后再提升到项目",
+    "longVideoPipelineLead": "制作蓝图将一次性生成故事包与导演包，独立审校并复验后等待你确认。"
   },
   "gallery": {
     "title": "作品库",

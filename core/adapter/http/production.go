@@ -246,17 +246,52 @@ func (a *App) productionRunBlueprint(c *gin.Context) {
 	if !a.requireProductionDeps(c) || !a.requireLLM(c) {
 		return
 	}
-	var body productionRunBody
+	var body struct {
+		productionRunBody
+		ScriptText string `json:"script_text"`
+		Title      string `json:"title"`
+	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		fail(c, http.StatusBadRequest, err)
 		return
 	}
-	snap, err := a.productionService().RunProductionBlueprint(c.Request.Context(), c.Param("episode_id"), body.options(c))
+	episodeID := c.Param("episode_id")
+	// Manual workbench script: preprocess and lock it before the blueprint run.
+	// AdoptWorkbenchPipeline is idempotent for unchanged text and rejects a
+	// changed cut on produced episodes (locked_vnext only).
+	if strings.TrimSpace(body.ScriptText) != "" {
+		pipe, err := scriptparse.Preprocess(body.ScriptText, body.Title)
+		if err != nil {
+			fail(c, http.StatusBadRequest, err)
+			return
+		}
+		pipe.Locale = scriptparse.NormalizeLocale(localeFrom(c, body.Locale))
+		if err := a.productionService().AdoptWorkbenchPipeline(episodeID, pipe); err != nil {
+			productionFail(c, err)
+			return
+		}
+	}
+	snap, err := a.productionService().RunProductionBlueprint(c.Request.Context(), episodeID, body.options(c))
 	if err != nil {
 		productionFail(c, err)
 		return
 	}
+	a.syncWorkbenchProjection(c, episodeID)
 	c.JSON(http.StatusOK, snap)
+}
+
+// syncWorkbenchProjection mirrors the authoritative engine pipeline into the
+// project state so the workbench tabs and task center read the same projection
+// the novel path produces. Failures fail loud; the blueprint itself is intact.
+func (a *App) syncWorkbenchProjection(c *gin.Context, episodeID string) {
+	pipe, err := a.productionService().LoadEnginePipeline(episodeID)
+	if err != nil {
+		productionFail(c, err)
+		return
+	}
+	if _, err := a.saveProjectPipeline(episodeID, pipe); err != nil {
+		productionFail(c, err)
+	}
 }
 
 func (a *App) productionBlueprintReview(c *gin.Context) {
@@ -290,6 +325,7 @@ func (a *App) productionApproveBlueprint(c *gin.Context) {
 		productionFail(c, err)
 		return
 	}
+	a.syncWorkbenchProjection(c, c.Param("episode_id"))
 	c.JSON(http.StatusOK, snap)
 }
 

@@ -140,7 +140,10 @@ func (s *ProductionService) syncAdoptedWorkflow(episodeID string, pipe *ScriptPi
 	if err != nil || agg == nil {
 		return fmt.Errorf("production aggregate lost")
 	}
-	if asStringV4(agg.State["script_id"]) != pipe.ScriptID || asStringV4(agg.State["version_id"]) != pipe.VersionID {
+	// Register the engine pointers only when the pipeline snapshot actually
+	// exists on disk. Before the first run (manual script adopted without a
+	// parse) prepareRun initializes them from the locked script itself.
+	if _, loadErr := s.engine.LoadLatestPipeline(pipe.ScriptID, pipe.VersionID); loadErr == nil {
 		state := cloneState(agg.State)
 		state["script_id"], state["version_id"] = pipe.ScriptID, pipe.VersionID
 		state["workflow"] = pipe.Workflow

@@ -2268,7 +2268,8 @@
     "longVideoWardrobeRefDone": "Look reference ready",
     "longVideoIdentityFrontRequired": "Generate or import the identity front view first",
     "longVideoBlockerMissingWardrobeRef": "Missing look reference",
-    "longVideoSeriesIdentityGalleryHint": "Gallery import isn’t available on the project page yet — generate here, or import on an episode then promote"
+    "longVideoSeriesIdentityGalleryHint": "Gallery import isn’t available on the project page yet — generate here, or import on an episode then promote",
+    "longVideoPipelineLead": "The blueprint generates story and direction bundles in one run, independently reviewed and revalidated before your confirmation."
   },
   "gallery": {
     "title": "Works",

@@ -10,7 +10,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -328,6 +330,13 @@ func (s *ProductionService) EditShot(episodeID, shotID string, edit ShotProducti
 	return s.GetProduction(episodeID)
 }
 
+// LoadEnginePipeline returns the hash-verified engine pipeline for the
+// workbench projection sync. It never accepts client content.
+func (s *ProductionService) LoadEnginePipeline(episodeID string) (*ScriptPipeline, error) {
+	_, pipe, err := s.loadRun(episodeID)
+	return pipe, err
+}
+
 // GetProduction returns the workflow snapshot for one episode.
 func (s *ProductionService) GetProduction(episodeID string) (*ProductionSnapshot, error) {
 	agg, err := s.V4.GetAggregate(port.AggProductionPipeline, "prod_"+episodeID)
@@ -483,7 +492,16 @@ func (s *ProductionService) prepareRun(episodeID string, opts ProductionRunOptio
 		}
 	}
 	if asStringV4(agg.State["script_id"]) != "" {
-		return s.loadRun(episodeID)
+		loadedAgg, pipe, loadErr := s.loadRun(episodeID)
+		if loadErr == nil {
+			return loadedAgg, pipe, nil
+		}
+		// A pointer without a snapshot means the engine pipeline was never
+		// initialized (adopt-before-first-run); fall through to the locked
+		// script path instead of failing on a stale pointer.
+		if !errors.Is(loadErr, os.ErrNotExist) {
+			return nil, nil, loadErr
+		}
 	}
 	// Fresh pipeline: re-read the exact locked script markdown by hash.
 	_, project, err := s.episodeContext(episodeID)

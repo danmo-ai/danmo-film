@@ -1429,6 +1429,8 @@ export interface ProductionRunOptions {
   preferred_shot_sec?: number;
   max_shot_sec?: number;
   instruction?: string;
+  script_text?: string;
+  title?: string;
 }
 
 export interface ProductionSnapshot {
