@@ -266,10 +266,12 @@ func (p *MakeProvider) CreateOmniVideo(ctx context.Context, req port.OmniVideoRe
 	if prompt == "" {
 		return nil, fmt.Errorf("make video requires scene_prompt")
 	}
-	body := map[string]any{
-		"model": model, "prompt": prompt,
-		"negative_prompt": strings.TrimSpace(req.NegativePrompt),
+	// LTX 2.5 distilled rejects vendor negative_prompt fields; carry the intent
+	// in the prompt instead of dropping it.
+	if np := strings.TrimSpace(req.NegativePrompt); np != "" {
+		prompt += "\nAvoid: " + np
 	}
+	body := map[string]any{"model": model, "prompt": prompt}
 	if size := makeVideoSize(req.Resolution); size != "" {
 		body["size"] = size
 	}
@@ -296,6 +298,8 @@ func (p *MakeProvider) CreateOmniVideo(ctx context.Context, req port.OmniVideoRe
 		body["source_asset_id"] = startFrame
 	} else if len(refs) > 0 {
 		body["media_references"] = refs
+		// Ref2VA requires the multi-subject reference LoRA installed in Make.
+		body["adapters"] = []map[string]any{{"id": "ltx25-msr-lora", "weight": 1.0}}
 	}
 	m, _, _, err := p.doJSON(ctx, http.MethodPost, path, body)
 	if err != nil {
