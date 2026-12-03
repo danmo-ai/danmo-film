@@ -76,6 +76,8 @@
           :omni-preview-error="omniPreviewError"
           :media-board="mediaBoard"
           :accepting-take-id="acceptingTakeId"
+          :omni-model-ref="omniModelRef"
+          :animatic-asset-id="animaticAssetId"
           :compose-model="composeModel"
           :compose-params="composeParams"
           :compose-styles="composeStyles"
@@ -96,7 +98,8 @@
           :style-anchor="styleAnchor"
           :project-id="projectId"
           :parse-run-id="parseRunId"
-        @accept-take="onAcceptGroupTake"
+        @accept-take="$emit('accept-take', $event)"
+          @group-reviewed="$emit('group-reviewed')"
           @update-visual="(i, v) => $emit('update-visual', i, v)"
           @update-cast-looks="(i, v) => $emit('update-cast-looks', i, v)"
           @update-scene-look="(i, v) => $emit('update-scene-look', i, v)"
@@ -200,6 +203,10 @@ const props = defineProps<{
   omniPreviewError?: string;
   mediaBoard?: GroupMediaBoard | null;
   acceptingTakeId?: string;
+  /** Video model ref (profile_id/model_id) for group semantic review. */
+  omniModelRef?: string;
+  /** Episode animatic asset id from the production snapshot state. */
+  animaticAssetId?: string;
   composeModel: string;
   composeParams: KeyframeComposeParams;
   composeStyles: Record<string, { applies_to?: string[]; positive?: string; negative?: string; trigger_words?: string; media_scope?: string }>;
@@ -224,6 +231,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'accept-take', takeId: string): void;
+  (e: 'group-reviewed'): void;
   (e: 'generate-group'): void;
   (e: 'retry-failed'): void;
   (e: 'generate-all-anchors'): void;

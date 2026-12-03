@@ -40,6 +40,35 @@
           <code>{{ patch.field_path || patch.finding_id }}</code>
           <p><del>{{ formatPatch(patch.before) }}</del></p><p><ins>{{ formatPatch(patch.after) }}</ins></p>
         </div>
+        <template v-if="item.reviewPacket.findings?.length">
+          <p class="muted">{{ $tt('video.longVideoReviewPacketFindings') }}</p>
+          <div
+            v-for="finding in item.reviewPacket.findings"
+            :key="finding.finding_id"
+            class="lv-review__finding"
+            :class="finding.severity"
+          >
+            <strong>[{{ finding.severity || 'info' }}] {{ finding.problem }}</strong>
+            <p v-if="finding.field_path" class="muted"><code>{{ finding.field_path }}</code></p>
+            <p v-if="finding.repair_instruction" class="muted">{{ finding.repair_instruction }}</p>
+          </div>
+        </template>
+      </section>
+
+      <section v-if="impact?.hasContent" class="lv-review__section">
+        <h4>{{ $tt('video.longVideoImpactTitle') }}</h4>
+        <p class="muted">{{ $tt('video.longVideoImpactStory') }}: {{ impact.storyImpact }}</p>
+        <div v-for="row in impactRows" :key="row.label" class="lv-review__impact-row">
+          <span class="lv-review__impact-label">{{ row.label }}</span>
+          <button
+            v-for="id in row.ids"
+            :key="id"
+            type="button"
+            class="lv-review__impact-id"
+            :title="$tt('video.longVideoImpactOpen')"
+            @click="emit('open-episode', item.projectId)"
+          >{{ id }}</button>
+        </div>
       </section>
 
       <section class="lv-review__section">
@@ -157,6 +186,8 @@
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { EpisodeExitState } from '@/types';
+import { api } from '@/utils/api';
+import { impactOverview, type ImpactOverview } from '@/utils/longVideoImpact';
 import {
   filmTaskReviewCounts,
   filmTaskReviewFindings,
@@ -188,6 +219,35 @@ const { t: $tt, locale } = useI18n();
 const selectedShotId = ref('');
 const endingSummary = ref('');
 const savedEnding = ref('');
+
+/** Immutable locked-script impact report; absent until a produced episode re-enters. */
+const impact = ref<ImpactOverview | null>(null);
+async function loadImpact(projectId: string) {
+  impact.value = null;
+  if (!projectId) return;
+  try {
+    const { impact: report } = await api.production.impactReport(projectId);
+    impact.value = impactOverview(report);
+  } catch {
+    // 404 = no locked-vnext re-entry yet; nothing to display.
+    impact.value = null;
+  }
+}
+
+const impactRows = computed(() => {
+  const view = impact.value;
+  if (!view) return [];
+  return [
+    { label: $tt('video.longVideoImpactAffectedShots'), ids: view.affectedShotIds },
+    { label: $tt('video.longVideoImpactInvalidGroups'), ids: view.invalidatedGroupIds },
+    { label: $tt('video.longVideoImpactInvalidTakes'), ids: view.invalidatedTakeIds },
+    { label: $tt('video.longVideoImpactReusableGroups'), ids: view.reusableGroupIds },
+    { label: $tt('video.longVideoImpactReusableTakes'), ids: view.reusableTakeIds },
+    { label: $tt('video.longVideoImpactStale'), ids: view.staleDownstream },
+    { label: $tt('video.longVideoImpactRerunScenes'), ids: view.rerunSceneIds },
+    { label: $tt('video.longVideoImpactReusedScenes'), ids: view.reusedSceneIds },
+  ].filter((row) => row.ids.length > 0);
+});
 
 function $tl(key: TaskReviewLabelKey, params?: Record<string, string | number>): string {
   return taskReviewLabel(locale.value, key, params);
@@ -294,6 +354,7 @@ watch(() => [props.item.id, props.open] as const, ([, open]) => {
       selectedShotId.value = shotRows.value.find((row) => row.missingPack || row.missingCast)?.shotId || shotRows.value[0]?.shotId || '';
   endingSummary.value = draftEndingSummary();
   savedEnding.value = endingSummary.value;
+  void loadImpact(props.item.projectId);
 }, { immediate: true });
 </script>
 
@@ -339,6 +400,10 @@ watch(() => [props.item.id, props.open] as const, ([, open]) => {
 .lv-review__finding { margin-top: 7px; padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, #a15c12 8%, transparent); font-size: 12px; }
 .lv-review__finding.blocker { background: color-mix(in srgb, var(--dq-danger) 10%, transparent); }
 .lv-review__finding p { margin: 5px 0 0; }
+.lv-review__impact-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.lv-review__impact-label { min-width: 110px; color: var(--dq-label-secondary); font-size: 12px; font-weight: 600; }
+.lv-review__impact-id { padding: 2px 8px; border: 1px solid var(--film-line); border-radius: 999px; background: var(--film-inset); color: var(--film-accent); font-size: 11px; cursor: pointer; }
+.lv-review__impact-id:hover { border-color: var(--film-accent); }
 .lv-review__edit-hint { margin: 0; color: var(--dq-label-tertiary); font-size: 12px; }
 .lv-review__warn { margin: 0; color: var(--dq-warning, #a15c12); font-size: 12px; }
 .lv-review__error { margin: 0; color: var(--dq-danger); font-size: 12px; }

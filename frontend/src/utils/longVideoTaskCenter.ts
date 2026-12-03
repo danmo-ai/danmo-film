@@ -5,6 +5,7 @@ import type {
   LongVideoShotState,
   ScriptPipeline,
   ProductionReferenceBinding,
+  ProductionReviewPacket,
   Task,
 } from '@/types';
 import type { LongVideoProjectActivityItem, ScriptParsePipelineResult } from './api';
@@ -104,21 +105,6 @@ export function filmTaskReviewCounts(pipe: ScriptPipeline | null | undefined): F
     blockers: findings.filter((finding) => finding.severity === 'blocker').length,
     shotIssues: shots.filter((shot) => shot.missingPack || shot.missingCast).length,
   };
-}
-
-export interface ProductionReviewPacket {
-  packet_id: string;
-  artifact_kind: string;
-  artifact_id: string;
-  version: string;
-  content_hash: string;
-  status: string;
-  reviewed: boolean;
-  repair_round: number;
-  findings?: Array<{ problem: string; severity?: string }>;
-  patches?: Array<{ finding_id?: string; field_path?: string; before?: unknown; after?: unknown; note?: string }>;
-  reviewed_hash?: string;
-  allowed_actions?: string[];
 }
 
 export interface FilmTaskItem {

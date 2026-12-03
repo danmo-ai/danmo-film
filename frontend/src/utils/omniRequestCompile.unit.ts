@@ -4,6 +4,7 @@
 import {
   buildOmniGroupPlans,
   capabilitySupports,
+  classifyOmniReferences,
   parseOmniSemantic,
   validateOmniCapability,
   validateOmniRequest,
@@ -74,5 +75,21 @@ assert(validateOmniRequest({ ...req, generation_semantic: 'audio_driven', audio_
 assert(validateOmniRequest({ ...req, model_profile: 'wan3.0-omni' }) !== null, 'bare model ref fails');
 assert(validateOmniRequest({ ...req, shot_specs: [req.shot_specs[0]!, { ...req.shot_specs[1]!, start_sec: 3 }] }) !== null, 'overlap fails');
 assert(validateOmniRequest({ ...req, generation_semantic: 'reference_group' }) !== null, 'reference_group multishot fails');
+
+const classified = classifyOmniReferences([
+  { asset_ref: 'fas_look', kind: 'image', role: 'look' },
+  { asset_ref: 'fas_loc', kind: 'image', role: 'location' },
+  { asset_ref: 'fas_first', kind: 'image', role: 'start_frame' },
+  { asset_ref: 'fas_last', kind: 'image', role: 'end_frame' },
+  { asset_ref: 'fas_src', kind: 'video', role: 'source_video' },
+  { asset_ref: 'fas_voice', kind: 'audio', role: 'voice' },
+]);
+assert(classified.plain.length === 3, 'look/location/voice stay plain references');
+assert(classified.startFrame.length === 1 && classified.startFrame[0]!.asset_ref === 'fas_first', 'start_frame bucket');
+assert(classified.endFrame.length === 1 && classified.endFrame[0]!.asset_ref === 'fas_last', 'end_frame bucket');
+assert(classified.sourceVideo.length === 1 && classified.sourceVideo[0]!.asset_ref === 'fas_src', 'source_video bucket');
+assert(classified.plain.every((r) => r.role !== 'start_frame' && r.role !== 'end_frame' && r.role !== 'source_video'), 'plain refs never impersonate frame conditions');
+const emptyClassified = classifyOmniReferences(null);
+assert(emptyClassified.plain.length === 0 && emptyClassified.startFrame.length === 0, 'null references → empty buckets');
 
 console.log('omniRequestCompile.unit: ok');

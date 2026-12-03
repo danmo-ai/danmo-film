@@ -246,7 +246,7 @@ function startReview(item: FilmTaskItem) {
     reviewItem.value = item;
     void api.production.blueprintReview(item.projectId).then((packet) => {
       if (reviewItem.value?.id === item.id) {
-        reviewItem.value = { ...item, reviewPacket: packet as import('@/utils/longVideoTaskCenter').ProductionReviewPacket };
+        reviewItem.value = { ...item, reviewPacket: packet };
       }
     }).catch((error) => {
       toast.error(error instanceof Error ? error.message : String(error));

@@ -477,6 +477,9 @@ export interface ShotExecutionIR {
   end_state?: string;
   continuity_notes?: string;
   prop_ids?: string[];
+  preview_frame_prompt?: string;
+  start_visual?: string;
+  end_visual?: string;
   preview_frame_asset_id?: string;
   start_frame_asset_ref?: string;
   end_frame_asset_ref?: string;
@@ -784,6 +787,10 @@ export interface ScriptLightingPlan {
 export interface ScriptAudioPlan {
   dialogue?: ScriptDialogueLine[];
   ambience?: string;
+  /** Bound Film audio asset for the ambience bed; prose never synthesizes sound. */
+  ambience_asset_ref?: string;
+  /** Direction-layer BGM suggestion; the bed itself is a bound episode asset. */
+  music_note?: string;
   mode: RenderAudioMode;
 }
 
@@ -1379,13 +1386,20 @@ export type {
   ArtifactInventoryProjection,
 } from '../utils/longVideoArtifacts';
 
+/** Mirror of Go scriptparse.RepairTarget — one review finding. */
 export interface ProductionReviewFinding {
-  id?: string;
-  finding_id?: string;
-  problem: string;
+  finding_id: string;
+  source: string; // rule|continuity|audit
   severity?: string;
+  action?: string;
+  artifact_id?: string;
+  scene_id?: string;
   field_path?: string;
+  problem: string;
   repair_instruction?: string;
+  evidence_quote?: string;
+  suggested_value?: unknown;
+  needs_llm: boolean;
 }
 
 export interface ProductionReviewPacket {
@@ -1461,6 +1475,83 @@ export interface ProductionReferenceBinding {
   asset_kind?: string;
   role: 'entity' | 'look' | 'location' | 'style';
   note?: string;
+}
+
+// ---- Media QA / semantic review (Go scriptparse.preview_media + media_review) ----
+
+export interface QACheck {
+  kind: string;
+  status: string;
+  detail?: string;
+}
+
+export interface MediaQACard {
+  take_id: string;
+  asset_id: string;
+  request_hash: string;
+  technical_status: string; // passed|failed|pending
+  content_status: string; // pending|passed|failed
+  quality_tier: string;
+  checks: QACheck[];
+  acceptance_criteria?: string[];
+  needs_human: boolean;
+  auto_accept_eligible: boolean;
+}
+
+/** POST media/groups/:id/review result (ReviewAndSelectGroupMedia). */
+export interface MediaReviewResult {
+  group_id: string;
+  status: string;
+  repair_round: number;
+  auto_accepted_take_id: string;
+  findings?: ProductionReviewFinding[];
+  packet: ProductionReviewPacket;
+}
+
+// ---- Voice / music production path (Go scriptparse.voice_music) ----
+
+/** One live vendor voice from GET /api/productions/voices. */
+export interface VoiceItem {
+  voice_id: string;
+  name: string;
+  type: string;
+}
+
+export interface DialogueAudioResult {
+  generated: number;
+  pending: number;
+}
+
+/** snapshot state.music_bed — the bound episode BGM asset. */
+export interface MusicBedBinding {
+  asset_id: string;
+  gain: number;
+}
+
+// ---- Locked script re-entry impact (Go scriptparse.locked_vnext) ----
+
+export interface SceneChange {
+  scene_id: string;
+  previous_scene_id?: string;
+  status: string; // unchanged|modified|added|removed|moved
+}
+
+export interface ImpactReport {
+  production_id: string;
+  episode_id: string;
+  from_lock_ref: ArtifactRef;
+  to_lock_ref: ArtifactRef;
+  story_impact: string; // none|scenes|global
+  scene_changes: SceneChange[] | null;
+  rerun_scene_ids: string[] | null;
+  reused_scene_ids: string[] | null;
+  affected_shot_ids: string[] | null;
+  invalidated_group_ids: string[] | null;
+  reusable_group_ids: string[] | null;
+  invalidated_take_ids: string[] | null;
+  reusable_take_ids: string[] | null;
+  stale_downstream: string[] | null;
+  created_at: string;
 }
 
 export interface LongVideoProjectState {

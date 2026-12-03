@@ -114,6 +114,7 @@
           <LongVideoCastPanel
             :characters="effectiveCharacters"
             :visual-designs="activeScriptPipeline?.visual_designs ?? []"
+            :registry-characters="activeScriptPipeline?.entity_registry?.characters ?? []"
             :output-size="projectOutputSize"
             :project-id="project?.project_id ?? ''"
             :series-linked="Boolean(project?.series_id)"
@@ -135,6 +136,7 @@
             @pick-portrait-gallery="onPickWardrobeGallery"
             @clear-portrait="onClearWardrobeRef"
             @vision-backfill="onVisionBackfillLook"
+            @voice-bound="onCastVoiceBound"
           />
         </div>
 
@@ -212,6 +214,8 @@
             :omni-preview-error="omniPreviewError"
             :media-board="selectedMediaBoard"
             :accepting-take-id="acceptingTakeId"
+            :omni-model-ref="omniVideoModelRef"
+            :animatic-asset-id="episodeAnimaticAssetId"
             :compose-model="keyframeModelId"
             :compose-params="keyframeComposeParams"
             :compose-styles="composeStyles"
@@ -233,6 +237,7 @@
             :project-id="project?.project_id ?? ''"
             :parse-run-id="project?.chapter_analysis?.parse_run_id ?? ''"
             @accept-take="onAcceptGroupTake"
+            @group-reviewed="refreshMediaCandidates"
             @generate-group="onBatchGenerateCurrentGroup"
             @retry-failed="onRetryFailedGeneration"
             @generate-all-anchors="onBatchGenerateAllAnchors"
@@ -280,6 +285,7 @@
             :output-height="outputSizePixels.height"
             :final-asset-id="project.final_asset_id"
             :model-ref="omniVideoModelRef"
+            :music-notes="shotMusicNotes"
             @rendered="onDeliveryRendered"
             @changed="loadGallery(true)"
             @back="onEditorTabChange('storyboard')"
@@ -4059,6 +4065,35 @@ const omniGroupPreviews = ref<MediaGroupPreview[]>([]);
 const omniPreviewError = ref('');
 const omniMediaBoards = ref<GroupMediaBoard[]>([]);
 const acceptingTakeId = ref('');
+
+/** Production snapshot state (animatic / music bed) — server-authoritative. */
+const productionState = ref<Record<string, unknown> | null>(null);
+async function refreshProductionState() {
+  const episodeId = project.value?.project_id;
+  if (!episodeId || !blueprintApproved.value) { productionState.value = null; return; }
+  try {
+    const snapshot = await api.production.get(episodeId);
+    productionState.value = snapshot.state ?? null;
+  } catch {
+    productionState.value = null;
+  }
+}
+const episodeAnimaticAssetId = computed(() =>
+  previewAnimaticAssetId.value || String(productionState.value?.animatic_asset_id ?? ''),
+);
+
+/** Direction-layer BGM suggestions for the delivery music-bed selector. */
+const shotMusicNotes = computed(() =>
+  shots.value.flatMap((shot) => {
+    const note = shot.audio_plan?.music_note?.trim();
+    return note ? [{ shot_id: shot.id, note }] : [];
+  }),
+);
+
+async function onCastVoiceBound() {
+  const episodeId = project.value?.project_id;
+  if (episodeId) await loadSavedProject(episodeId, { silent: true });
+}
 const selectedMediaBoard = computed(() => {
   const preview = omniPreviewForSelection.value;
   return preview ? omniMediaBoards.value.find((board) => board.group_id === preview.group_id) ?? null : null;
@@ -4096,6 +4131,7 @@ async function refreshOmniGroupPreviews() {
   }
     const token = ++omniPreviewToken;
     void refreshMediaCandidates();
+    void refreshProductionState();
     try {
     const providers = await ensureFilmProviders();
     const modelRef = String(

@@ -169,7 +169,12 @@
         :error="omniPreviewError ?? ''"
         :media-board="mediaBoard"
         :accepting-take-id="acceptingTakeId"
-        @accept-take="onAcceptGroupTake"
+        :shots="shots"
+        :episode-id="projectId"
+        :model-ref="omniModelRef"
+        :animatic-asset-id="animaticAssetId"
+        @accept-take="emit('accept-take', $event)"
+        @reviewed="emit('group-reviewed')"
       />
       <template v-else>
         <section class="lv-inspector__canvas">
@@ -319,6 +324,10 @@ const props = defineProps<{
   omniPreviewError?: string;
   mediaBoard?: GroupMediaBoard | null;
   acceptingTakeId?: string;
+  /** Video model ref (profile_id/model_id) for group semantic review. */
+  omniModelRef?: string;
+  /** Episode animatic asset id from the production snapshot state. */
+  animaticAssetId?: string;
   keyframeGenerating?: boolean;
   segmentGenerating?: boolean;
   visualPolishing?: boolean;
@@ -348,6 +357,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'accept-take', takeId: string): void;
+  (e: 'group-reviewed'): void;
   (e: 'update-visual', index: number, value: string): void;
   (e: 'update-cast-looks', index: number, value: LongVideoShotCastLook[]): void;
   (e: 'update-scene-look', index: number, value: LongVideoShotSceneLook | undefined): void;

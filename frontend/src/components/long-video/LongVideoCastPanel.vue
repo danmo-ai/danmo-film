@@ -247,6 +247,83 @@
           </div>
         </section>
 
+        <section
+          v-if="projectId && selectedCharacter"
+          class="lv-cast-workshop__voice"
+          :aria-label="$tt('video.longVideoCastVoiceBindTitle')"
+        >
+          <div class="lv-cast-workshop__identity-head">
+            <h3 class="lv-cast-workshop__identity-title">{{ $tt('video.longVideoCastVoiceBindTitle') }}</h3>
+            <p class="lv-cast-workshop__identity-hint">{{ $tt('video.longVideoCastVoiceBindHint') }}</p>
+          </div>
+          <p class="lv-cast-workshop__voice-current">
+            {{ $tt('video.longVideoCastVoiceCurrent') }}:
+            <code v-if="registryVoiceId">{{ registryVoiceId }}</code>
+            <span v-else>{{ $tt('video.longVideoCastVoiceUnbound') }}</span>
+          </p>
+          <p v-if="!registryEntry" class="lv-cast-workshop__identity-hint">{{ $tt('video.longVideoCastVoiceNoRegistry') }}</p>
+          <template v-else>
+            <p v-if="!audioProfiles.length" class="lv-cast-workshop__identity-hint">{{ $tt('video.longVideoCastVoiceNoProfiles') }}</p>
+            <div v-else class="lv-cast-workshop__identity-form">
+              <label class="lv-cast-workshop__field">
+                <span class="lv-cast-workshop__field-label">{{ $tt('video.longVideoCastVoiceProfileLabel') }}</span>
+                <DqSelect :model-value="audioProfileId" @update:model-value="onAudioProfile(String($event))">
+                  <DqOption v-for="p in audioProfiles" :key="p.id" :label="p.label || p.id" :value="p.id" />
+                </DqSelect>
+              </label>
+              <label class="lv-cast-workshop__field">
+                <span class="lv-cast-workshop__field-label">{{ $tt('video.longVideoCastVoiceModelLabel') }}</span>
+                <DqSelect
+                  :model-value="audioModelId"
+                  :disabled="!audioProfileModels.length"
+                  @update:model-value="audioModelId = String($event)"
+                >
+                  <DqOption v-for="m in audioProfileModels" :key="m.id" :label="m.label || m.id" :value="m.id" />
+                </DqSelect>
+              </label>
+              <label class="lv-cast-workshop__field">
+                <span class="lv-cast-workshop__field-label">{{ $tt('video.longVideoCastVoiceVendorLabel') }}</span>
+                <DqSelect
+                  :model-value="vendorVoiceId"
+                  :disabled="voicesLoading || !voices.length"
+                  @update:model-value="vendorVoiceId = String($event)"
+                >
+                  <DqOption
+                    v-for="v in voices"
+                    :key="v.voice_id"
+                    :label="`${v.name || v.voice_id} (${v.type})`"
+                    :value="v.voice_id"
+                  />
+                </DqSelect>
+              </label>
+              <label class="lv-cast-workshop__field">
+                <span class="lv-cast-workshop__field-label">{{ $tt('video.longVideoCastVoiceTimbreLabel') }}</span>
+                <DqInput
+                  :model-value="timbre"
+                  :placeholder="selectedCharacter.voice_manner || ''"
+                  @update:model-value="timbre = $event"
+                />
+              </label>
+            </div>
+            <div class="lv-cast-workshop__voice-actions">
+              <DqButton
+                size="sm"
+                type="primary"
+                :loading="voiceBinding"
+                :disabled="!canBindVoice"
+                @click="bindCharacterVoice"
+              >{{ $tt('video.longVideoCastVoiceBindAction') }}</DqButton>
+              <DqButton size="sm" :loading="dialogueGenerating" @click="generateDialogueAudio">
+                {{ $tt('video.longVideoCastDialogueGenerate') }}
+              </DqButton>
+              <span v-if="dialogueResult" class="lv-cast-workshop__voice-result">
+                {{ $tt('video.longVideoCastDialogueResult', { generated: dialogueResult.generated, pending: dialogueResult.pending }) }}
+              </span>
+            </div>
+          </template>
+          <p v-if="voiceError" class="lv-cast-workshop__voice-error">{{ voiceError }}</p>
+        </section>
+
         <section class="lv-cast-workshop__identity-sheet" :aria-label="$tt('video.longVideoCastIdentitySheetSection')">
           <div class="lv-cast-workshop__looks-head">
             <h3 class="lv-cast-workshop__looks-title">{{ $tt('video.longVideoCastIdentitySheetSection') }}</h3>
@@ -533,17 +610,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Close, Delete, Loading, PictureFilled, Plus } from '@danqing/dq-shell';
 import LongVideoEntityRelatedTasks from './LongVideoEntityRelatedTasks.vue';
-import { api } from '@/utils/api';
+import { api, type FilmGenProfile } from '@/utils/api';
+import { toast } from '@/utils/feedback';
 import type {
   CharacterIdentityAngle,
+  DialogueAudioResult,
   EpisodeCastSource,
   LongVideoCastRole,
   LongVideoCharacter,
   LongVideoCharacterLook,
+  ScriptEntityRegistry,
+  VoiceItem,
 } from '@/types';
 import {
   CHARACTER_IDENTITY_ANGLES,
@@ -563,6 +644,8 @@ type CastPanelCharacter = LongVideoCharacter & {
 const props = defineProps<{
   characters: CastPanelCharacter[];
   visualDesigns?: Array<Extract<NonNullable<import('@/types').ScriptPipeline['visual_designs']>, unknown[]>[number]>;
+  /** Episode registry characters — voice_id bindings live on the registry. */
+  registryCharacters?: NonNullable<ScriptEntityRegistry['characters']>;
   projectId?: string;
   compatibleLoras?: Record<string, unknown>[];
   portraitGeneratingKey?: string | null;
@@ -596,6 +679,7 @@ const emit = defineEmits<{
   (e: 'pick-portrait-gallery', characterIndex: number, lookIndex: number): void;
   (e: 'clear-portrait', characterIndex: number, lookIndex: number): void;
   (e: 'vision-backfill', characterIndex: number, lookIndex: number): void;
+  (e: 'voice-bound'): void;
 }>();
 
 const seriesLinked = computed(() => Boolean(props.seriesLinked));
@@ -632,6 +716,113 @@ function identityAngleLabel(angle: CharacterIdentityAngle): string {
 
 const selectedCharacter = computed(() => props.characters[selectedIndex.value] ?? null);
 const selectedCharacterDesigns = computed(() => (props.visualDesigns ?? []).filter((design) => design.entity_id === selectedCharacter.value?.id || selectedCharacter.value?.looks.some((look) => look.id === design.look_id)));
+
+// ---- Production voice binding: audio profile → live vendor voices → bind ----
+
+const audioProfiles = ref<FilmGenProfile[]>([]);
+const audioProfileId = ref('');
+const audioModelId = ref('');
+const voices = ref<VoiceItem[]>([]);
+const vendorVoiceId = ref('');
+const timbre = ref('');
+const voicesLoading = ref(false);
+const voiceBinding = ref(false);
+const dialogueGenerating = ref(false);
+const dialogueResult = ref<DialogueAudioResult | null>(null);
+const voiceError = ref('');
+
+const registryEntry = computed(() => {
+  const ch = selectedCharacter.value;
+  if (!ch) return null;
+  const list = props.registryCharacters ?? [];
+  return list.find((c) => c.character_id === ch.id)
+    ?? list.find((c) => c.existing_character_id === ch.id)
+    ?? null;
+});
+const registryVoiceId = computed(() => registryEntry.value?.voice_id ?? '');
+const audioProfileModels = computed(() =>
+  (audioProfiles.value.find((p) => p.id === audioProfileId.value)?.models ?? []).filter((m) => m.enabled !== false),
+);
+const canBindVoice = computed(() => Boolean(
+  props.projectId && registryEntry.value && audioProfileId.value && audioModelId.value && vendorVoiceId.value && !voicesLoading.value,
+));
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+async function loadAudioProfiles() {
+  if (!props.projectId) return;
+  try {
+    const settings = await api.settings.getFilmSettings();
+    audioProfiles.value = (settings.providers.audio_profiles ?? []).filter((p) => p.enabled !== false);
+    if (!audioProfileId.value && audioProfiles.value.length) onAudioProfile(audioProfiles.value[0]!.id);
+  } catch (e: unknown) {
+    voiceError.value = errorMessage(e);
+  }
+}
+
+function onAudioProfile(id: string) {
+  audioProfileId.value = id;
+  vendorVoiceId.value = '';
+  voices.value = [];
+  audioModelId.value = audioProfileModels.value[0]?.id ?? '';
+  void loadVoices();
+}
+
+async function loadVoices() {
+  if (!audioProfileId.value) return;
+  voicesLoading.value = true;
+  voiceError.value = '';
+  try {
+    const { items } = await api.production.listVoices(audioProfileId.value);
+    voices.value = items ?? [];
+    vendorVoiceId.value = voices.value[0]?.voice_id ?? '';
+  } catch (e: unknown) {
+    voiceError.value = `${$tt('video.longVideoCastVoiceLoadFailed')}: ${errorMessage(e)}`;
+  } finally {
+    voicesLoading.value = false;
+  }
+}
+
+async function bindCharacterVoice() {
+  if (!canBindVoice.value || voiceBinding.value) return;
+  voiceBinding.value = true;
+  voiceError.value = '';
+  try {
+    await api.production.bindVoice(props.projectId!, {
+      character_id: registryEntry.value!.character_id,
+      model_ref: `${audioProfileId.value}/${audioModelId.value}`,
+      vendor_voice_id: vendorVoiceId.value,
+      timbre: timbre.value.trim() || selectedCharacter.value?.voice_manner || '',
+    });
+    toast.success($tt('video.longVideoCastVoiceBindOk'));
+    emit('voice-bound');
+  } catch (e: unknown) {
+    voiceError.value = errorMessage(e);
+  } finally {
+    voiceBinding.value = false;
+  }
+}
+
+async function generateDialogueAudio() {
+  if (!props.projectId || dialogueGenerating.value) return;
+  dialogueGenerating.value = true;
+  voiceError.value = '';
+  try {
+    dialogueResult.value = await api.production.generateDialogueAudio(props.projectId);
+    toast.success($tt('video.longVideoCastDialogueResult', {
+      generated: dialogueResult.value.generated,
+      pending: dialogueResult.value.pending,
+    }));
+  } catch (e: unknown) {
+    voiceError.value = errorMessage(e);
+  } finally {
+    dialogueGenerating.value = false;
+  }
+}
+
+onMounted(() => { void loadAudioProfiles(); });
 
 function characterSource(ch: CastPanelCharacter | null | undefined): EpisodeCastSource {
   return ch?.source === 'series' ? 'series' : 'episode';
@@ -1612,4 +1803,10 @@ function removeLook(ci: number, li: number) {
 .lv-director-designs h3 { margin: 0 0 10px; font-size: 14px; }
 .lv-director-designs details + details { margin-top: 8px; }
 .lv-director-designs p { margin: 8px 0 0; white-space: pre-wrap; color: var(--dq-text-secondary); }
+.lv-cast-workshop__voice { margin-top: 18px; padding: 16px; border: 1px solid var(--dq-border); border-radius: 10px; background: var(--dq-bg-container); display: grid; gap: 10px; }
+.lv-cast-workshop__voice-current { margin: 0; font-size: 12px; color: var(--dq-label-secondary); }
+.lv-cast-workshop__voice-current code { padding: 1px 6px; border-radius: 6px; background: var(--dq-fill-secondary); font-size: 11px; }
+.lv-cast-workshop__voice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.lv-cast-workshop__voice-result { font-size: 12px; color: var(--dq-label-secondary); }
+.lv-cast-workshop__voice-error { margin: 0; font-size: 12px; color: var(--dq-danger); word-break: break-word; }
 </style>

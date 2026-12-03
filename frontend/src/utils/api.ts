@@ -32,6 +32,10 @@ import type {
   ArtifactRef,
   ArtifactInventoryInput,
   ProductionReviewPacket,
+  DialogueAudioResult,
+  ImpactReport,
+  MediaReviewResult,
+  VoiceItem,
   V4Aggregate,
   ScriptDialogueLine,
   QueueState,
@@ -177,6 +181,8 @@ export type FilmSettingsPayload = {
     generation_profiles?: FilmGenProfile[];
     /** Create-page default: profile_id/model_id */
     generation_default_model?: string;
+    /** Audio (TTS) provider instances — same shape as generation_profiles. */
+    audio_profiles?: FilmGenProfile[];
     /** Image provider instances (multi-profile, same shape as generation_profiles). */
     image_profiles?: FilmGenProfile[];
     /** Keyframe / image create default: profile_id/model_id */
@@ -2092,11 +2098,11 @@ export const api = {
       return response.data as Record<string, unknown>;
     },
 
-    async impactReport(episodeId: string): Promise<{ impact_ref?: ArtifactRef; impact: Record<string, unknown> }> {
+    async impactReport(episodeId: string): Promise<{ impact_ref?: ArtifactRef; impact: ImpactReport }> {
       const response = await client.get(
         `/api/productions/episode/${encodeURIComponent(episodeId)}/impact-report`,
       );
-      return response.data as { impact_ref?: ArtifactRef; impact: Record<string, unknown> };
+      return response.data as { impact_ref?: ArtifactRef; impact: ImpactReport };
     },
 
     // ---- v4 media phase: ShotGroup compile → submit → ingest → accept → EDL → render ----
@@ -2155,6 +2161,62 @@ export const api = {
     async mediaAcceptGroup(episodeId: string, groupId: string, body: { take_id: string; approved_by?: string; note?: string }): Promise<{ status: string }> {
       const response = await client.post(
         `/api/productions/episode/${encodeURIComponent(episodeId)}/media/groups/${encodeURIComponent(groupId)}/accept`,
+        body,
+      );
+      return response.data as { status: string };
+    },
+
+    /** Batch semantic review + at most one repair round + B/C auto-adoption. */
+    async mediaReviewGroup(episodeId: string, groupId: string, body: {
+      model_profile: string;
+      generation_semantic?: OmniGenerationSemantic | '';
+      audio_tracks?: Record<string, { asset_ref: string; duration_sec: number }>;
+      review_model?: string;
+    }): Promise<MediaReviewResult> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/media/groups/${encodeURIComponent(groupId)}/review`,
+        body,
+        { timeout: LONG_REQUEST_TIMEOUT_MS },
+      );
+      return response.data as MediaReviewResult;
+    },
+
+    // ---- Voice / music production path ----
+
+    /** Live vendor voice catalog of one audio profile (no local curated list). */
+    async listVoices(profileId: string): Promise<{ items: VoiceItem[] }> {
+      const response = await client.get('/api/productions/voices', {
+        params: { profile_id: profileId },
+      });
+      return response.data as { items: VoiceItem[] };
+    },
+
+    async bindVoice(episodeId: string, body: {
+      character_id: string;
+      model_ref: string;
+      vendor_voice_id: string;
+      timbre?: string;
+    }): Promise<{ voice_ref: ArtifactRef }> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/voices/bind`,
+        body,
+      );
+      return response.data as { voice_ref: ArtifactRef };
+    },
+
+    /** Deterministic TTS for every unbound dialogue line; may poll for minutes. */
+    async generateDialogueAudio(episodeId: string): Promise<DialogueAudioResult> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/dialogue-audio/generate`,
+        {},
+        { timeout: LONG_REQUEST_TIMEOUT_MS },
+      );
+      return response.data as DialogueAudioResult;
+    },
+
+    async bindMusicBed(episodeId: string, body: { asset_id: string; gain: number }): Promise<{ status: string }> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/music-bed`,
         body,
       );
       return response.data as { status: string };

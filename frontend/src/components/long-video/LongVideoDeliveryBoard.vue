@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { useLongVideoTimelineEditor } from '@/composables/useLongVideoTimelineEditor';
 import { toast } from '@/utils/feedback';
 import { api } from '@/utils/api';
-import type { AssetRow } from '@/types';
+import type { AssetRow, MusicBedBinding } from '@/types';
 import {
   moveAudioClip,
   nextTimelineId,
@@ -33,8 +34,11 @@ const props = defineProps<{
   outputHeight?: number;
   finalAssetId?: string;
   modelRef?: string;
+  /** Direction-layer per-shot BGM suggestions (AudioPlan.music_note). */
+  musicNotes?: Array<{ shot_id: string; note: string }>;
 }>();
 const emit = defineEmits<{ rendered: [result: Record<string, unknown>]; changed: []; back: [] }>();
+const { t: $tt } = useI18n();
 const episodeId = computed(() => props.episodeId || '');
 const width = computed(() => props.outputWidth || 1920);
 const height = computed(() => props.outputHeight || 1080);
@@ -67,6 +71,8 @@ const reviewer = ref('local_editor');
 const reviewNote = ref('');
 const assetDialog = ref(false);
 const assetTrack = ref<AudioTrackKind>('music');
+/** 'track' = manual timeline insertion; 'bed' = episode BGM binding. */
+const assetPurpose = ref<'track' | 'bed'>('track');
 const assets = ref<AudioAssetRow[]>([]);
 const assetSearch = ref('');
 const assetLoading = ref(false);
@@ -448,9 +454,46 @@ async function approve(): Promise<void> {
   if (result) pushToast('本版成片已确认；后续剪辑会重新使终审失效', 'success');
 }
 
-async function openAssets(kind: AudioTrackKind): Promise<void> {
+// ---- Episode BGM bed: bound Film audio asset from the production snapshot ----
+
+const productionState = ref<Record<string, unknown> | null>(null);
+const bedBinding = ref(false);
+async function loadProductionState(): Promise<void> {
+  if (!episodeId.value) { productionState.value = null; return; }
+  try {
+    const snapshot = await api.production.get(episodeId.value);
+    productionState.value = snapshot.state ?? null;
+  } catch {
+    productionState.value = null;
+  }
+}
+const musicBed = computed<MusicBedBinding | null>(() => {
+  const bed = productionState.value?.music_bed;
+  if (!bed || typeof bed !== 'object') return null;
+  const record = bed as Record<string, unknown>;
+  const assetId = String(record.asset_id ?? '');
+  return assetId ? { asset_id: assetId, gain: Number(record.gain ?? 0) } : null;
+});
+async function bindMusicBed(): Promise<void> {
+  const id = selectedAssetId.value;
+  if (!id.startsWith('fas_')) { pushToast('请选择已入库的本地音频资产', 'error'); return; }
+  if (!episodeId.value || bedBinding.value) return;
+  bedBinding.value = true;
+  try {
+    await api.production.bindMusicBed(episodeId.value, { asset_id: id, gain: audioGain.value });
+    await loadProductionState();
+    assetDialog.value = false;
+    pushToast($tt('video.longVideoDeliveryBgmBound'), 'success');
+    emit('changed');
+  } catch (cause) { pushToast(cause instanceof Error ? cause.message : String(cause), 'error'); }
+  finally { bedBinding.value = false; }
+}
+
+async function openAssets(kind: AudioTrackKind, purpose: 'track' | 'bed' = 'track'): Promise<void> {
   pause();
   assetTrack.value = kind;
+  assetPurpose.value = purpose;
+  if (purpose === 'bed') audioGain.value = musicBed.value?.gain ?? 1;
   assetDialog.value = true;
   assetLoading.value = true;
   try {
@@ -484,7 +527,7 @@ async function uploadAudio(event: Event): Promise<void> {
   assetLoading.value = true;
   try {
     const created = await api.gen.uploadAsset(file);
-    await openAssets(assetTrack.value);
+    await openAssets(assetTrack.value, assetPurpose.value);
     chooseAsset(created as AudioAssetRow);
     pushToast('音频已保存为本地 Film 资产', 'success');
   } catch (cause) { pushToast(cause instanceof Error ? cause.message : String(cause), 'error'); }
@@ -518,11 +561,11 @@ function selectPreview(mode: 'cut' | 'final'): void {
   nextTick(syncPreview);
 }
 
-watch(episodeId, () => { void loadTimeline(); });
+watch(episodeId, () => { void loadTimeline(); void loadProductionState(); });
 watch(previewUrl, () => { nextTick(syncPreview); });
 watch(() => selected.value?.clip?.clip_id, (id) => { if (id && id !== lastVideoClipId.value) lastVideoClipId.value = id; });
-watch(assetSearch, () => { if (assetDialog.value) void openAssets(assetTrack.value); });
-onMounted(() => { void loadTimeline(); startClock(); window.addEventListener('keydown', onKeydown); });
+watch(assetSearch, () => { if (assetDialog.value) void openAssets(assetTrack.value, assetPurpose.value); });
+onMounted(() => { void loadTimeline(); void loadProductionState(); startClock(); window.addEventListener('keydown', onKeydown); });
 onBeforeUnmount(() => {
   pause();
   if (playbackTimer) clearInterval(playbackTimer);
@@ -552,6 +595,23 @@ onBeforeUnmount(() => {
         <button class="cut-button cut-button--primary" :disabled="!canRender" @click="render">{{ operation === 'rendering' ? 'ffmpeg 渲染中…' : '渲染当前版本' }}</button>
       </div>
     </header>
+
+    <section class="bgm-panel">
+      <div class="bgm-panel__head">
+        <div><span class="cut-kicker">MUSIC BED</span><strong>{{ $tt('video.longVideoDeliveryBgmTitle') }}</strong></div>
+        <button class="cut-button" :disabled="!episodeId" @click="openAssets('music', 'bed')">{{ $tt('video.longVideoDeliveryBgmBind') }}</button>
+      </div>
+      <div v-if="musicBed" class="bgm-panel__current">
+        <code>{{ musicBed.asset_id }}</code>
+        <span>{{ $tt('video.longVideoDeliveryBgmGain') }} {{ musicBed.gain }}</span>
+        <audio :src="`/api/assets/${encodeURIComponent(musicBed.asset_id)}/file`" controls preload="metadata" />
+      </div>
+      <p v-else class="muted">{{ $tt('video.longVideoDeliveryBgmUnbound') }}</p>
+      <details v-if="(musicNotes ?? []).length" class="bgm-panel__notes">
+        <summary>{{ $tt('video.longVideoDeliveryBgmNotes') }}</summary>
+        <p v-for="row in musicNotes" :key="row.shot_id"><strong>{{ row.shot_id }}</strong> {{ row.note }}</p>
+      </details>
+    </section>
 
     <div v-if="error" class="cut-error" role="alert">{{ error }} <button @click="loadTimeline">刷新服务端版本</button></div>
     <div v-if="!timeline && !busy" class="cut-empty">
@@ -685,11 +745,11 @@ onBeforeUnmount(() => {
 
     <div v-if="assetDialog" class="asset-modal-backdrop" @click.self="assetDialog = false">
       <section class="asset-modal" role="dialog" aria-modal="true" aria-label="选择本地音频资产">
-        <header><div><span class="cut-kicker">FILM ASSETS / AUDIO</span><h3>加入{{ audioTrackLabels[assetTrack] }}轨</h3></div><button class="icon-button" @click="assetDialog = false">×</button></header>
+        <header><div><span class="cut-kicker">FILM ASSETS / AUDIO</span><h3>{{ assetPurpose === 'bed' ? $tt('video.longVideoDeliveryBgmDialogTitle') : `加入${audioTrackLabels[assetTrack]}轨` }}</h3></div><button class="icon-button" @click="assetDialog = false">×</button></header>
         <div class="asset-search"><input v-model="assetSearch" placeholder="搜索本地音频资产" /><button class="cut-button" @click="uploadInput?.click()">上传本地音频</button><input ref="uploadInput" type="file" accept="audio/*" hidden @change="uploadAudio" /></div>
         <div class="asset-picker-body">
           <div class="asset-list"><button v-for="asset in filteredAssets" :key="String(asset.id || asset.id)" :class="{ active: selectedAssetId === String(asset.id || asset.id) }" @click="chooseAsset(asset)"><strong>{{ assetName(asset) }}</strong><span>{{ asset.id || asset.id }}</span><small>{{ Number(asset.duration_seconds || 0).toFixed(1) }}s · {{ asset.kind || 'audio' }}</small></button><p v-if="!assetLoading && !filteredAssets.length" class="muted">没有匹配的音频，请上传本地文件。</p></div>
-          <div class="asset-settings"><template v-if="selectedAsset"><strong>{{ assetName(selectedAsset) }}</strong><audio :src="assetUrl(selectedAsset)" controls preload="metadata" @loadedmetadata="onAssetMetadata" /><div class="field-grid"><label class="field-label">时间线位置 (秒)<input v-model.number="audioStart" type="number" min="0" step="0.1" /></label><label class="field-label">源入点 (秒)<input v-model.number="audioIn" type="number" min="0" step="0.1" /></label><label class="field-label">源出点 (秒)<input v-model.number="audioOut" type="number" min="0" :max="audioDuration || undefined" step="0.1" /></label><label class="field-label">音量增益<input v-model.number="audioGain" type="number" min="0" max="8" step="0.05" /></label></div><p class="muted small">使用本地媒体探测时长 {{ audioDuration.toFixed(2) }}s，不猜测可裁剪范围。</p><button class="cut-button cut-button--primary full-width" @click="addAudio">插入时间线</button></template><p v-else class="muted">选择音频后设置源入出点和时间线位置。</p></div>
+          <div class="asset-settings"><template v-if="selectedAsset"><strong>{{ assetName(selectedAsset) }}</strong><audio :src="assetUrl(selectedAsset)" controls preload="metadata" @loadedmetadata="onAssetMetadata" /><div class="field-grid"><template v-if="assetPurpose === 'track'"><label class="field-label">时间线位置 (秒)<input v-model.number="audioStart" type="number" min="0" step="0.1" /></label><label class="field-label">源入点 (秒)<input v-model.number="audioIn" type="number" min="0" step="0.1" /></label><label class="field-label">源出点 (秒)<input v-model.number="audioOut" type="number" min="0" :max="audioDuration || undefined" step="0.1" /></label></template><label class="field-label">{{ assetPurpose === 'bed' ? $tt('video.longVideoDeliveryBgmGain') : '音量增益' }}<input v-model.number="audioGain" type="number" min="0" max="8" step="0.05" /></label></div><p v-if="assetPurpose === 'track'" class="muted small">使用本地媒体探测时长 {{ audioDuration.toFixed(2) }}s，不猜测可裁剪范围。</p><button v-if="assetPurpose === 'bed'" class="cut-button cut-button--primary full-width" :disabled="bedBinding" @click="bindMusicBed">{{ bedBinding ? '…' : $tt('video.longVideoDeliveryBgmConfirm') }}</button><button v-else class="cut-button cut-button--primary full-width" @click="addAudio">插入时间线</button></template><p v-else class="muted">选择音频后设置源入出点和时间线位置。</p></div>
         </div>
       </section>
     </div>
@@ -710,6 +770,15 @@ onBeforeUnmount(() => {
 .inspector-tabs { display: flex; border-bottom: 1px solid var(--cut-border); }.inspector-tabs button { flex: 1; border: 0; border-bottom: 2px solid transparent; padding: 11px 8px; background: transparent; color: var(--dq-text-secondary); font-size: 12px; cursor: pointer; }.inspector-tabs button.active { color: var(--dq-accent); border-bottom-color: var(--dq-accent); }.clip-inspector, .output-panel { display: grid; gap: 12px; padding: 16px; max-height: 530px; overflow: auto; }.clip-inspector h3, .output-panel h3 { margin: 0; font-size: 14px; word-break: break-word; }.source-lineage { margin: -5px 0 0; color: var(--dq-accent); font-size: 11px; }.asset-id { font-size: 10px; color: var(--dq-text-tertiary); word-break: break-all; }.field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }.field-label { display: grid; gap: 5px; color: var(--dq-text-secondary); font-size: 11px; }.field-label input, .field-label textarea, .asset-search input { width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--dq-border); border-radius: 4px; background: var(--dq-bg); color: var(--dq-text); font: 11px var(--dq-font-mono); box-sizing: border-box; }.field-label textarea { font-family: inherit; resize: vertical; }.field-label input:disabled { opacity: .6; }.check-field { display: flex; align-items: center; gap: 8px; font-size: 12px; }.inspector-actions { display: flex; flex-wrap: wrap; gap: 6px; }.inspector-empty { display: grid; place-items: center; align-content: center; min-height: 290px; padding: 26px; text-align: center; }.inspector-empty > span { font-size: 28px; color: var(--dq-text-tertiary); }.inspector-empty h3 { margin: 10px 0 0; font-size: 14px; }.inspector-empty p { color: var(--dq-text-secondary); font-size: 12px; line-height: 1.6; }.icon-button { border: 0; background: none; color: var(--dq-text-secondary); font-size: 22px; cursor: pointer; }.inspector-heading { justify-content: space-between; }.muted { color: var(--dq-text-secondary); font-size: 12px; line-height: 1.6; }.small { font-size: 10px; }.output-specs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0; }.output-specs div { display: grid; gap: 4px; padding: 8px; background: var(--dq-bg-inset); border-radius: 5px; }.output-specs dt { font-size: 10px; color: var(--dq-text-tertiary); }.output-specs dd { margin: 0; font: 12px var(--dq-font-mono); }.render-state { display: grid; gap: 5px; padding: 10px; border-left: 2px solid var(--dq-success); background: var(--dq-success-bg); font-size: 11px; }.render-state.stale { border-color: var(--dq-warning); background: var(--dq-warning-bg); }.render-state span { color: var(--dq-text-secondary); word-break: break-all; }.output-panel hr { width: 100%; border: 0; border-top: 1px solid var(--cut-border); }.stale-warning { padding: 8px; background: var(--dq-warning-bg); color: var(--dq-warning); font-size: 11px; }
 .timeline-heading { justify-content: space-between; padding: 10px 14px; }.timeline-heading > div:first-child { display: flex; gap: 10px; align-items: center; }.timeline-heading strong { font-size: 12px; }.timeline-tools { display: flex; align-items: center; gap: 8px; font-size: 10px; color: var(--dq-text-secondary); }.timeline-tools input { width: 90px; }.timeline-scroll { max-width: 100%; overflow: auto; border-top: 1px solid var(--cut-border); border-bottom: 1px solid var(--cut-border); background: var(--dq-bg-inset); }.timeline-canvas { position: relative; min-width: 100%; padding-bottom: 8px; }.timeline-ruler-row, .timeline-track { display: flex; }.track-label { position: sticky; left: 0; z-index: 4; flex: 0 0 168px; width: 168px; box-sizing: border-box; padding: 7px 10px; border-right: 1px solid var(--cut-border); border-bottom: 1px solid var(--cut-border); background: var(--dq-surface); }.track-label strong { display: block; font-size: 11px; }.track-label small { color: var(--dq-text-tertiary); font-size: 9px; }.ruler-label { height: 28px; padding-top: 8px; color: var(--dq-text-tertiary); font: 9px var(--dq-font-mono); }.timeline-ruler { position: relative; height: 28px; border-bottom: 1px solid var(--cut-border); cursor: crosshair; }.ruler-tick { position: absolute; top: 0; bottom: 0; padding: 5px 0 0 5px; border-left: 1px solid var(--dq-border); color: var(--dq-text-tertiary); font: 9px var(--dq-font-mono); }.track-lane { position: relative; flex: 0 0 auto; border-bottom: 1px solid var(--cut-border); background-image: repeating-linear-gradient(90deg, transparent, transparent calc(v-bind(zoom) * 1px - 1px), color-mix(in srgb, var(--dq-border) 45%, transparent) calc(v-bind(zoom) * 1px)); }.track-add, .track-mute { position: absolute; right: 8px; top: 5px; width: 19px; height: 18px; padding: 0; border: 1px solid var(--dq-border); border-radius: 3px; background: var(--dq-bg); color: var(--dq-text-secondary); font-size: 10px; cursor: pointer; }.track-mute { top: 25px; }.track-mute.muted { color: var(--dq-danger); border-color: var(--dq-danger); }.timeline-clip { position: absolute; top: 5px; bottom: 5px; min-width: 8px; display: flex; padding: 0; border: 1px solid color-mix(in srgb, var(--dq-accent) 65%, var(--dq-border)); border-radius: 4px; background: color-mix(in srgb, var(--dq-accent) 17%, var(--dq-surface)); color: var(--dq-text); overflow: hidden; cursor: grab; text-align: left; }.timeline-clip.selected { border-color: var(--dq-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--dq-accent) 35%, transparent); z-index: 2; }.timeline-clip.muted { opacity: .5; }.clip--video { top: 5px; background: color-mix(in srgb, #577ba7 27%, var(--dq-surface)); }.clip--dialogue { background: color-mix(in srgb, #779b76 25%, var(--dq-surface)); }.clip--voiceover { background: color-mix(in srgb, #9d7d54 25%, var(--dq-surface)); }.clip--ambience { background: color-mix(in srgb, #588f91 22%, var(--dq-surface)); }.clip--music { background: color-mix(in srgb, #8b709d 23%, var(--dq-surface)); }.clip-content { display: grid; align-content: center; gap: 3px; min-width: 0; padding: 4px 9px; pointer-events: none; }.clip-content strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }.clip-content span, .clip-content i { color: var(--dq-text-secondary); font: 9px var(--dq-font-mono); white-space: nowrap; }.clip-handle { flex: 0 0 5px; align-self: stretch; padding: 0; border: 0; background: color-mix(in srgb, var(--dq-accent) 50%, transparent); cursor: ew-resize; opacity: .35; }.timeline-clip:hover .clip-handle, .timeline-clip.selected .clip-handle { opacity: 1; }.cue-clip { display: block; padding: 5px 8px; border-color: #a38c50; background: color-mix(in srgb, #c5a75a 22%, var(--dq-surface)); cursor: pointer; }.cue-clip span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }.timeline-playhead { position: absolute; z-index: 5; top: 0; bottom: 0; width: 1px; background: var(--dq-danger); pointer-events: none; }.timeline-playhead > span { position: absolute; top: 2px; left: -25px; width: 54px; padding: 2px; text-align: center; background: var(--dq-danger); color: white; font: 8px var(--dq-font-mono); }.timeline-footer { display: flex; justify-content: space-between; padding: 8px 12px; color: var(--dq-text-tertiary); font-size: 10px; }
 .asset-modal-backdrop { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; padding: 24px; background: #0008; }.asset-modal { width: min(850px, 100%); max-height: 90vh; overflow: auto; border: 1px solid var(--dq-border); border-radius: 12px; background: var(--dq-surface); box-shadow: var(--dq-shadow-lg); }.asset-modal > header { justify-content: space-between; padding: 18px; border-bottom: 1px solid var(--cut-border); }.asset-modal h3 { margin: 4px 0 0; }.asset-search { display: flex; gap: 10px; padding: 12px 18px; }.asset-search input { flex: 1; }.asset-picker-body { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; padding: 0 18px 18px; }.asset-list { display: grid; gap: 5px; max-height: 400px; overflow: auto; }.asset-list button { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--cut-border); border-radius: 5px; background: transparent; color: var(--dq-text); text-align: left; cursor: pointer; }.asset-list button.active { border-color: var(--dq-accent); background: var(--dq-accent-soft); }.asset-list strong { font-size: 12px; }.asset-list span, .asset-list small { color: var(--dq-text-tertiary); font-size: 10px; word-break: break-all; }.asset-settings { display: grid; align-content: start; gap: 14px; padding: 14px; background: var(--dq-bg-inset); border-radius: 6px; }.asset-settings audio { width: 100%; }
+.bgm-panel { display: grid; gap: 8px; padding: 12px 16px; border: 1px solid var(--cut-border); border-radius: 10px; background: var(--dq-surface); }
+.bgm-panel__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.bgm-panel__head strong { font-size: 13px; }
+.bgm-panel__current { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 11px; color: var(--dq-text-secondary); }
+.bgm-panel__current code { font-size: 10px; word-break: break-all; }
+.bgm-panel__current audio { height: 32px; max-width: 320px; }
+.bgm-panel__notes summary { cursor: pointer; font-size: 11px; color: var(--dq-text-secondary); }
+.bgm-panel__notes p { margin: 6px 0 0; font-size: 11px; line-height: 1.6; color: var(--dq-text-secondary); }
+.bgm-panel__notes strong { margin-right: 6px; color: var(--dq-text); }
 @media (max-width: 1050px) { .cut-workspace { grid-template-columns: minmax(0, 1fr) 280px; }.cut-version { display: none; }.transport-hint { display: none; } }
 @media (max-width: 760px) { .cut-workspace { grid-template-columns: 1fr; }.cut-inspector { max-height: none; }.clip-inspector, .output-panel { max-height: none; }.cut-toolbar { align-items: flex-start; }.cut-title .cut-kicker { position: static; transform: none; }.cut-title { flex-wrap: wrap; }.cut-actions { width: 100%; }.cut-actions .cut-button { flex: 1; }.timeline-heading { align-items: flex-start; flex-direction: column; }.timeline-tools { flex-wrap: wrap; }.asset-picker-body { grid-template-columns: 1fr; }.timeline-footer { gap: 8px; flex-direction: column; }.track-label { flex-basis: 112px; width: 112px; }.timeline-playhead { margin-left: -56px; }.preview-notice { display: none; } }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }

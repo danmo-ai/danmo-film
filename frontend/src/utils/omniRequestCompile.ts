@@ -359,13 +359,8 @@ export interface GroupMediaTake {
   status: string;
   selected: boolean;
   accepted: boolean;
-  qa_card?: {
-    technical_status?: string;
-    content_status?: string;
-    needs_human?: boolean;
-    auto_accept_eligible?: boolean;
-    checks?: Array<{ kind: string; status: string; detail?: string }>;
-  };
+  take_ref?: Record<string, unknown>;
+  qa_card?: import('../types').MediaQACard;
 }
 export interface GroupMediaBoard {
   group_id: string;
@@ -391,4 +386,24 @@ export interface MediaGroupPreview {
   shot_specs: OmniShotSpec[];
   references?: OmniReference[];
   warnings?: string[];
+}
+
+/** Reference role buckets — frame conditions are never plain references. */
+export interface ClassifiedOmniReferences {
+  plain: OmniReference[];
+  startFrame: OmniReference[];
+  endFrame: OmniReference[];
+  sourceVideo: OmniReference[];
+}
+
+/** Split compiled request references by their real contract role. */
+export function classifyOmniReferences(refs: OmniReference[] | null | undefined): ClassifiedOmniReferences {
+  const out: ClassifiedOmniReferences = { plain: [], startFrame: [], endFrame: [], sourceVideo: [] };
+  for (const ref of refs ?? []) {
+    if (ref.role === 'start_frame') out.startFrame.push(ref);
+    else if (ref.role === 'end_frame') out.endFrame.push(ref);
+    else if (ref.role === 'source_video') out.sourceVideo.push(ref);
+    else out.plain.push(ref);
+  }
+  return out;
 }
