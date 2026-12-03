@@ -282,6 +282,18 @@
               </label>
             </div>
 
+            <section v-if="masterLookFacts" class="lv-scene-workshop__facts">
+              <h4 class="lv-scene-workshop__facts-title">{{ uiLocale === 'zh' ? '环境要素' : 'Environment facts' }}</h4>
+              <dl class="lv-scene-workshop__facts-list">
+                <div><dt>{{ uiLocale === 'zh' ? '氛围' : 'Atmosphere' }}</dt><dd>{{ masterLookFacts.atmosphere || '—' }}</dd></div>
+                <div><dt>{{ uiLocale === 'zh' ? '基础光' : 'Base lighting' }}</dt><dd>{{ masterLookFacts.baseLighting || '—' }}</dd></div>
+                <div><dt>{{ uiLocale === 'zh' ? '固定陈设' : 'Fixed dressing' }}</dt><dd>{{ masterLookFacts.fixedProps.join(' · ') || '—' }}</dd></div>
+                <div><dt>{{ uiLocale === 'zh' ? '空间锚点' : 'Spatial anchors' }}</dt><dd>{{ masterLookFacts.anchors.join(' · ') || '—' }}</dd></div>
+                <div><dt>{{ uiLocale === 'zh' ? '场景道具' : 'Scene props' }}</dt><dd>{{ masterLookFacts.props.join(' · ') || '—' }}</dd></div>
+              </dl>
+              <p class="lv-scene-workshop__facts-hint">{{ uiLocale === 'zh' ? '固定陈设与空间锚点属于地点永久事实；临时置景（如雨后积水）归属场次元素。' : 'Fixed dressing and spatial anchors are permanent location facts; temporary staging belongs to scene elements.' }}</p>
+            </section>
+
             <footer class="lv-scene-workshop__look-foot">
               <template v-if="!lookReadOnly(selectedScene, masterLookEntry.look.id)">
                 <DqButton
@@ -570,6 +582,8 @@ const props = defineProps<{
   seriesLinked?: boolean;
   /** Project output_size — master / variant previews match storyboard ratio. */
   outputSize?: string;
+  registryLocations?: NonNullable<import('@/types').ScriptEntityRegistry['locations']>;
+  locationSceneFacts?: Record<string, { props: string[]; setDressing: string[] }>;
 }>();
 
 const projectAspectStyle = computed(() => {
@@ -600,6 +614,24 @@ const uiLocale = computed(() => (locale.value.startsWith('zh') ? 'zh' : 'en'));
 const selectedIndex = ref(0);
 
 const selectedScene = computed(() => props.scenes[selectedIndex.value] ?? null);
+const masterLookFacts = computed(() => {
+  const scene = selectedScene.value;
+  if (!scene) return null;
+  const reg = (props.registryLocations ?? []).find((loc) => loc.location_id === scene.id);
+  const lookID = masterLookEntry.value?.look.id ?? scene.looks?.[0]?.id;
+  const regLook = reg?.looks?.find((look) => look.look_id === lookID) ?? reg?.looks?.[0];
+  const facts = props.locationSceneFacts?.[scene.id];
+  const fixedProps = [...new Set([...(regLook?.fixed_props ?? []), ...(facts?.setDressing ?? [])])].filter(Boolean);
+  const props_ = [...new Set(facts?.props ?? [])].filter(Boolean);
+  return {
+    atmosphere: regLook?.atmosphere ?? '',
+    baseLighting: regLook?.base_lighting ?? '',
+    fixedProps,
+    anchors: [...new Set(regLook?.spatial_anchors ?? [])].filter(Boolean),
+    props: props_,
+  };
+});
+
 const selectedSceneDesigns = computed(() => (props.visualDesigns ?? []).filter((design) => design.entity_id === selectedScene.value?.id || selectedScene.value?.looks.some((look) => look.id === design.look_id)));
 const relatedProps = computed(() => (props.propsRegistry ?? []).filter((row) => row.scene_ids?.includes(selectedScene.value?.id ?? '')));
 
@@ -1420,4 +1452,11 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
 .lv-director-designs h3 { margin: 0 0 10px; font-size: 14px; }
 .lv-director-designs details + details { margin-top: 8px; }
 .lv-director-designs p { margin: 8px 0 0; white-space: pre-wrap; color: var(--dq-text-secondary); }
+.lv-scene-workshop__facts { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--dq-fill-secondary, var(--panel)); }
+.lv-scene-workshop__facts-title { margin: 0 0 8px; font-size: 13px; }
+.lv-scene-workshop__facts-list { display: grid; gap: 6px; margin: 0; }
+.lv-scene-workshop__facts-list > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.lv-scene-workshop__facts-list dt { color: var(--dq-label-secondary); font-size: 12px; white-space: nowrap; }
+.lv-scene-workshop__facts-list dd { margin: 0; font-size: 13px; line-height: 1.6; word-break: break-word; }
+.lv-scene-workshop__facts-hint { margin: 8px 0 0; color: var(--dq-label-tertiary, var(--dq-label-secondary)); font-size: 11px; line-height: 1.5; }
 </style>

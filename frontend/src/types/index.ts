@@ -1028,6 +1028,10 @@ export interface ScriptEntityRegistry {
       look_id?: string;
       label?: string;
       body?: string;
+      atmosphere?: string;
+      base_lighting?: string;
+      fixed_props?: string[];
+      spatial_anchors?: string[];
       decision?: 'reuse' | 'create' | string;
       existing_look_id?: string;
       scope?: 'series' | 'episode' | string;

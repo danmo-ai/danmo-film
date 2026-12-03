@@ -151,6 +151,8 @@
             :vision-backfill-key="sceneVisionBackfillKey"
             :batch-generating="batchSceneRefGenerating"
             :saving="savingProject"
+            :registry-locations="activeScriptPipeline?.entity_registry?.locations ?? []"
+            :location-scene-facts="locationSceneFacts"
             @restore-series-master="onRestoreSceneFromSeries"
             @promote-to-series="onPromoteSceneToSeries"
             @promote-look-to-series="onPromoteSceneLookToSeries"
@@ -4604,6 +4606,23 @@ async function persistProjectToServer(opts: { silent?: boolean } = {}): Promise<
 const previewArtifactError = ref('');
 const previewGenerating = previewFrameGenerating;
 const animaticGenerating = ref(false);
+const locationSceneFacts = computed(() => {
+  const out: Record<string, { props: string[]; setDressing: string[] }> = {};
+  const artifacts = (activeScriptPipeline.value?.scene_artifacts ?? {}) as Record<string, { breakdown?: { location_id?: string; elements?: Array<{ category?: string; name?: string }> } }>;
+  for (const art of Object.values(artifacts)) {
+    const loc = art?.breakdown?.location_id;
+    if (!loc) continue;
+    const row = (out[loc] ??= { props: [], setDressing: [] });
+    for (const el of art.breakdown?.elements ?? []) {
+      const name = String(el?.name ?? '').trim();
+      if (!name) continue;
+      if (el.category === 'prop') row.props.push(name);
+      else if (el.category === 'set_dressing') row.setDressing.push(name);
+    }
+  }
+  return out;
+});
+
 const previewSelectedShot = computed(() => {
   const selected = selection.value;
   return selected?.kind === 'segment' ? shots.value[selected.index] : undefined;

@@ -206,8 +206,13 @@ type RegistryLook struct {
 	Hair             string `json:"hair,omitempty"`
 	Wardrobe         string `json:"wardrobe,omitempty"`
 	Accessories      string `json:"accessories,omitempty"`
-	Body             string `json:"body,omitempty"`               // location env; also composed character body
-	ReferenceAssetID string `json:"reference_asset_id,omitempty"` // selected look/environment master only
+	Body             string `json:"body,omitempty"` // location env; also composed character body
+	// Location environment facts (unpopulated, permanent only).
+	Atmosphere       string   `json:"atmosphere,omitempty"`
+	BaseLighting     string   `json:"base_lighting,omitempty"`
+	FixedProps       []string `json:"fixed_props,omitempty"`
+	SpatialAnchors   []string `json:"spatial_anchors,omitempty"`
+	ReferenceAssetID string   `json:"reference_asset_id,omitempty"` // selected look/environment master only
 }
 
 type RegistryCharacter struct {

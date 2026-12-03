@@ -839,6 +839,18 @@ func (s *ProductionService) publishRegistry(agg *port.V4Aggregate, pipe *ScriptP
 					"location_ref": refMap(locRef), "label": firstNonEmpty(lk.Label, loc.Name),
 					"environment_prompt": firstNonEmpty(lk.Body, loc.Body),
 				}
+				if lk.Atmosphere != "" {
+					lookBody["atmosphere"] = lk.Atmosphere
+				}
+				if lk.BaseLighting != "" {
+					lookBody["base_lighting"] = lk.BaseLighting
+				}
+				if len(lk.FixedProps) > 0 {
+					lookBody["fixed_prop_refs"] = stringSliceV4(lk.FixedProps)
+				}
+				if len(lk.SpatialAnchors) > 0 {
+					lookBody["spatial_anchors"] = stringSliceV4(lk.SpatialAnchors)
+				}
 				lookRef, err := s.publishTyped(seriesID, "production.location_look", lk.LookID, lookBody, []artifacts.Ref{lockRef}, producer)
 				if err != nil {
 					return artifacts.Ref{}, nil, nil, nil, err
@@ -1384,6 +1396,16 @@ func (s *ProductionService) BindReferenceAsset(episodeID, entityKind, entityID, 
 }
 
 // ---- small shared helpers (v4-suffixed to avoid engine collisions) ----
+
+func stringSliceV4(in []string) []any {
+	out := make([]any, 0, len(in))
+	for _, s := range in {
+		if strings.TrimSpace(s) != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
 
 func hashTextV4(text string) string {
 	sum := sha256.Sum256([]byte(text))
