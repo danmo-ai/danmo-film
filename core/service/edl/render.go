@@ -1,9 +1,10 @@
 package edl
 
 // The ffmpeg renderer turns a validated six-track EDL into one delivery file.
-// Every render is bound to an immutable manifest: the exact timeline snapshot,
-// take lineage and sanitized ffmpeg arguments. Re-rendering the same manifest
-// is deterministic; changing any input creates a new manifest version.
+// Video is rendered as content-keyed segment files cached under
+// renders/segments: an unchanged clip is never re-encoded, so a single-shot
+// change only re-renders its own segment. The final pass concatenates segments
+// and mixes audio/subtitles. Every render is bound to an immutable manifest.
 
 import (
 	"crypto/sha256"
@@ -25,21 +26,33 @@ type RenderInput struct {
 	OutputPath string
 }
 
+// RenderSegment is one content-keyed video piece (clip or gap). Its cache key
+// excludes timeline position: moving a clip reuses the encoded bytes.
+type RenderSegment struct {
+	Key         string   `json:"key"`
+	Path        string   `json:"path"`
+	DurationSec float64  `json:"duration_sec"`
+	Gap         bool     `json:"gap,omitempty"`
+	AssetRef    string   `json:"asset_ref,omitempty"`
+	FFmpegArgs  []string `json:"ffmpeg_args"`
+}
+
 // RenderManifest is the immutable render contract persisted before execution.
 type RenderManifest struct {
-	ManifestID     string   `json:"manifest_id"`
-	TimelineID     string   `json:"timeline_id"`
-	TimelineHash   string   `json:"timeline_hash"`
-	DurationSec    float64  `json:"duration_sec"`
-	FPS            float64  `json:"fps"`
-	Width          int      `json:"width"`
-	Height         int      `json:"height"`
-	SampleRate     int      `json:"sample_rate"`
-	LoudnessTarget float64  `json:"loudness_target"`
-	FFmpegArgs     []string `json:"ffmpeg_args"` // sanitized: no credentials, local paths only
-	AssetRefs      []string `json:"asset_refs"`
-	TakeLineage    []string `json:"take_lineage,omitempty"`
-	OutputPath     string   `json:"output_path"`
+	ManifestID     string          `json:"manifest_id"`
+	TimelineID     string          `json:"timeline_id"`
+	TimelineHash   string          `json:"timeline_hash"`
+	DurationSec    float64         `json:"duration_sec"`
+	FPS            float64         `json:"fps"`
+	Width          int             `json:"width"`
+	Height         int             `json:"height"`
+	SampleRate     int             `json:"sample_rate"`
+	LoudnessTarget float64         `json:"loudness_target"`
+	FFmpegArgs     []string        `json:"ffmpeg_args"` // sanitized: no credentials, local paths only
+	AssetRefs      []string        `json:"asset_refs"`
+	TakeLineage    []string        `json:"take_lineage,omitempty"`
+	Segments       []RenderSegment `json:"segments,omitempty"`
+	OutputPath     string          `json:"output_path"`
 }
 
 // HashManifest canonicalizes the manifest body for content addressing.
@@ -54,9 +67,14 @@ func HashManifest(m RenderManifest) (string, error) {
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
-// BuildRenderPlan compiles the deterministic ffmpeg argument list for the EDL.
-// Video clips are trimmed, gap-preserving and concatenated in timeline order;
-// audio tracks are delayed, faded, gain-adjusted and mixed; subtitles burn in.
+func segmentKey(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
+	return hex.EncodeToString(sum[:])
+}
+
+// BuildRenderPlan compiles the deterministic segment cache plan plus the final
+// concat/mix ffmpeg argument list. Segment keys bind source bytes ranges and
+// output geometry — never timeline position, which the final mix applies.
 func BuildRenderPlan(in RenderInput) (*RenderManifest, error) {
 	t := in.Timeline
 	if t == nil {
@@ -69,11 +87,9 @@ func BuildRenderPlan(in RenderInput) (*RenderManifest, error) {
 		return nil, fmt.Errorf("render requires output_path")
 	}
 	video := t.Track(TrackVideo)
-	args := []string{"-y", "-hide_banner", "-loglevel", "error"}
-	var filters []string
-	var mixLabels []string
 	assetRefs := []string{}
 	takeLineage := []string{}
+	segmentsDir := filepath.Join(filepath.Dir(filepath.Dir(in.OutputPath)), "segments")
 
 	// Keep original timeline gaps. Fill each uncovered interval with black and
 	// silence rather than concatenating it away, then trim to the EDL duration.
@@ -83,53 +99,77 @@ func BuildRenderPlan(in RenderInput) (*RenderManifest, error) {
 		if cl.TimelineStartSec > cursor+1e-6 {
 			segments = append(segments, renderSegment{duration: cl.TimelineStartSec - cursor, gap: true})
 		}
-		segments = append(segments, renderSegment{clip: cl})
+		segments = append(segments, renderSegment{clip: cl, duration: cl.DurationSec})
 		cursor = cl.TimelineStartSec + cl.DurationSec
 	}
-	for i, segment := range segments {
+
+	var planSegments []RenderSegment
+	for _, segment := range segments {
+		enc := []string{"-y", "-hide_banner", "-loglevel", "error"}
+		var key string
+		var assetRef string
 		if segment.gap {
-			filters = append(filters, fmt.Sprintf("color=c=black:s=%dx%d:r=%.3f:d=%.3f,format=yuv420p[v%d]", t.Width, t.Height, t.FPS, segment.duration, i))
-			filters = append(filters, fmt.Sprintf("anullsrc=r=%d:cl=stereo,atrim=duration=%.3f[va%d]", t.SampleRate, segment.duration, i))
-			mixLabels = append(mixLabels, fmt.Sprintf("[va%d]", i))
+			key = segmentKey("gap", fmt.Sprintf("%.3f", segment.duration), fmt.Sprint(t.Width), fmt.Sprint(t.Height), fmt.Sprintf("%.3f", t.FPS))
+			enc = append(enc, "-f", "lavfi", "-i", fmt.Sprintf("color=c=black:s=%dx%d:r=%.3f:d=%.3f", t.Width, t.Height, t.FPS, segment.duration))
+		} else {
+			cl := segment.clip
+			path, ok := in.AssetPaths[cl.AssetRef]
+			if !ok || path == "" {
+				return nil, fmt.Errorf("video clip %s asset %s has no resolved local path", cl.ClipID, cl.AssetRef)
+			}
+			assetRef = cl.AssetRef
+			key = segmentKey(cl.AssetRef, fmt.Sprintf("%.3f", cl.SourceInSec), fmt.Sprintf("%.3f", cl.SourceOutSec),
+				fmt.Sprintf("%.3f", cl.DurationSec), fmt.Sprint(t.Width), fmt.Sprint(t.Height), fmt.Sprintf("%.3f", t.FPS), fmt.Sprint(cl.PreviewOnly))
+			if cl.PreviewOnly {
+				enc = append(enc, "-loop", "1", "-t", fmt.Sprintf("%.3f", cl.DurationSec), "-i", path)
+			} else {
+				enc = append(enc, "-i", path)
+			}
+			enc = append(enc, "-filter_complex", fmt.Sprintf("[0:v]trim=start=%.3f:end=%.3f,setpts=PTS-STARTPTS,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,fps=%.3f,setsar=1,trim=duration=%.3f,setpts=PTS-STARTPTS[v]",
+				cl.SourceInSec, cl.SourceOutSec, t.Width, t.Height, t.Width, t.Height, t.FPS, cl.DurationSec),
+				"-map", "[v]")
+			assetRefs = append(assetRefs, cl.AssetRef)
+			if cl.TakeRef != "" {
+				takeLineage = append(takeLineage, cl.TakeRef)
+			}
+		}
+		segPath := filepath.Join(segmentsDir, key+".mp4")
+		enc = append(enc, "-an", "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p",
+			"-t", fmt.Sprintf("%.3f", segment.duration), segPath)
+		planSegments = append(planSegments, RenderSegment{
+			Key: key, Path: segPath, DurationSec: segment.duration, Gap: segment.gap, AssetRef: assetRef, FFmpegArgs: enc,
+		})
+	}
+
+	// Final pass: concat the cached segments (video input 0), then mix audio.
+	sidecarID := renderSidecarID(t)
+	dir := filepath.Dir(in.OutputPath)
+	concatPath := filepath.Join(dir, sidecarID+".concat.txt")
+	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", concatPath}
+	var filters []string
+	var mixLabels []string
+	videoLabel := "0:v"
+
+	// Native take audio is re-read from the source bytes at its timeline slot.
+	for _, segment := range segments {
+		if segment.gap {
 			continue
 		}
 		cl := segment.clip
-		path, ok := in.AssetPaths[cl.AssetRef]
-		if !ok || path == "" {
-			return nil, fmt.Errorf("video clip %s asset %s has no resolved local path", cl.ClipID, cl.AssetRef)
-		}
-		inputIndex := countInputs(args)
-		if cl.PreviewOnly {
-			// A still preview frame must be looped to fill its timeline slot.
-			args = append(args, "-loop", "1", "-t", fmt.Sprintf("%.3f", cl.DurationSec), "-i", path)
-		} else {
-			args = append(args, "-i", path)
-		}
-		filters = append(filters, fmt.Sprintf("[%d:v]trim=start=%.3f:end=%.3f,setpts=PTS-STARTPTS,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,fps=%.3f,setsar=1,trim=duration=%.3f,setpts=PTS-STARTPTS[v%d]",
-			inputIndex, cl.SourceInSec, cl.SourceOutSec, t.Width, t.Height, t.Width, t.Height, t.FPS, cl.DurationSec, i))
-		assetRefs = append(assetRefs, cl.AssetRef)
-		if cl.TakeRef != "" {
-			takeLineage = append(takeLineage, cl.TakeRef)
-		}
 		if cl.NativeAudio && !video.Muted && !cl.Muted {
-			label := fmt.Sprintf("va%d", i)
+			path := in.AssetPaths[cl.AssetRef]
+			inputIndex := countInputs(args)
+			args = append(args, "-i", path)
+			label := fmt.Sprintf("va%d", inputIndex)
 			filters = append(filters, audioFilter(inputIndex, cl, t.SampleRate, label))
 			mixLabels = append(mixLabels, "["+label+"]")
 		}
 	}
-	var concatInputs string
-	for i := range segments {
-		concatInputs += fmt.Sprintf("[v%d]", i)
-	}
-	filters = append(filters, fmt.Sprintf("%sconcat=n=%d:v=1:a=0,trim=duration=%.3f,setpts=PTS-STARTPTS[vcat]", concatInputs, len(segments), t.DurationSec))
-	videoLabel := "[vcat]"
 
 	// Subtitle burn-in from the subtitle track cues (ASS). Some ffmpeg builds
 	// ship without libass; the delivery file then carries a soft mov_text track.
 	var srtPath string
 	if sub := t.Track(TrackSubtitle); sub != nil && !sub.Muted && len(sub.Cues) > 0 {
-		dir := filepath.Dir(in.OutputPath)
-		sidecarID := renderSidecarID(t)
 		if ffmpegHasFilter("ass") {
 			assPath := filepath.Join(dir, sidecarID+".ass")
 			if err := writeASS(assPath, sub.Cues, t.Width, t.Height); err != nil {
@@ -147,7 +187,6 @@ func BuildRenderPlan(in RenderInput) (*RenderManifest, error) {
 
 	// Audio tracks: dialogue, voiceover, ambience, music. Each clip is trimmed,
 	// delayed to its timeline position, faded, gain-adjusted, then amixed.
-	inputIndex := countInputs(args)
 	for _, kind := range []TrackKind{TrackDialogue, TrackVoiceover, TrackAmbience, TrackMusic} {
 		tr := t.Track(kind)
 		if tr == nil || tr.Muted {
@@ -158,26 +197,23 @@ func BuildRenderPlan(in RenderInput) (*RenderManifest, error) {
 			if !ok || path == "" {
 				return nil, fmt.Errorf("%s clip %s asset %s has no resolved local path", kind, cl.ClipID, cl.AssetRef)
 			}
+			inputIndex := countInputs(args)
 			args = append(args, "-i", path)
 			assetRefs = append(assetRefs, cl.AssetRef)
 			if cl.TakeRef != "" {
 				takeLineage = append(takeLineage, cl.TakeRef)
 			}
-			// An explicitly muted clip is silent and need not be decoded.
 			if cl.Muted {
-				inputIndex++
 				continue
 			}
 			label := fmt.Sprintf("a%d_%d", inputIndex, len(mixLabels))
 			filters = append(filters, audioFilter(inputIndex, cl, t.SampleRate, label))
 			mixLabels = append(mixLabels, "["+label+"]")
-			inputIndex++
 		}
 	}
-	// Soft subtitle track when the build cannot burn ASS: one extra input.
 	subInput := -1
 	if srtPath != "" {
-		subInput = inputIndex
+		subInput = countInputs(args)
 		args = append(args, "-i", srtPath)
 	}
 	if len(mixLabels) > 0 {
@@ -193,8 +229,10 @@ func BuildRenderPlan(in RenderInput) (*RenderManifest, error) {
 			"-c:a", "aac", "-b:a", "192k", "-ar", fmt.Sprint(t.SampleRate),
 			"-t", fmt.Sprintf("%.3f", t.DurationSec), in.OutputPath)
 	} else {
-		args = append(args, "-filter_complex", strings.Join(filters, ";"),
-			"-map", videoLabel)
+		if len(filters) > 0 {
+			args = append(args, "-filter_complex", strings.Join(filters, ";"))
+		}
+		args = append(args, "-map", videoLabel)
 		if subInput >= 0 {
 			args = append(args, "-map", fmt.Sprint(subInput), "-c:s", "mov_text")
 		} else {
@@ -213,7 +251,7 @@ func BuildRenderPlan(in RenderInput) (*RenderManifest, error) {
 		TimelineID: t.TimelineID, TimelineHash: hash, DurationSec: t.DurationSec,
 		FPS: t.FPS, Width: t.Width, Height: t.Height, SampleRate: t.SampleRate,
 		LoudnessTarget: t.LoudnessTarget, FFmpegArgs: args, AssetRefs: dedupe(assetRefs),
-		TakeLineage: dedupe(takeLineage), OutputPath: in.OutputPath,
+		TakeLineage: dedupe(takeLineage), Segments: planSegments, OutputPath: in.OutputPath,
 	}
 	mh, err := HashManifest(*m)
 	if err != nil {
@@ -264,8 +302,10 @@ func countInputs(args []string) int {
 	return n
 }
 
-// ExecuteRender runs the manifest's ffmpeg arguments. The manifest is the only
-// authority; no ad-hoc arguments are accepted at execution time.
+// ExecuteRender renders missing cache segments, writes the concat list and runs
+// the manifest's final ffmpeg arguments. The manifest is the only authority;
+// no ad-hoc arguments are accepted at execution time. Existing segment files
+// are reused byte-for-byte — that is the partial re-render guarantee.
 func ExecuteRender(m *RenderManifest) error {
 	if m == nil || len(m.FFmpegArgs) == 0 {
 		return fmt.Errorf("render manifest required")
@@ -275,6 +315,46 @@ func ExecuteRender(m *RenderManifest) error {
 		return fmt.Errorf("ffmpeg not found on PATH (required for episode render)")
 	}
 	if err := os.MkdirAll(filepath.Dir(m.OutputPath), 0o755); err != nil {
+		return err
+	}
+	var concat strings.Builder
+	for _, seg := range m.Segments {
+		concat.WriteString("file '" + strings.ReplaceAll(seg.Path, "'", "'\\''") + "'\n")
+		if info, statErr := os.Stat(seg.Path); statErr == nil && info.Size() > 0 {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(seg.Path), 0o755); err != nil {
+			return err
+		}
+		tmp := strings.TrimSuffix(seg.Path, ".mp4") + ".tmp.mp4"
+		args := append([]string(nil), seg.FFmpegArgs...)
+		args[len(args)-1] = tmp
+		cmd := exec.Command(exe, args...)
+		if out, runErr := cmd.CombinedOutput(); runErr != nil {
+			os.Remove(tmp)
+			return fmt.Errorf("segment %s render failed: %s", seg.Key, truncate(string(out), 800))
+		}
+		if err := os.Rename(tmp, seg.Path); err != nil {
+			return err
+		}
+	}
+	// The concat list path is the first -i after -f concat in the final args.
+	concatPath := ""
+	for i, arg := range m.FFmpegArgs {
+		if arg == "-f" && i+1 < len(m.FFmpegArgs) && m.FFmpegArgs[i+1] == "concat" {
+			for j := i + 2; j < len(m.FFmpegArgs); j++ {
+				if m.FFmpegArgs[j] == "-i" && j+1 < len(m.FFmpegArgs) {
+					concatPath = m.FFmpegArgs[j+1]
+					break
+				}
+			}
+			break
+		}
+	}
+	if concatPath == "" {
+		return fmt.Errorf("render manifest missing concat input")
+	}
+	if err := os.WriteFile(concatPath, []byte(concat.String()), 0o644); err != nil {
 		return err
 	}
 	cmd := exec.Command(exe, m.FFmpegArgs...)

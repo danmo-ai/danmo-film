@@ -106,10 +106,13 @@ func TestBuildRenderPlanDeterministic(t *testing.T) {
 		t.Fatal("identical inputs must produce the same manifest id")
 	}
 	joined := strings.Join(m1.FFmpegArgs, " ")
-	for _, want := range []string{"concat=n=2", "amix=inputs=3", "loudnorm=I=-14.0", "adelay=7000|7000"} {
+	for _, want := range []string{"-f concat", "amix=inputs=3", "loudnorm=I=-14.0", "adelay=7000|7000"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("ffmpeg args missing %q: %s", want, joined)
 		}
+	}
+	if len(m1.Segments) != 2 {
+		t.Fatalf("two contiguous takes must produce two cache segments, got %d", len(m1.Segments))
 	}
 	// Subtitles: burned ASS on libass builds, soft mov_text track otherwise.
 	if !strings.Contains(joined, "subtitles-") && !strings.Contains(joined, "mov_text") {

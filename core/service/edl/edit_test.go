@@ -148,10 +148,24 @@ func TestRenderHonorsGapsFadesGainAndMute(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(manifest.FFmpegArgs, " ")
-	for _, want := range []string{"color=c=black", "d=2.000", "anullsrc", "volume=0.400000", "afade=t=in", "afade=t=out:st=6.250:d=0.750", "trim=duration=14.000"} {
+	for _, want := range []string{"volume=0.400000", "afade=t=in", "afade=t=out:st=6.250:d=0.750", "trim=duration=14.000"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("render args missing %q: %s", want, joined)
 		}
+	}
+	// Gaps are cached black segments, not inline color sources.
+	gapFound := false
+	for _, seg := range manifest.Segments {
+		if seg.Gap {
+			gapFound = true
+			segArgs := strings.Join(seg.FFmpegArgs, " ")
+			if !strings.Contains(segArgs, "color=c=black") || !strings.Contains(segArgs, "d=2.000") {
+				t.Fatalf("gap segment args = %s", segArgs)
+			}
+		}
+	}
+	if !gapFound {
+		t.Fatal("timeline gap must produce a black cache segment")
 	}
 	if !strings.Contains(joined, "tts.wav") {
 		t.Fatal("muted clips still resolve local assets; only their audio leaves the mix")
