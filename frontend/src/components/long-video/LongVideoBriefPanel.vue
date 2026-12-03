@@ -38,26 +38,23 @@
           </div>
         </div>
       </div>
-      <section v-if="reviewGate" class="lv-script-review" aria-label="Script review">
+      <section v-if="awaitingBlueprint" class="lv-script-review" aria-label="Script review">
         <div class="lv-script-review__copy">
           <span class="lv-script-review__eyebrow">{{ locale.startsWith('zh') ? '复验后的制作蓝图' : 'Revalidated production blueprint' }}</span>
-          <h3>{{ reviewGate === 'facts' ? $tt('video.longVideoPipeNeedFacts') : (locale.startsWith('zh') ? '故事与镜头方案一次确认' : 'Approve story and direction together') }}</h3>
+          <h3>{{ locale.startsWith('zh') ? '故事与镜头方案一次确认' : 'Approve story and direction together' }}</h3>
           <p>{{ reviewSummary }}</p>
           <p v-if="pipelineIssueCount" class="lv-script-review__issues">{{ $tt('video.longVideoPipeIssues', { n: pipelineIssueCount }) }}</p>
         </div>
         <div class="lv-script-review__actions">
-          <DqButton size="sm" :loading="pipelineApproving"           :disabled="parseLoading || (reviewGate === 'facts' && pipelineIssueCount > 0)"
-          :title="reviewGate === 'facts' && pipelineIssueCount ? $tt('video.filmTaskHasBlockers') : undefined"
+          <DqButton size="sm" :loading="pipelineApproving" :disabled="parseLoading"
           @click="emit('approve-blueprint')">{{ locale.startsWith('zh') ? '确认当前蓝图版本' : 'Approve this blueprint version' }}</DqButton>
           <DqButton size="sm" type="text" :disabled="parseLoading" @click="emit('open-task-center')">{{ $tt('video.filmTaskReview') }}</DqButton>
-          <DqButton v-if="reviewGate === 'shots'" size="sm" type="text" :disabled="parseLoading" @click="emit('generate-storyboard')">{{ $tt('video.longVideoEditorTabStoryboard') }}</DqButton>
-          <DqButton size="sm" type="text" :disabled="parseLoading" @click="emit(reviewGate === 'facts' ? 'reject-facts' : 'reject-shots')">{{ $tt(reviewGate === 'facts' ? 'video.longVideoPipeRejectFacts' : 'video.longVideoPipeRejectShots') }}</DqButton>
         </div>
       </section>
       <section v-if="seriesEpisode && scriptPipeline" class="lv-script-exit">
         <label for="lv-script-ending-summary">{{ $tt('video.longVideoEpisodeExitSummary') }}</label>
-        <textarea id="lv-script-ending-summary" v-model="endingSummaryDraft" class="dq-input" rows="2" :disabled="Boolean(scriptPipeline.workflow.shots_approved)" />
-        <DqButton size="sm" :disabled="endingSummarySaved || parseLoading || Boolean(scriptPipeline.workflow.shots_approved)" @click="saveEndingSummary">{{ $tt('video.longVideoSaveStepScript') }}</DqButton>
+        <textarea id="lv-script-ending-summary" v-model="endingSummaryDraft" class="dq-input" rows="2" :disabled="blueprintApproved" />
+        <DqButton size="sm" :disabled="endingSummarySaved || parseLoading || blueprintApproved" @click="saveEndingSummary">{{ $tt('video.longVideoSaveStepScript') }}</DqButton>
       </section>
     </div>
   </section>
@@ -70,7 +67,7 @@ import { toast } from '@/utils/feedback';
 import type { LongVideoChapterAnalysis, ScriptPipeline } from '@/types';
 import { pipelineOpenIssueCount } from '@/utils/longVideoWorkflow';
 import { suggestScriptExpand } from '@/utils/llmMessages';
-import { resumeStageFromPipeline } from '@/utils/scriptPipeline';
+import { resumeStageFromPipeline, pipelineAwaitingBlueprint, pipelineBlueprintApproved } from '@/utils/scriptPipeline';
 
 const props = defineProps<{
   scriptText: string;
@@ -97,7 +94,7 @@ const emit = defineEmits<{
   (e: 'update:scriptText', value: string): void;
   (e: 'update:chapterTitle', value: string): void;
   (e: 'generate-storyboard' | 'clear-parse-blocked' | 'resume-pipeline' | 'parse-script' | 'expand-script' | 'save'): void;
-  (e: 'approve-facts' | 'approve-shots' | 'approve-blueprint' | 'reject-facts' | 'reject-shots' | 'open-task-center'): void;
+  (e: 'approve-blueprint' | 'open-task-center'): void;
   (e: 'update-episode-exit', value: import('@/types').EpisodeExitState): void;
 }>();
 
@@ -107,13 +104,12 @@ const parseLoading = computed(() => Boolean(props.parsing || props.generatingSto
 const resumeStageLabel = computed(() => resumeStageFromPipeline(props.scriptPipeline) || '');
 const canResumePipeline = computed(() => Boolean(resumeStageLabel.value));
 const pipelineIssueCount = computed(() => pipelineOpenIssueCount(props.scriptPipeline));
-const reviewGate = computed(() => props.scriptPipeline?.workflow.awaiting_review === 'facts' || props.scriptPipeline?.workflow.awaiting_review === 'shots' ? props.scriptPipeline.workflow.awaiting_review : '');
+const awaitingBlueprint = computed(() => pipelineAwaitingBlueprint(props.scriptPipeline));
+const blueprintApproved = computed(() => pipelineBlueprintApproved(props.scriptPipeline));
 const reviewSummary = computed(() => {
   const pipe = props.scriptPipeline;
   if (!pipe) return '';
-  return reviewGate.value === 'facts'
-    ? `${locale.value.startsWith('zh') ? '角色、场景与镜头规划已就绪' : 'Cast, scenes and shot planning are ready'} · ${pipe.entity_registry?.characters?.length ?? 0} / ${pipe.entity_registry?.locations?.length ?? 0} / ${pipe.shot_list?.length ?? 0}`
-    : `${locale.value.startsWith('zh') ? '镜头与生成契约等待确认' : 'Shots and generation contracts await review'} · ${pipe.shot_list?.length ?? 0}`;
+  return `${locale.value.startsWith('zh') ? '角色、场景与镜头规划已就绪' : 'Cast, scenes and shot planning are ready'} · ${pipe.entity_registry?.characters?.length ?? 0} / ${pipe.entity_registry?.locations?.length ?? 0} / ${pipe.shot_list?.length ?? 0}`;
 });
 const qualityNotices = computed(() => props.chapterAnalysis?.quality_issues?.length ? props.chapterAnalysis.quality_issues.map((i) => i.message) : props.chapterAnalysis?.quality_warnings ?? []);
 const editorFootStat = computed(() => {
@@ -124,9 +120,9 @@ const editorFootStat = computed(() => {
     : $tt('video.longVideoScriptWordCount', { n: text.split(/\s+/).filter(Boolean).length });
 });
 const expandHint = computed(() => props.scriptText.trim() && suggestScriptExpand(props.scriptText.trim()) ? $tt('video.longVideoScriptExpandHint') : '');
-const parsePhaseOrder = ['source', 'story_global', 'roster', 'shots', 'gate1', 'gate2'];
+const parsePhaseOrder = ['source', 'story_scenes', 'story_review', 'direction_scenes', 'direction_review', 'blueprint'];
 function stageLabel(phase: string): string {
-  const keys: Record<string, string> = { source: 'R0', story_global: 'R1', roster: 'R2', shots: 'R5', gate1: 'Gate1', gate2: 'Gate2' };
+  const keys: Record<string, string> = { source: 'R0', story_scenes: 'R2', story_review: 'R4', direction_scenes: 'R5', direction_review: 'R6', blueprint: 'Blueprint' };
   return $tt(`video.longVideoPipeStage${keys[phase] || 'R0'}`);
 }
 function onScriptInput(event: Event) { emit('update:scriptText', (event.target as HTMLTextAreaElement).value); }

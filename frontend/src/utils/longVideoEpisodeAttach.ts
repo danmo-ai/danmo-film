@@ -77,7 +77,7 @@ export type AttachParseRosterResult = {
   sceneDefaultLooks: Record<string, string>;
   reusedNames: string[];
   newEpisodeNames: string[];
-  /** Soft multi-matches that stayed episode-owned pending Gate1 confirm. */
+  /** Soft multi-matches that stayed episode-owned pending blueprint confirm. */
   ambiguities: EntityAmbiguity[];
 };
 

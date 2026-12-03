@@ -149,7 +149,7 @@ export function recordGenerationAttempt(
 export function approvedEpisodeExit(
   project: Pick<LongVideoProjectState, 'script_pipeline'>,
 ): EpisodeExitState | undefined {
-  return project.script_pipeline?.workflow?.shots_approved
+  return project.script_pipeline?.workflow?.status === 'completed'
     ? project.script_pipeline.episode_exit
     : undefined;
 }

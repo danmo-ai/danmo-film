@@ -73,7 +73,7 @@ defineEmits<{
 const { t: $tt } = useI18n();
 
 const pipelineRef = computed(() =>
-  props.omniMode ? { workflow: { shots_approved: true } } : undefined,
+  props.omniMode ? { workflow: { status: 'completed' } } : undefined,
 );
 
 const pendingAnchorCount = computed(() =>

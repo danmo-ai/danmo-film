@@ -2,7 +2,7 @@
   <DqDialog
     :open="open"
     class="lv-task-review-dialog"
-    :title="item.blueprint ? '制作蓝图确认 / Production blueprint' : item.reviewGate === 'shots' ? $tt('video.filmTaskGate2Kicker') : $tt('video.filmTaskGate1Kicker')"
+    :title="locale.startsWith('zh') ? '制作蓝图确认' : 'Production blueprint review'"
     width="min(880px, 96vw)"
     destroy-on-close
     @update:open="onOpenChange"
@@ -20,16 +20,18 @@
 
       <p v-if="item.error" class="lv-review__error">{{ item.error }}</p>
 
-      <section v-if="item.blueprint" class="lv-review__story">
+      <section class="lv-review__story">
         <small>{{ locale.startsWith('zh') ? '故事事实与资产计划' : 'Story facts and asset plan' }}</small>
         <h4>{{ pipe?.story_map?.logline || pipe?.title || item.projectTitle }}</h4>
         <p>{{ pipe?.story_map?.core_conflict || $tl('noConflict') }}</p>
       </section>
-      <div v-if="item.blueprint" class="lv-review__stats">
+      <div class="lv-review__stats">
         <span><strong>{{ counts.characters }}</strong>{{ $tt('video.filmTaskStatCharacters') }}</span>
         <span><strong>{{ counts.locations }}</strong>{{ $tt('video.filmTaskStatLocations') }}</span>
         <span><strong>{{ counts.scenes }}</strong>{{ $tt('video.filmTaskStatScenes') }}</span>
         <span><strong>{{ counts.shots }}</strong>{{ $tt('video.filmTaskStatShots') }}</span>
+        <span><strong>{{ counts.packages }}</strong>{{ $tt('video.filmTaskStatPackages') }}</span>
+        <span v-if="counts.shotIssues" class="is-warn"><strong>{{ counts.shotIssues }}</strong>{{ $tt('video.filmTaskStatShotIssues') }}</span>
       </div>
       <section v-if="item.reviewPacket" class="lv-review__section">
         <h4>{{ locale.startsWith('zh') ? '修复与完整复验' : 'Repair and full revalidation' }}</h4>
@@ -40,42 +42,21 @@
         </div>
       </section>
 
-      <template v-if="item.reviewGate === 'facts'">
-        <section class="lv-review__story">
-          <small>{{ $tl('narrative') }}</small>
-          <h4>{{ pipe?.story_map?.logline || pipe?.title || item.projectTitle }}</h4>
-          <p>{{ pipe?.story_map?.core_conflict || $tl('noConflict') }}</p>
-        </section>
-
-        <div class="lv-review__stats">
-          <span><strong>{{ counts.characters }}</strong>{{ $tt('video.filmTaskStatCharacters') }}</span>
-          <span><strong>{{ counts.locations }}</strong>{{ $tt('video.filmTaskStatLocations') }}</span>
-          <span><strong>{{ counts.scenes }}</strong>{{ $tt('video.filmTaskStatScenes') }}</span>
+      <section class="lv-review__section">
+        <h4>{{ $tl('entities') }}</h4>
+        <div class="lv-review__entities">
+          <article v-for="entity in entitySummaries" :key="`${entity.kind}:${entity.id}`">
+            <div>
+              <strong>{{ entity.name }}</strong>
+              <span class="lv-review__tag" :data-kind="entity.refKind">{{ entity.refLabel }}</span>
+            </div>
+            <p class="muted">{{ entity.description }}</p>
+            <small v-if="entity.looks" class="muted">{{ entity.looks }}</small>
+          </article>
         </div>
+      </section>
 
-        <section class="lv-review__section">
-          <h4>{{ $tl('entities') }}</h4>
-          <div class="lv-review__entities">
-            <article v-for="entity in entitySummaries" :key="`${entity.kind}:${entity.id}`">
-              <div>
-                <strong>{{ entity.name }}</strong>
-                <span class="lv-review__tag" :data-kind="entity.refKind">{{ entity.refLabel }}</span>
-              </div>
-              <p class="muted">{{ entity.description }}</p>
-              <small v-if="entity.looks" class="muted">{{ entity.looks }}</small>
-            </article>
-          </div>
-        </section>
-      </template>
-
-      <template v-else>
-        <div class="lv-review__stats">
-          <span><strong>{{ counts.shots }}</strong>{{ $tt('video.filmTaskStatShots') }}</span>
-          <span><strong>{{ counts.packages }}</strong>{{ $tt('video.filmTaskStatPackages') }}</span>
-          <span v-if="counts.shotIssues" class="is-warn"><strong>{{ counts.shotIssues }}</strong>{{ $tt('video.filmTaskStatShotIssues') }}</span>
-        </div>
-
-        <section class="lv-review__section">
+      <section class="lv-review__section">
           <h4>{{ $tl('shotOverview') }}</h4>
           <div class="lv-review__shot-layout">
             <div class="lv-review__shots">
@@ -127,7 +108,6 @@
             {{ savingEnding ? $tl('savingEnding') : $tl('saveEnding') }}
           </DqButton>
         </div>
-      </template>
 
       <section v-if="findings.length" class="lv-review__section">
         <h4>{{ $tl('issueList') }}</h4>
@@ -162,18 +142,12 @@
         >{{ hasBlockers ? $tt('video.filmTaskRepairAction') : $tt('video.filmRunRetryAction') }}</DqButton>
         <span />
         <DqButton
-          v-if="item.reviewGate === 'facts' && !item.blueprint"
-          :disabled="busy || hasBlockers"
-          :title="blockedReason || undefined"
-          @click="emit('accept', item)"
-        >{{ $tt('video.filmTaskAcceptFactsOnly') }}</DqButton>
-        <DqButton
           type="primary"
           :loading="approving"
           :disabled="busy || savingEnding || Boolean(blockedReason)"
           :title="blockedReason || undefined"
           @click="approve"
-        >{{ item.blueprint ? (locale.startsWith('zh') ? '确认当前制作蓝图' : 'Approve this production blueprint') : item.reviewGate === 'facts' ? $tt('video.filmTaskAcceptContinueShots') : $tt('video.filmTaskAcceptShots') }}</DqButton>
+        >{{ locale.startsWith('zh') ? '确认当前制作蓝图' : 'Approve this production blueprint' }}</DqButton>
       </footer>
     </div>
   </DqDialog>
@@ -202,14 +176,11 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void;
-  (e: 'accept', item: FilmTaskItem): void;
-  (e: 'accept-continue', item: FilmTaskItem): void;
   (e: 'resume', item: FilmTaskItem): void;
   (e: 'repair', item: FilmTaskItem): void;
   (e: 'reject', item: FilmTaskItem): void;
   (e: 'open-episode', projectId: string): void;
   (e: 'update-episode-exit', item: FilmTaskItem, exit: EpisodeExitState): void;
-  (e: 'approve-shots', item: FilmTaskItem, exit: EpisodeExitState): void;
   (e: 'approve-blueprint', item: FilmTaskItem, exit: EpisodeExitState): void;
 }>();
 
@@ -233,10 +204,8 @@ const endingDirty = computed(() => endingSummary.value.trim() !== savedEnding.va
 
 const blockedReason = computed(() => {
   if (hasBlockers.value) return $tt('video.filmTaskHasBlockers');
-  if (props.item.reviewGate === 'shots') {
-    if (counts.value.shotIssues) return $tt('video.longVideoPipeShotReviewBlockers');
-    if (!endingSummary.value.trim()) return $tt('video.filmTaskNeedEndingSummary');
-  }
+  if (counts.value.shotIssues) return $tt('video.longVideoPipeShotReviewBlockers');
+  if (!endingSummary.value.trim()) return $tt('video.filmTaskNeedEndingSummary');
   return '';
 });
 
@@ -308,9 +277,7 @@ function saveEnding() {
 
 function approve() {
   if (blockedReason.value || props.busy || props.savingEnding) return;
-  if (props.item.blueprint) emit('approve-blueprint', props.item, exitState());
-  else if (props.item.reviewGate === 'shots') emit('approve-shots', props.item, exitState());
-  else emit('accept-continue', props.item);
+  emit('approve-blueprint', props.item, exitState());
 }
 
 function formatPatch(value: unknown): string {

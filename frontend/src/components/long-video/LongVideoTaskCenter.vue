@@ -34,7 +34,6 @@
           :item="item"
           :busy="actionBusy || executionBusy"
           @start-review="startReview"
-          @continue-shots="onContinueShots"
           @open-episode="openEpisode"
         />
       </section>
@@ -79,9 +78,6 @@
       :approving="actionBusy"
       :saving-ending="endingSaveBusy"
       @close="reviewItem = null"
-      @accept="onAccept"
-      @accept-continue="onAcceptContinue"
-      @approve-shots="onApproveShots"
       @approve-blueprint="onApproveBlueprint"
       @resume="onResume"
       @repair="onRepair"
@@ -102,7 +98,6 @@ import { appEvents } from '@/utils/appEvents';
 import { confirm, toast } from '@/utils/feedback';
 import { $tt } from '@/utils/i18n';
 import {
-  applyFactsApprovalToProject,
   applyShotsApprovalToProject,
   buildFilmTaskItems,
   filmTaskSections,
@@ -178,11 +173,8 @@ const allItems = computed(() => buildFilmTaskItems({
   projectTitle,
   labels: {
     parseKind: $tt('video.filmTaskKind_parse'),
-    factsReview: $tt('video.filmTaskFactsReview'),
-    shotsReview: $tt('video.filmTaskShotsReview'),
-    runShots: $tt('video.filmTaskRunShotsTitle'),
-    needFacts: $tt('video.longVideoPipeNeedFacts'),
-    needShots: $tt('video.longVideoPipeNeedShotsReview'),
+    blueprintReview: $tt('video.filmTaskBlueprintReview'),
+    needBlueprint: $tt('video.longVideoPipeNeedBlueprint'),
     reviewDone: $tt('video.filmTaskReviewResult'),
   },
   liveProgress: liveTaskProgress.value,
@@ -195,13 +187,6 @@ const closed = computed(() => sections.value.closed);
 
 watch(() => route.query, (query) => {
   focusProjectId.value = String(query.project || '');
-  if (String(query.confirm || '') === '1' && focusProjectId.value) {
-    const item = needsAction.value.find((row) => row.projectId === focusProjectId.value)
-      || allItems.value.find((row) => row.kind === 'review' && row.projectId === focusProjectId.value);
-    if (item?.reviewGate === 'shots' || String(query.gate || '') === 'shots') {
-      // Landing from episode after parse: stay on needsAction cards.
-    }
-  }
 }, { immediate: true });
 
 async function refreshGeneration() {
@@ -257,7 +242,7 @@ function openEpisode(projectId: string) {
 }
 
 function startReview(item: FilmTaskItem) {
-  if (item.kind === 'review' && item.section === 'needsAction' && !item.awaitingShotsRun) {
+  if (item.kind === 'review' && item.section === 'needsAction') {
     reviewItem.value = item;
     void api.production.blueprintReview(item.projectId).then((packet) => {
       if (reviewItem.value?.id === item.id) {
@@ -284,20 +269,17 @@ function applyProcessResultToState(state: LongVideoProjectState, result: import(
 function buildProcessBody(
   item: FilmTaskItem,
   instruction: string,
-  gate?: 'gate1' | 'gate2',
   rerun?: { stage: string; sceneId?: string; sceneIds?: string[]; shotId?: string },
 ): Record<string, unknown> {
   const state = item.projectState!;
   const snapshot = buildWorkspaceSnapshot(state, props.seriesDetail?.state ?? null);
-  const untilShots = gate === 'gate2' || Boolean(rerun && ['r5', 'r6', 'r7', 'direction_scenes', 'direction_review'].includes(rerun.stage));
-  const keepExisting = untilShots || Boolean(rerun?.stage);
   return {
     script_text: resolveScriptText(state),
     title: state.chapter_title || state.title,
     locale: item.pipeline?.locale || 'zh',
     model: props.seriesDetail?.state.script_parse_llm_model || undefined,
     long_video_project_id: item.projectId,
-    existing_pipeline: keepExisting ? item.pipeline : undefined,
+    existing_pipeline: rerun?.stage ? item.pipeline : undefined,
     existing_roster: buildSeriesRosterForParse(
       props.seriesDetail?.state.characters,
       props.seriesDetail?.state.scenes,
@@ -305,8 +287,6 @@ function buildProcessBody(
       snapshot?.scenes ?? state.scenes ?? [],
     ),
     continuity_bridge: continuityBridgeForParse(state),
-    stop_at: gate,
-    until_shots: untilShots,
     target_duration_sec: state.target_duration_sec ?? 60,
     segment_duration_sec: state.segment_duration_sec ?? 5,
     max_clip_sec: 15,
@@ -319,20 +299,19 @@ function buildProcessBody(
 
 function openProcessConfirmation(
   item: FilmTaskItem,
-  gate?: 'gate1' | 'gate2',
   rerun?: { stage: string; sceneId?: string; sceneIds?: string[]; shotId?: string },
 ) {
-  const stage = rerun?.stage ?? gate ?? '';
+  const stage = rerun?.stage ?? '';
   runConfirmation.open({
     title: rerun
       ? $tt('video.filmRunRerunTitle', { stage })
-      : gate === 'gate2' ? $tt('video.filmRunShotsTitle') : $tt('video.filmRunParseTitle'),
+      : $tt('video.filmRunParseTitle'),
     confirmLabel: rerun ? $tt('video.filmRunRetryAction') : $tt('video.filmRunConfirmAction'),
     modelLabel: props.seriesDetail?.state.script_parse_llm_model || '',
     lastError: item.pipeline?.workflow.error || '',
     resumeStage: stage,
     running: () => executionBusy.value,
-    parseParameters: gate === 'gate2' || rerun?.stage === 'direction_scenes' ? {
+    parseParameters: rerun?.stage === 'direction_scenes' ? {
       targetDurationSec: item.projectState?.target_duration_sec ?? 60,
       segmentDurationSec: item.projectState?.segment_duration_sec ?? 5,
       targetDurationOptions: [8, 12, 30, 60, 90, 120],
@@ -345,10 +324,10 @@ function openProcessConfirmation(
         projectStates.value = { ...projectStates.value, [item.projectId]: next };
       },
     } : undefined,
-    previewRequest: (instruction) => api.gen.scriptParsePreview(buildProcessBody(item, instruction, gate, rerun) as never),
-    buildRequest: (instruction) => buildProcessBody(item, instruction, gate, rerun),
+    previewRequest: (instruction) => api.gen.scriptParsePreview(buildProcessBody(item, instruction, rerun) as never),
+    buildRequest: (instruction) => buildProcessBody(item, instruction, rerun),
     confirm: async (instruction) => {
-      await executeProcess(item, buildProcessBody(item, instruction, gate, rerun));
+      await executeProcess(item, buildProcessBody(item, instruction, rerun));
     },
   });
 }
@@ -403,89 +382,42 @@ async function executeProcess(item: FilmTaskItem, body: Record<string, unknown>)
   }
 }
 
-async function approveFacts(item: FilmTaskItem): Promise<FilmTaskItem | null> {
-  const state = item.projectState;
-  if (!state || !item.pipeline) return null;
-  const result = await api.gen.scriptParseApproveFacts(item.projectId);
-  const saved = result.project_state
-    ? { state: result.project_state }
-    : await api.longVideo.updateProject(item.projectId, {
-      state: applyFactsApprovalToProject(state, props.seriesDetail?.state, result),
-    });
-  projectStates.value = { ...projectStates.value, [item.projectId]: saved.state as LongVideoProjectState };
-  return {
-    ...item,
-    pipeline: result.script_pipeline,
-    projectState: saved.state as LongVideoProjectState,
-    reviewGate: 'shots',
-  };
-}
-
-async function approveShots(item: FilmTaskItem) {
-  const state = item.projectState;
-  if (!state || !item.pipeline) return;
-  const result = await api.gen.scriptParseApproveShots(item.projectId);
-  const saved = result.project_state
-    ? { state: result.project_state }
-    : await api.longVideo.updateProject(item.projectId, { state: applyShotsApprovalToProject(state, result) });
-  projectStates.value = { ...projectStates.value, [item.projectId]: saved.state as LongVideoProjectState };
-  const exit = result.script_pipeline.episode_exit;
-  if (exit && props.seriesDetail) {
-    const sourceID = state.continuity_bridge?.previous_episode_id;
-    const sourceExit = sourceID
-      ? props.seriesDetail.state.episode_continuity?.[sourceID]?.exit_state?.ending_summary
-        ?? props.seriesDetail.state.episode_continuity?.[sourceID]?.prev_summary
-      : undefined;
-    await api.longVideo.updateSeries(props.seriesId, {
-      title: props.seriesDetail.title,
-      state: {
-        ...props.seriesDetail.state,
-        episode_continuity: {
-          ...(props.seriesDetail.state.episode_continuity ?? {}),
-          [item.projectId]: {
-            prev_summary: sourceExit ?? state.continuity_bridge?.previous_ending_summary ?? state.opening_from_prev ?? '',
-            ending_summary: exit.ending_summary,
-            exit_state: exit,
-          },
-        },
-      },
-    });
-  }
-}
-
-async function onAccept(item: FilmTaskItem) {
-  if (item.kind !== 'review' || !item.reviewGate || actionBusy.value || executionBusy.value) return;
-  actionBusy.value = true;
-  try {
-    if (item.reviewGate === 'facts') {
-      await approveFacts(item);
-      toast.success($tt('video.longVideoPipeFactsOk'));
-    } else {
-      await approveShots(item);
-      toast.success($tt('video.longVideoPipeShotsOk'));
-    }
-    reviewItem.value = null;
-    emit('changed');
-    await load();
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : String(error));
-  } finally {
-    actionBusy.value = false;
-  }
-}
-
+/** The single human checkpoint: approve the reviewed production blueprint. */
 async function onApproveBlueprint(item: FilmTaskItem, exit: EpisodeExitState) {
   if (actionBusy.value || executionBusy.value || endingSaveBusy.value) return;
   actionBusy.value = true;
   try {
     if (!(await persistEpisodeExit(item, exit))) return;
-    const packet = await api.production.blueprintReview(item.projectId);
+    const packet = item.reviewPacket ?? await api.production.blueprintReview(item.projectId);
     await api.production.approveBlueprint(item.projectId, {
       version: String(packet.version || ''), hash: String(packet.content_hash || ''), approved_by: 'task_center',
     });
     const result = await api.gen.scriptParseGetPipeline(item.projectId);
     if (!result.project_state) throw new Error('authoritative approved project projection missing');
     projectStates.value = { ...projectStates.value, [item.projectId]: result.project_state };
+    const approvedExit = result.script_pipeline.episode_exit;
+    const state = item.projectState;
+    if (approvedExit && state && props.seriesDetail) {
+      const sourceID = state.continuity_bridge?.previous_episode_id;
+      const sourceExit = sourceID
+        ? props.seriesDetail.state.episode_continuity?.[sourceID]?.exit_state?.ending_summary
+          ?? props.seriesDetail.state.episode_continuity?.[sourceID]?.prev_summary
+        : undefined;
+      await api.longVideo.updateSeries(props.seriesId, {
+        title: props.seriesDetail.title,
+        state: {
+          ...props.seriesDetail.state,
+          episode_continuity: {
+            ...(props.seriesDetail.state.episode_continuity ?? {}),
+            [item.projectId]: {
+              prev_summary: sourceExit ?? state.continuity_bridge?.previous_ending_summary ?? state.opening_from_prev ?? '',
+              ending_summary: approvedExit.ending_summary,
+              exit_state: approvedExit,
+            },
+          },
+        },
+      });
+    }
     reviewItem.value = null;
     toast.success('制作蓝图已确认 / Production blueprint approved');
     emit('changed');
@@ -497,123 +429,31 @@ async function onApproveBlueprint(item: FilmTaskItem, exit: EpisodeExitState) {
   }
 }
 
-async function onApproveShots(item: FilmTaskItem, exit: EpisodeExitState) {
-  if (item.reviewGate !== 'shots' || actionBusy.value || executionBusy.value || endingSaveBusy.value) return;
-  actionBusy.value = true;
-  try {
-    if (!(await persistEpisodeExit(item, exit))) return;
-    await approveShots(item);
-    toast.success($tt('video.longVideoPipeShotsOk'));
-    reviewItem.value = null;
-    emit('changed');
-    await load();
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : String(error));
-  } finally {
-    actionBusy.value = false;
-  }
-}
-
-function markPipelineRunning(item: FilmTaskItem, stage = 'r5'): FilmTaskItem {
-  const pipe = item.pipeline;
-  const state = item.projectState;
-  if (!pipe || !state) return item;
-  const nextPipe = {
-    ...pipe,
-    workflow: {
-      ...pipe.workflow,
-      stage,
-      status: 'running',
-      awaiting_review: '',
-      error: '',
-    },
-  };
-  const nextState = { ...state, script_pipeline: nextPipe };
-  projectStates.value = { ...projectStates.value, [item.projectId]: nextState };
-  return { ...item, pipeline: nextPipe, projectState: nextState, section: 'running', awaitingShotsRun: false };
-}
-
-/** A failed parse has no facts to approve yet: resume from its saved checkpoint. */
+/** A failed parse has no blueprint to approve yet: resume from its saved checkpoint. */
 function onResume(item: FilmTaskItem) {
   if (item.kind !== 'review' || !item.pipeline) return;
-  const stage = item.reviewGate === 'shots' ? 'direction_scenes' : resumeStageFromPipeline(item.pipeline) || item.reviewGate || 'gate1';
+  const stage = resumeStageFromPipeline(item.pipeline) || 'story_scenes';
   reviewItem.value = null;
-  openProcessConfirmation(item, 'gate1', { stage });
+  openProcessConfirmation(item, { stage });
 }
 
 function onRepair(item: FilmTaskItem) {
   if (item.kind !== 'review' || !item.pipeline) return;
   const sceneId = item.pipeline.rule_findings?.find((finding) => finding.severity === 'blocker' && finding.status === 'open')?.scene_id;
-  const gate = item.reviewGate === 'shots' ? 'gate2' : 'gate1';
   reviewItem.value = null;
-  openProcessConfirmation(item, gate, { stage: gate === 'gate2' ? 'direction_scenes' : 'story_scenes', sceneId });
+  openProcessConfirmation(item, { stage: 'story_scenes', sceneId });
 }
 
-async function onAcceptContinue(item: FilmTaskItem) {
-  if (item.kind !== 'review' || item.reviewGate !== 'facts' || actionBusy.value || executionBusy.value) return;
-  actionBusy.value = true;
-  try {
-    const approved = await approveFacts(item);
-    toast.success($tt('video.longVideoPipeFactsOk'));
-    reviewItem.value = null;
-    emit('changed');
-    // One human confirm for facts → run Gate2 immediately → next confirm is shot products.
-    if (approved) {
-      reviewItem.value = null;
-      // Direction generation is a paid AI run too; require the same explicit
-      // request confirmation instead of hiding it behind the facts approval.
-      openProcessConfirmation(approved, 'gate2');
-    } else {
-      await load();
-    }
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : String(error));
-    await load();
-  } finally {
-    actionBusy.value = false;
-  }
-}
-
-async function onContinueShots(item: FilmTaskItem) {
-  if (item.kind !== 'review' || !item.projectState || actionBusy.value || executionBusy.value) return;
-  actionBusy.value = true;
-  try {
-    const running = markPipelineRunning(item);
-    await executeProcess(running, buildProcessBody(running, '', 'gate2'));
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : String(error));
-    await load();
-  } finally {
-    actionBusy.value = false;
-  }
-}
-
+/** Reject = send the blueprint back for a full re-run (story → direction → review). */
 async function rejectReview(item: FilmTaskItem) {
-  if (!item.pipeline || !item.reviewGate || actionBusy.value || executionBusy.value) return;
+  if (!item.pipeline || actionBusy.value || executionBusy.value) return;
   try {
     await confirm($tt('video.filmTaskRejectConfirm'), $tt('video.filmTaskRejectAction'), { type: 'warning' });
   } catch {
     return;
   }
-  actionBusy.value = true;
-  try {
-    const result = item.reviewGate === 'facts'
-      ? await api.gen.scriptParseRejectFacts(item.projectId)
-      : await api.gen.scriptParseRejectShots(item.projectId);
-    if (item.projectState) {
-      const next = applyProcessResultToState(item.projectState, result);
-      await api.longVideo.updateProject(item.projectId, { state: next });
-      projectStates.value = { ...projectStates.value, [item.projectId]: next };
-    }
-    toast.success($tt('video.filmTaskRejected'));
-    reviewItem.value = null;
-    emit('changed');
-    await load();
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : String(error));
-  } finally {
-    actionBusy.value = false;
-  }
+  reviewItem.value = null;
+  openProcessConfirmation(item, { stage: 'story_scenes' });
 }
 
 async function cancelGeneration(item: FilmTaskItem) {

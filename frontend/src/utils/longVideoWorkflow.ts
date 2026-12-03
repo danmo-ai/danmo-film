@@ -10,6 +10,7 @@ import {
   looksMissingPortrait,
   looksMissingSceneReference,
 } from './longVideoProject';
+import { pipelineBlueprintApproved } from './scriptPipeline';
 
 export type LongVideoWorkflowStatus =
   | 'pending'
@@ -17,7 +18,8 @@ export type LongVideoWorkflowStatus =
   | 'awaiting_review'
   | 'needs_attention'
   | 'ready'
-  | 'blocked';
+  | 'blocked'
+  | 'stale';
 
 export interface LongVideoWorkflowStage {
   id: LongVideoEditorTab;
@@ -76,14 +78,12 @@ export function buildLongVideoWorkflow(input: LongVideoWorkflowInput): LongVideo
   const shots = project?.shots ?? [];
   const pipe = project?.script_pipeline;
   const running = input.running;
-  const blueprintApproved = Boolean(pipe?.workflow.shots_approved && pipe.workflow.facts_approved);
+  const blueprintApproved = pipelineBlueprintApproved(pipe);
   const stale = pipe?.workflow.status === 'stale';
 
-  const factsApproved = Boolean(pipe?.workflow.facts_approved);
-  const shotsApproved = Boolean(pipe?.workflow.shots_approved);
   const scriptIssues = pipelineOpenIssueCount(pipe);
   let scriptStatus: LongVideoWorkflowStatus = 'pending';
-  if (stale) scriptStatus = 'blocked';
+  if (stale) scriptStatus = 'stale';
   else if (pipe?.workflow.status === 'failed' || pipe?.workflow.error) scriptStatus = 'needs_attention';
   else if (pipe && !blueprintApproved) scriptStatus = 'awaiting_review';
   else if (blueprintApproved) scriptStatus = 'ready';
@@ -124,8 +124,8 @@ export function buildLongVideoWorkflow(input: LongVideoWorkflowInput): LongVideo
   const failedShots = shots.filter((shot) => shot.status === 'failed' || shot.error).length;
   let storyboardStatus: LongVideoWorkflowStatus = 'pending';
   if (failedShots) storyboardStatus = 'needs_attention';
-  else if (shots.length && pipe && !shotsApproved) storyboardStatus = 'awaiting_review';
-  else if (mediaTotal > 0 && approvedCount === mediaTotal && shotsApproved) storyboardStatus = 'ready';
+  else if (shots.length && pipe && !blueprintApproved) storyboardStatus = 'awaiting_review';
+  else if (mediaTotal > 0 && approvedCount === mediaTotal && blueprintApproved) storyboardStatus = 'ready';
   const storyboard: LongVideoWorkflowStage = {
     id: 'storyboard',
     status: runningStatus(running, 'storyboard', storyboardStatus),

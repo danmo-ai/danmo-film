@@ -977,9 +977,9 @@ const checklist = episodeDeliveryChecklist(
 assert(!checklist.ready, 'checklist not ready without script and refs');
 assert(checklist.items.some((i) => i.id === 'cast_refs' && !i.ok), 'checklist cast refs');
 
-// ── v4 omni delivery: Gate 2 lock replaces per-shot keyframe/chain contract ──
+// ── v4 omni delivery: approved blueprint replaces per-shot keyframe/chain contract ──
 const v4Workflow = {
-  stage: 'done',
+  stage: 'completed',
   status: 'completed',
   facts_approved: true,
   shots_approved: true,
@@ -996,14 +996,14 @@ const v4Shots = [
   shot('b', { order: 1, video_prompt: 'y', motion_prompt: 'y', segment_group_id: 'beat_0' }),
 ];
 const v4Blockers = productionBlockers(
-  { shots: v4Shots, chain_mode: 'last_frame', script_pipeline: { workflow: { shots_approved: true } } },
+  { shots: v4Shots, chain_mode: 'last_frame', script_pipeline: { workflow: { status: 'completed' } } },
   { characters: [], scenes: [] },
 );
 assert(v4Blockers.length === 0, 'v4 lock drops legacy keyframe/chain blockers');
 const v4ScopedBlockers = productionBlockers(
   {
     shots: [shot('used', { video_prompt: 'x', cast_looks: [{ character_id: 'used', look_id: 'daily' }] })],
-    script_pipeline: { workflow: { shots_approved: true } },
+    script_pipeline: { workflow: { status: 'completed' } },
   },
   { characters: [
     { id: 'used', name: 'Used', default_look_id: 'daily', looks: [{ id: 'daily', label: 'Daily', body: 'coat', wardrobe_ref_asset_id: 'fas_look' }], identity_sheet: { master_angle: 'front' as const, views: [{ angle: 'front' as const, asset_id: 'fas_identity' }] } },
@@ -1014,18 +1014,18 @@ assert(v4ScopedBlockers.length === 0, 'unused roster references do not block a l
 const v4MissingUsedRef = productionBlockers(
   {
     shots: [shot('used', { video_prompt: 'x', cast_looks: [{ character_id: 'unused', look_id: 'daily' }] })],
-    script_pipeline: { workflow: { shots_approved: true } },
+    script_pipeline: { workflow: { status: 'completed' } },
   },
   { characters: [{ id: 'unused', name: 'Unused', default_look_id: 'daily', looks: [{ id: 'daily', label: 'Daily', body: 'coat' }] }], scenes: [] },
 );
 assert(v4MissingUsedRef.includes('missing_cast_reference'), 'locked cast still needs identity ref');
 assert(v4MissingUsedRef.includes('missing_wardrobe_reference'), 'locked cast still needs look ref');
 assert(
-  canGenerateSegmentShot({ shots: v4Shots, chain_mode: 'keyframe_only', script_pipeline: { workflow: { shots_approved: true } } }, 0),
+  canGenerateSegmentShot({ shots: v4Shots, chain_mode: 'keyframe_only', script_pipeline: { workflow: { status: 'completed' } } }, 0),
   'v4 segment generate needs no keyframe',
 );
 assert(
-  allPendingSegmentIndices({ shots: v4Shots, script_pipeline: { workflow: { shots_approved: true } } }).length === 2,
+  allPendingSegmentIndices({ shots: v4Shots, script_pipeline: { workflow: { status: 'completed' } } }).length === 2,
   'v4 pending segments include anchor-less groups',
 );
 const v4ChecklistPending = episodeDeliveryChecklist(

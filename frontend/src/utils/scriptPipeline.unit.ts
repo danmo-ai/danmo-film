@@ -6,13 +6,13 @@ import {
   findingAutoRepairable,
   findingFieldPathLabel,
   pipelineAuditFresh,
-  pipelineFactsApproved,
+  pipelineAwaitingBlueprint,
+  pipelineBlueprintApproved,
   pipelineHasBlockers,
   pipelineStageLabelKey,
   resolveScriptPipeline,
   resumeStageFromPipeline,
-  rerunClearsFactsApproval,
-  rerunClearsShotsApproval,
+  rerunClearsBlueprintApproval,
 } from './scriptPipeline';
 import type { ScriptPipeline } from '@/types';
 
@@ -26,11 +26,11 @@ const base: ScriptPipeline = {
   version_id: 'ver_1',
   source_hash: 'abc',
   workflow: {
-    stage: 'gate1',
+    stage: 'blueprint',
     status: 'awaiting_review',
     facts_approved: false,
     shots_approved: false,
-    awaiting_review: 'facts',
+    awaiting_review: 'blueprint',
   },
   scene_index: [
     {
@@ -62,7 +62,8 @@ const base: ScriptPipeline = {
   },
 };
 
-assert(!pipelineFactsApproved(base), 'facts not approved');
+assert(!pipelineBlueprintApproved(base), 'blueprint not approved while awaiting review');
+assert(pipelineAwaitingBlueprint(base), 'single blueprint checkpoint is open');
 assert(pipelineHasBlockers(base), 'has blockers');
 assert(resolveScriptPipeline({ script_pipeline: base })?.script_id === 'script_1', 'resolve');
 
@@ -71,19 +72,22 @@ assert(ca.synopsis.includes('钥匙'), 'synopsis from logline');
 assert(ca.scene_beats.length === 2, 'beats flattened');
 assert(!(ca as { script_pipeline?: unknown }).script_pipeline, 'no nested pipeline copy');
 
-base.workflow.facts_approved = true;
-assert(pipelineFactsApproved(base), 'facts approved');
+base.workflow.status = 'completed';
+base.workflow.stage = 'completed';
+base.workflow.awaiting_review = '';
+assert(pipelineBlueprintApproved(base), 'completed workflow means blueprint approved');
+assert(!pipelineAwaitingBlueprint(base), 'approved blueprint is no longer awaiting review');
 
 assert(resumeStageFromPipeline(base) == null, 'no resume when ok');
 base.workflow.status = 'failed';
 base.workflow.error = 'boom';
 base.workflow.stage = 'story_review';
 assert(resumeStageFromPipeline(base) === 'story_review', 'resume from failed stage');
-assert(rerunClearsFactsApproval('story_global'), 'story_global clears facts');
-assert(rerunClearsFactsApproval('story_review'), 'story_review clears facts');
-assert(!rerunClearsFactsApproval('gate1'), 'gate1 keeps facts');
-assert(rerunClearsShotsApproval('direction_scenes'), 'direction_scenes clears shots approval');
-assert(rerunClearsShotsApproval('direction_review'), 'direction_review clears shots approval');
+assert(rerunClearsBlueprintApproval('story_scenes'), 'story_scenes rerun revokes blueprint');
+assert(rerunClearsBlueprintApproval('story_review'), 'story_review rerun revokes blueprint');
+assert(rerunClearsBlueprintApproval('direction_scenes'), 'direction_scenes rerun revokes blueprint');
+assert(rerunClearsBlueprintApproval('direction_review'), 'direction_review rerun revokes blueprint');
+assert(!rerunClearsBlueprintApproval('blueprint'), 'blueprint checkpoint is not a rerunnable stage');
 assert(!pipelineAuditFresh(base), 'missing audit version is stale');
 base.audit_report!.source_version_id = 'old';
 assert(!pipelineAuditFresh(base), 'old audit version is stale');
@@ -92,6 +96,8 @@ assert(pipelineAuditFresh(base), 'current audit version is fresh');
 assert(findingAutoRepairable('breakdown.elements'), 'path ok');
 assert(!findingAutoRepairable(''), 'empty path not auto');
 assert(pipelineStageLabelKey('story_review') === 'video.longVideoPipeStageR4', 'story_review pipe key');
+assert(pipelineStageLabelKey('blueprint') === 'video.longVideoPipeStageBlueprint', 'blueprint pipe key');
+assert(pipelineStageLabelKey('gate1') === '', 'removed gate stage has no label');
 assert(pipelineStageLabelKey('beat_plan') === '', 'legacy phase has no i18n fallback');
 assert(findingFieldPathLabel('entity_registry.characters[0].visual_identity') === 'visual_identity', 'path short');
 assert(findingFieldPathLabel('breakdown.elements') === 'breakdown.elements', 'elements path');

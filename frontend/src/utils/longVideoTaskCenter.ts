@@ -2,7 +2,6 @@ import type {
   LongVideoCharacter,
   LongVideoProjectState,
   LongVideoScene,
-  LongVideoSeriesState,
   LongVideoShotState,
   ScriptPipeline,
   ProductionReferenceBinding,
@@ -10,18 +9,7 @@ import type {
 } from '@/types';
 import type { LongVideoProjectActivityItem, ScriptParsePipelineResult } from './api';
 import { api } from './api';
-import { chapterAnalysisFromPipeline } from './scriptPipeline';
-import {
-  mergeParsedShotsWithPrevious,
-  normalizeCharacterLookLabels,
-  syncChapterAnalysisFields,
-  syncRosterToCharacterAnchor,
-} from './longVideoProject';
-import {
-  attachParseRosterToEpisode,
-} from './longVideoEpisodeAttach';
-import { materializeEpisodeCast } from './longVideoEpisodeCast';
-import { materializeEpisodeScenes } from './longVideoEpisodeScenes';
+import { mergeParsedShotsWithPrevious } from './longVideoProject';
 
 export type FilmTaskKind = 'generation' | 'parse' | 'review';
 export type FilmTaskSection = 'needsAction' | 'running' | 'closed';
@@ -148,10 +136,6 @@ export interface FilmTaskItem {
   error?: string;
   task?: Task & { created_at?: string; completed_at?: string; error_message?: string; error?: string };
   parseRunId?: string;
-  /** Internal safety lock classification only; the user sees one blueprint. */
-  reviewGate?: 'facts' | 'shots';
-  awaitingShotsRun?: boolean;
-  blueprint?: boolean;
   reviewPacket?: ProductionReviewPacket;
   pipeline?: ScriptPipeline;
   projectState?: LongVideoProjectState;
@@ -161,24 +145,12 @@ function isLiveStatus(status: string): boolean {
   return status === 'running' || status === 'queued';
 }
 
-function reviewGateOf(pipe: ScriptPipeline): 'facts' | 'shots' {
-  if (pipe.workflow.awaiting_review === 'shots') return 'shots';
-  if (pipe.workflow.awaiting_review === 'facts') return 'facts';
-  // Parked at gate1 without an explicit awaiting flag — still facts review.
-  if (pipe.workflow.stage === 'gate1' && !pipe.workflow.facts_approved) return 'facts';
-  if (pipe.workflow.facts_approved && !pipe.workflow.shots_approved) return 'shots';
-  if (pipe.workflow.facts_approved && (pipe.shot_list?.length || pipe.workflow.shots_approved)) return 'shots';
-  return 'facts';
-}
-
-/** Waiting for author: open gates, rejected results, or facts-approved needing Gate2 run. */
+/** Waiting for author: the single blueprint review, rejected results, or failures. */
 function reviewSectionOf(pipe: ScriptPipeline): FilmTaskSection {
   const status = pipe.workflow.status;
   if (status === 'awaiting_review' || status === 'rejected') return 'needsAction';
   if (status === 'running' || status === 'queued' || status === 'repairing') return 'running';
   if (status === 'failed') return 'needsAction';
-  // Facts approved, shots missing → needsAction as a run CTA (not a product review).
-  if (pipe.workflow.facts_approved && !pipe.workflow.shots_approved) return 'needsAction';
   return 'closed';
 }
 
@@ -190,11 +162,8 @@ export function buildFilmTaskItems(input: {
   projectTitle: (projectId: string) => string;
   labels: {
     parseKind: string;
-    factsReview: string;
-    shotsReview: string;
-    runShots: string;
-    needFacts: string;
-    needShots: string;
+    blueprintReview: string;
+    needBlueprint: string;
     reviewDone: string;
   };
   liveProgress?: Record<string, { progress?: number }>;
@@ -258,34 +227,20 @@ export function buildFilmTaskItems(input: {
   for (const [projectId, state] of Object.entries(input.projectStates)) {
     const pipe = state.script_pipeline;
     if (!pipe) continue;
-    const gate = reviewGateOf(pipe);
     const section = reviewSectionOf(pipe);
     const pending = section === 'needsAction';
-    const awaitingShotsRun = pipe.workflow.facts_approved
-      && !pipe.workflow.shots_approved
-      && pipe.workflow.awaiting_review !== 'shots'
-      && pipe.workflow.awaiting_review !== 'blueprint'
-      && !pipe.shot_list?.length;
-    const blueprint = pipe.workflow.awaiting_review === 'blueprint'
-      || Boolean(pipe.shot_list?.length && !pipe.workflow.facts_approved);
     out.push({
-      id: `review:${projectId}:${awaitingShotsRun ? 'run_shots' : gate}`,
+      id: `review:${projectId}:blueprint`,
       kind: 'review',
       section,
       status: pending
         ? (pipe.workflow.status === 'awaiting_review' || pipe.workflow.status === 'rejected'
           ? pipe.workflow.status
           : 'awaiting_review')
-        : (pipe.workflow.shots_approved ? 'completed' : pipe.workflow.status || 'completed'),
-      title: blueprint ? '制作蓝图确认 / Production blueprint' : awaitingShotsRun
-        ? input.labels.runShots
-        : (gate === 'facts' ? input.labels.factsReview : input.labels.shotsReview),
+        : (pipe.workflow.status === 'completed' ? 'completed' : pipe.workflow.status || 'completed'),
+      title: input.labels.blueprintReview,
       subtitle: input.projectTitle(projectId),
-      summary: pending
-        ? (awaitingShotsRun
-          ? input.labels.runShots
-          : (gate === 'facts' ? input.labels.needFacts : input.labels.needShots))
-        : input.labels.reviewDone,
+      summary: pending ? input.labels.needBlueprint : input.labels.reviewDone,
       projectId,
       projectTitle: input.projectTitle(projectId),
       time: pipe.stage_runs?.slice(-1)[0]?.finished_at
@@ -293,9 +248,6 @@ export function buildFilmTaskItems(input: {
         || '',
       pipeline: pipe,
       projectState: state,
-      reviewGate: blueprint ? 'shots' : gate,
-      blueprint,
-      awaitingShotsRun,
       error: pipe.workflow.error || '',
     });
   }
@@ -315,86 +267,6 @@ export function filmTaskSections(items: FilmTaskItem[]) {
     needsAction: items.filter((item) => item.section === 'needsAction'),
     running: items.filter((item) => item.section === 'running'),
     closed: items.filter((item) => item.section === 'closed'),
-  };
-}
-
-export function applyFactsApprovalToProject(
-  project: LongVideoProjectState,
-  series: LongVideoSeriesState | null | undefined,
-  result: ScriptParsePipelineResult,
-): LongVideoProjectState {
-  const pipe = result.script_pipeline;
-  const locale = pipe.locale?.startsWith('en') ? 'en' : 'zh';
-  const beatTexts = (result.scene_beats ?? []).map((row) => row.beat || '');
-  const incomingCharacters = normalizeCharacterLookLabels((result.characters ?? []) as LongVideoCharacter[], locale, beatTexts) as LongVideoCharacter[];
-  const incomingScenes = (result.scenes ?? []) as LongVideoScene[];
-  const style = result.style_anchor || pipe.story_map?.style_anchor || project.style_anchor || '';
-
-  let characters: LongVideoCharacter[] = incomingCharacters;
-  let scenes: LongVideoScene[] = incomingScenes;
-  let patch: Partial<LongVideoProjectState> = {};
-  if (project.series_id && series) {
-    const attach = attachParseRosterToEpisode({
-      incomingCharacters,
-      incomingScenes,
-      seriesCharacters: series.characters ?? [],
-      seriesScenes: series.scenes ?? [],
-      priorCharacterLinks: project.character_links ?? {},
-      priorSceneLinks: project.scene_links ?? {},
-      priorCast: project.cast ?? [],
-      // A Gate1 cache may contain the unscoped engine projection rather than
-      // linked episode members. Only use actual links/prior episode members to
-      // preserve media; never let that cache reattach unrelated series cast.
-      priorEpisodeCharacters: project.cast?.some((member) => member.source === 'episode')
-        ? project.characters ?? []
-        : [],
-      priorSceneCast: project.scene_cast ?? [],
-      priorEpisodeScenes: project.scene_cast?.some((member) => member.source === 'episode')
-        ? project.scenes ?? []
-        : [],
-    });
-    characters = materializeEpisodeCast(
-      attach.cast,
-      attach.characters,
-      series.characters ?? [],
-    ) as LongVideoCharacter[];
-    scenes = materializeEpisodeScenes(
-      attach.scene_cast,
-      attach.scenes,
-      series.scenes ?? [],
-    ) as LongVideoScene[];
-    patch = {
-      characters: attach.characters,
-      cast: attach.cast,
-      scenes: attach.scenes,
-      scene_cast: attach.scene_cast,
-      character_links: attach.characterLinks,
-      scene_links: attach.sceneLinks,
-    };
-  } else {
-    patch = { characters, scenes };
-  }
-
-  const characterAnchor = syncRosterToCharacterAnchor(characters, style);
-  const baseAnalysis = chapterAnalysisFromPipeline(pipe);
-  const analysis = syncChapterAnalysisFields(
-    baseAnalysis,
-    { characters, character_anchor: characterAnchor, style_anchor: style },
-  ) ?? baseAnalysis;
-  return {
-    ...project,
-    ...patch,
-    script_pipeline: pipe,
-    chapter_analysis: {
-      ...analysis,
-      characters,
-      scenes,
-      character_anchor: characterAnchor,
-      style_anchor: style,
-      scene_beats: result.scene_beats?.length ? result.scene_beats : analysis.scene_beats,
-    },
-    character_anchor: characterAnchor,
-    style_anchor: style || project.style_anchor,
   };
 }
 

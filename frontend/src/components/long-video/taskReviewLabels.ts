@@ -1,7 +1,6 @@
 export const taskReviewLabels = {
   zh: {
     startReview: '开始审校',
-    runShots: '生成分镜',
     blockers: '{n} 个阻断',
     issues: '{n} 个待处理问题',
     moreIssues: '另有 {n} 个问题',
@@ -32,7 +31,6 @@ export const taskReviewLabels = {
   },
   en: {
     startReview: 'Start review',
-    runShots: 'Generate shots',
     blockers: '{n} blockers',
     issues: '{n} open issues',
     moreIssues: '{n} more issues',

@@ -589,7 +589,7 @@ const canGenerateSegment = computed(() =>
       shots: props.shots,
       chain_mode: props.defaultChainMode,
       characters: props.characters,
-      script_pipeline: props.omniMode ? { workflow: { shots_approved: true } } : undefined,
+      script_pipeline: props.omniMode ? { workflow: { status: 'completed' } } : undefined,
     },
     segmentIndex.value,
   ),

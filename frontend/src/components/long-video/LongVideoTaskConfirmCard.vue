@@ -25,21 +25,13 @@
     </div>
 
     <template v-if="isPendingReview">
-      <div v-if="awaitingShotsRun" class="lv-task-card__ready">
-        <strong>{{ $tt('video.filmTaskReadyForShotsTitle') }}</strong>
-        <span class="muted">{{ $tt('video.filmTaskReadyForShotsLead') }}</span>
-      </div>
-      <div v-else class="lv-task-card__stats" aria-label="Review counts">
-        <template v-if="item.reviewGate === 'facts'">
-          <span><strong>{{ counts.characters }}</strong>{{ $tt('video.filmTaskStatCharacters') }}</span>
-          <span><strong>{{ counts.locations }}</strong>{{ $tt('video.filmTaskStatLocations') }}</span>
-          <span><strong>{{ counts.scenes }}</strong>{{ $tt('video.filmTaskStatScenes') }}</span>
-        </template>
-        <template v-else>
-          <span><strong>{{ counts.shots }}</strong>{{ $tt('video.filmTaskStatShots') }}</span>
-          <span><strong>{{ counts.packages }}</strong>{{ $tt('video.filmTaskStatPackages') }}</span>
-          <span v-if="counts.shotIssues" class="is-warn"><strong>{{ counts.shotIssues }}</strong>{{ $tt('video.filmTaskStatShotIssues') }}</span>
-        </template>
+      <div class="lv-task-card__stats" aria-label="Review counts">
+        <span><strong>{{ counts.characters }}</strong>{{ $tt('video.filmTaskStatCharacters') }}</span>
+        <span><strong>{{ counts.locations }}</strong>{{ $tt('video.filmTaskStatLocations') }}</span>
+        <span><strong>{{ counts.scenes }}</strong>{{ $tt('video.filmTaskStatScenes') }}</span>
+        <span><strong>{{ counts.shots }}</strong>{{ $tt('video.filmTaskStatShots') }}</span>
+        <span><strong>{{ counts.packages }}</strong>{{ $tt('video.filmTaskStatPackages') }}</span>
+        <span v-if="counts.shotIssues" class="is-warn"><strong>{{ counts.shotIssues }}</strong>{{ $tt('video.filmTaskStatShotIssues') }}</span>
         <span v-if="counts.issues" :class="{ 'is-warn': counts.blockers }">
           <strong>{{ counts.issues }}</strong>{{ $tt('video.filmTaskStatFindings') }}
         </span>
@@ -60,14 +52,7 @@
 
     <footer v-if="hasActions" class="lv-task-card__actions">
       <DqButton
-        v-if="awaitingShotsRun"
-        size="sm"
-        type="primary"
-        :disabled="busy"
-        @click="emit('continue-shots', item)"
-      >{{ $tt('video.filmTaskRunShotsAction') }}</DqButton>
-      <DqButton
-        v-else-if="isPendingReview"
+        v-if="isPendingReview"
         size="sm"
         type="primary"
         :disabled="busy"
@@ -95,7 +80,6 @@ import { taskReviewLabel, type TaskReviewLabelKey } from './taskReviewLabels';
 const props = defineProps<{ item: FilmTaskItem; busy?: boolean }>();
 const emit = defineEmits<{
   (e: 'start-review', item: FilmTaskItem): void;
-  (e: 'continue-shots', item: FilmTaskItem): void;
   (e: 'open-episode', projectId: string): void;
   (e: 'cancel-generation', item: FilmTaskItem): void;
   (e: 'retry-generation', item: FilmTaskItem): void;
@@ -104,12 +88,6 @@ const emit = defineEmits<{
 const { t: $tt, locale } = useI18n();
 const pipe = computed(() => props.item.pipeline);
 const isPendingReview = computed(() => props.item.kind === 'review' && props.item.section === 'needsAction');
-const awaitingShotsRun = computed(() => Boolean(
-  pipe.value?.workflow.facts_approved
-  && !pipe.value?.workflow.shots_approved
-  && pipe.value?.workflow.awaiting_review !== 'shots'
-  && !pipe.value?.shot_list?.length,
-));
 const counts = computed(() => filmTaskReviewCounts(pipe.value));
 const isLive = computed(() => props.item.status === 'running' || props.item.status === 'queued');
 const canRetry = computed(() => {
@@ -121,8 +99,7 @@ const hasActions = computed(() => isPendingReview.value || (props.item.kind === 
 const kindLabel = computed(() => $tt(`video.filmTaskKind_${props.item.kind}`));
 const stageLabel = computed(() => {
   if (!isPendingReview.value) return kindLabel.value;
-  if (awaitingShotsRun.value) return $tt('video.filmTaskRunShotsKicker');
-  return props.item.reviewGate === 'shots' ? $tt('video.filmTaskGate2Kicker') : $tt('video.filmTaskGate1Kicker');
+  return $tt('video.filmTaskBlueprintKicker');
 });
 
 function $tl(key: TaskReviewLabelKey, params?: Record<string, string | number>): string {

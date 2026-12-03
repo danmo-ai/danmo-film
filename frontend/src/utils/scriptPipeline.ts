@@ -7,12 +7,16 @@ export function resolveScriptPipeline(
   return project.script_pipeline ?? null;
 }
 
-export function pipelineFactsApproved(pipe: ScriptPipeline | null | undefined): boolean {
-  return Boolean(pipe?.workflow?.facts_approved);
+/** Single human approval: the backend completes the workflow only when the
+ * production blueprint is approved (aggregate status `blueprint_approved`).
+ * Never synthesize approval from the internal facts/shots lock fields. */
+export function pipelineBlueprintApproved(pipe: ScriptPipeline | null | undefined): boolean {
+  return pipe?.workflow?.status === 'completed';
 }
 
-export function pipelineShotsApproved(pipe: ScriptPipeline | null | undefined): boolean {
-  return Boolean(pipe?.workflow?.shots_approved);
+/** The one human checkpoint: a full blueprint run parked for review. */
+export function pipelineAwaitingBlueprint(pipe: ScriptPipeline | null | undefined): boolean {
+  return pipe?.workflow?.awaiting_review === 'blueprint';
 }
 
 export function pipelineHasBlockers(pipe: ScriptPipeline | null | undefined): boolean {
@@ -60,13 +64,13 @@ export function chapterAnalysisFromPipeline(
 export function resumeStageFromPipeline(pipe: ScriptPipeline | null | undefined): string | null {
   if (!pipe?.workflow) return null;
   if (pipe.workflow.status !== 'failed' && !pipe.workflow.error) return null;
-  const stage = pipe.workflow.stage || 'story_global';
+  const stage = pipe.workflow.stage || 'story_scenes';
   return stage;
 }
 
 const STAGE_ORDER: Record<string, number> = {
-  source: 0, story_global: 1, story_scenes: 2, story_review: 3, story_repair: 4, gate1: 5,
-  direction_scenes: 6, direction_review: 7, direction_repair: 8, gate2: 9, completed: 10,
+  source: 0, story_scenes: 1, story_review: 2, story_repair: 3,
+  direction_scenes: 4, direction_review: 5, direction_repair: 6, blueprint: 7, completed: 8,
 };
 
 export function pipelineStageRank(id: string): number {
@@ -75,17 +79,13 @@ export function pipelineStageRank(id: string): number {
 
 /** Stages that can be re-run via /rerun/:stage. */
 export function isRerunnableStage(stage: string): boolean {
-  return ['story_global', 'story_scenes', 'story_review', 'story_repair', 'direction_scenes', 'direction_review', 'direction_repair'].includes(stage);
+  return ['story_scenes', 'story_review', 'story_repair', 'direction_scenes', 'direction_review', 'direction_repair'].includes(stage);
 }
 
-/** Rerun of this stage clears facts_approved (backend invalidateDownstreamFrom). */
-export function rerunClearsFactsApproval(stage: string): boolean {
-  return ['story_global', 'story_scenes', 'story_review', 'story_repair', 'direction_scenes', 'direction_review', 'direction_repair'].includes(stage);
-}
-
-/** Rerun of this stage clears shots_approved. */
-export function rerunClearsShotsApproval(stage: string): boolean {
-  return ['direction_scenes', 'direction_review', 'direction_repair'].includes(stage);
+/** Any blueprint stage rerun revokes the single blueprint approval
+ * (backend invalidateDownstreamFrom re-opens awaiting_review=blueprint). */
+export function rerunClearsBlueprintApproval(stage: string): boolean {
+  return isRerunnableStage(stage);
 }
 
 export function pipelineAuditFresh(pipe: ScriptPipeline | null | undefined): boolean {
@@ -99,20 +99,15 @@ export function findingAutoRepairable(fieldPath?: string | null): boolean {
   return Boolean(fieldPath?.trim());
 }
 
-/** Stages shown during parse progress (pre-gate1). */
-export const PARSE_PROGRESS_STAGES = ['source', 'story_global', 'story_scenes', 'story_review'] as const;
-
 const PIPE_STAGE_LABEL_KEYS: Record<string, string> = {
   source: 'video.longVideoPipeStageR0',
-  story_global: 'video.longVideoPipeStageR1',
   story_scenes: 'video.longVideoPipeStageR2',
   story_review: 'video.longVideoPipeStageR4',
   story_repair: 'video.longVideoPipeStageRepair',
-  gate1: 'video.longVideoPipeStageGate1',
   direction_scenes: 'video.longVideoPipeStageR5',
   direction_review: 'video.longVideoPipeStageR6',
   direction_repair: 'video.longVideoPipeStageRepair',
-  gate2: 'video.longVideoPipeStageGate2',
+  blueprint: 'video.longVideoPipeStageBlueprint',
   completed: 'video.longVideoPipeStageDone',
 };
 

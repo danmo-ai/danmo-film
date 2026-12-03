@@ -415,12 +415,12 @@ export interface GroupGenerationPlan {
 
 /** DAG plan for one beat group: keyframes first, then segments in timeline order. */
 export function planGroupGeneration(
-  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: import('@/types').LongVideoCharacter[]; script_pipeline?: { workflow?: { shots_approved?: boolean } } },
+  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: import('@/types').LongVideoCharacter[]; script_pipeline?: { workflow?: { status?: string } } },
   group: LongVideoBeatGroup,
 ): GroupGenerationPlan {
   const keyframeIndices: number[] = [];
   const segmentIndices: number[] = [];
-  const omni = Boolean(lv.script_pipeline?.workflow?.shots_approved);
+  const omni = lv.script_pipeline?.workflow?.status === 'completed';
   for (const idx of group.shotIndices) {
     const shot = lv.shots[idx];
     if (!shot) continue;
@@ -443,10 +443,10 @@ export function allPendingAnchorKeyframeIndices(shots: LongVideoShotState[]): nu
 }
 
 export function allPendingSegmentIndices(
-  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: LongVideoCharacter[]; script_pipeline?: { workflow?: { shots_approved?: boolean } } },
+  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: LongVideoCharacter[]; script_pipeline?: { workflow?: { status?: string } } },
 ): number[] {
   const groups = groupShotsByBeat(lv.shots);
-  const omni = Boolean(lv.script_pipeline?.workflow?.shots_approved);
+  const omni = lv.script_pipeline?.workflow?.status === 'completed';
   const out: number[] = [];
   for (const group of groups) {
     const st = beatGroupProgress(lv.shots, group);
@@ -791,14 +791,14 @@ export function segmentI2vEndFrameAssetId(
 }
 
 export function canGenerateSegmentShot(
-  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: LongVideoCharacter[]; script_pipeline?: { workflow?: { shots_approved?: boolean } } },
+  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: LongVideoCharacter[]; script_pipeline?: { workflow?: { status?: string } } },
   index: number,
 ): boolean {
   const shot = lv.shots[index];
   if (!shot || !shotVideoPrompt(shot)) return false;
   // v4 omni groups: no per-shot keyframe / chain prerequisites. The locked
   // direction + group references are the only inputs; the server recompiles.
-  if (lv.script_pipeline?.workflow?.shots_approved) return true;
+  if (lv.script_pipeline?.workflow?.status === 'completed') return true;
   const chainMode = effectiveShotChainMode(shot, lv.chain_mode ?? 'keyframe_only');
   if (chainMode === 'last_frame' && index > 0) {
     const prev = lv.shots[index - 1];
@@ -835,7 +835,7 @@ export type ProductionBlockerCode =
   | 'reference_r2v_missing_refs';
 
 export function productionBlockers(
-  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: LongVideoCharacter[]; scenes?: LongVideoScene[]; script_pipeline?: { workflow?: { shots_approved?: boolean } } },
+  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: LongVideoCharacter[]; scenes?: LongVideoScene[]; script_pipeline?: { workflow?: { status?: string } } },
   roster: { characters: LongVideoCharacter[]; scenes: LongVideoScene[] },
 ): ProductionBlockerCode[] {
   const codes = new Set<ProductionBlockerCode>();
@@ -844,7 +844,7 @@ export function productionBlockers(
 
   // v4 omni production: only looks bound into the locked shots are generation
   // inputs. Unused episode/series roster entries must not block this episode.
-  if (lv.script_pipeline?.workflow?.shots_approved) {
+  if (lv.script_pipeline?.workflow?.status === 'completed') {
     const castKeys = new Set(lv.shots.flatMap((shot) =>
       (shot.cast_looks ?? []).map((look) => `${look.character_id}:${look.look_id}`),
     ));
@@ -882,7 +882,7 @@ export function productionBlockers(
   }
 
   // Legacy per-shot keyframe/chain requirements do not apply to locked groups.
-  if (lv.script_pipeline?.workflow?.shots_approved) {
+  if (lv.script_pipeline?.workflow?.status === 'completed') {
     lv.shots.forEach((shot) => {
       if (shot.status === 'failed') codes.add('segment_failed');
     });
@@ -1329,8 +1329,8 @@ export function episodeDeliveryChecklist(
   roster: { characters: LongVideoCharacter[]; scenes: LongVideoScene[] },
 ): { ready: boolean; items: EpisodeDeliveryChecklistItem[] } {
   const pipe = lv.script_pipeline;
-  const scriptParsed = Boolean(pipe?.workflow?.facts_approved);
-  const shotsReviewed = Boolean(pipe?.workflow?.shots_approved);
+  const scriptParsed = Boolean(pipe);
+  const blueprintApproved = pipe?.workflow?.status === 'completed';
   const auditClean = !(pipe?.audit_report?.issues ?? []).some(
     (i) => i.severity === 'blocker' && i.status !== 'resolved',
   );
@@ -1362,7 +1362,7 @@ export function episodeDeliveryChecklist(
     lv.shots.length === 0 ||
     // v4: the locked shot manifest owns scene binding; workbench scene_look
     // mirrors are optional previews, not a delivery prerequisite.
-    shotsReviewed ||
+    blueprintApproved ||
     lv.shots.every((s) => !shotVideoPrompt(s) || Boolean(s.scene_look?.scene_id));
 
   const keyframesOk = lv.shots.every(
@@ -1375,14 +1375,14 @@ export function episodeDeliveryChecklist(
 
   const noFailed = !lv.shots.some((s) => s.status === 'failed');
 
-  // v4 omni delivery: locked Gate 2 + one ingested group take per shot is the
-  // whole contract. No per-shot keyframes, no tail/FLF/R2V chain modes.
-  if (shotsReviewed) {
+  // v4 omni delivery: an approved blueprint + one ingested group take per shot
+  // is the whole contract. No per-shot keyframes, no tail/FLF/R2V chain modes.
+  if (blueprintApproved) {
     const takesOk = lv.shots.length > 0 && lv.shots.every((s) => Boolean(s.segment_asset_id));
     const v4Items: EpisodeDeliveryChecklistItem[] = [
       { id: 'script_parsed', ok: scriptParsed, labelKey: 'video.deliveryChecklistScript' },
-      { id: 'facts_approved', ok: scriptParsed, labelKey: 'video.deliveryChecklistFacts' },
-      { id: 'shots_approved', ok: auditClean, labelKey: 'video.deliveryChecklistShotsReview' },
+      { id: 'blueprint_approved', ok: blueprintApproved, labelKey: 'video.deliveryChecklistBlueprint' },
+      { id: 'blueprint_audit', ok: auditClean, labelKey: 'video.deliveryChecklistAudit' },
       { id: 'cast_refs', ok: castRefsOk, labelKey: 'video.deliveryChecklistCastRefs' },
       { id: 'scenes_bound', ok: scenesBound, labelKey: 'video.deliveryChecklistScenes' },
       { id: 'group_takes', ok: takesOk, labelKey: 'video.deliveryChecklistGroupTakes' },
@@ -1401,8 +1401,8 @@ export function episodeDeliveryChecklist(
 
   const items: EpisodeDeliveryChecklistItem[] = [
     { id: 'script_parsed', ok: scriptParsed, labelKey: 'video.deliveryChecklistScript' },
-    { id: 'facts_approved', ok: scriptParsed, labelKey: 'video.deliveryChecklistFacts' },
-    { id: 'shots_approved', ok: shotsReviewed && auditClean, labelKey: 'video.deliveryChecklistShotsReview' },
+    { id: 'blueprint_approved', ok: blueprintApproved, labelKey: 'video.deliveryChecklistBlueprint' },
+    { id: 'blueprint_audit', ok: blueprintApproved && auditClean, labelKey: 'video.deliveryChecklistAudit' },
     { id: 'cast_refs', ok: castRefsOk, labelKey: 'video.deliveryChecklistCastRefs' },
     { id: 'scenes_bound', ok: scenesBound, labelKey: 'video.deliveryChecklistScenes' },
     { id: 'keyframes', ok: keyframesOk, labelKey: 'video.deliveryChecklistKeyframes' },
@@ -1447,7 +1447,7 @@ export function invalidateShotArtifactsOnBindingChange(
   };
 }
 
-/** A production edit must re-enter Gate 2; old execution hashes never authorize it. */
+/** A production edit must re-enter blueprint review; old execution hashes never authorize it. */
 export function invalidateStructuredShotForReview(
   shot: LongVideoShotState,
   source: ScriptShotListItem | undefined,
@@ -1465,7 +1465,7 @@ export function invalidateStructuredShotForReview(
   };
   if (!source || !shot.input_manifest_hash) return next;
   // A changed production input cannot keep the previously approved manifest.
-  // Stage-render-plan will recompute and reject it until Gate 2 is re-approved.
+  // The server recompiles and rejects it until the blueprint is re-approved.
   return { ...next, input_manifest_hash: `${shot.input_manifest_hash ?? 'edited'}:pending-review` };
 }
 
@@ -3807,7 +3807,7 @@ export { extractKeyframeShotScene, isStructuredKeyframeVisual };
 
 /**
  * Fill in defaults for shots that arrive from the server (e.g. pipeline
- * projection from Gate 2) so UI code can rely on the full LongVideoShotState
+ * projection from the approved blueprint) so UI code can rely on the full LongVideoShotState
  * shape instead of `undefined` reads.
  */
 export function normalizeShotState(

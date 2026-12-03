@@ -49,18 +49,9 @@
               @update:model-value="onEditorTabChange"
               @storyboard-blocked="onStoryboardTabBlocked"
             />
-            <div v-if="awaitingFactsGate || (activeScriptPipeline && !shotsApproved)" class="lv-workbench__gates">
-              <span class="lv-workbench__gates-label">{{ $tt('video.filmGatePending') }}</span>
+            <div v-if="awaitingBlueprintGate" class="lv-workbench__gates">
+              <span class="lv-workbench__gates-label">{{ $tt('video.filmBlueprintPending') }}</span>
               <button
-                v-if="awaitingFactsGate"
-                type="button"
-                class="lv-workbench__gate"
-                @click="onEditorTabChange('script')"
-              >
-                {{ $tt('video.longVideoPipeNeedFacts') }}
-              </button>
-              <button
-                v-else-if="activeScriptPipeline && !shotsApproved"
                 type="button"
                 class="lv-workbench__gate"
                 @click="openScriptReviewTaskCenter"
@@ -109,9 +100,7 @@
             @generate-storyboard="onGenerateStoryboard"
             @regenerate-beat="onRegenerateBeat"
             @clear-parse-blocked="clearParseBlocked"
-            @approve-facts="onApprovePipelineFacts"
             @approve-blueprint="onApprovePipelineBlueprint"
-            @approve-shots="onApprovePipelineShots"
             @update-episode-exit="onUpdateEpisodeExit"
             @resume-pipeline="onResumePipeline"
             @open-task-center="openScriptReviewTaskCenter"
@@ -218,7 +207,7 @@
             :segment-show-seed-field="segmentShowSeedField"
             :segment-show-lora="segmentShowLora"
             :default-chain-mode="project?.chain_mode ?? 'keyframe_only'"
-            :omni-mode="shotsApproved"
+            :omni-mode="blueprintApproved"
             :omni-group-preview="omniPreviewForSelection"
             :omni-preview-error="omniPreviewError"
             :media-board="selectedMediaBoard"
@@ -537,8 +526,6 @@ import {
   pushShotTake,
 } from '@/utils/longVideoProject';
 import {
-  applyFactsApprovalToProject,
-  applyShotsApprovalToProject,
   bindEpisodeLookReferences,
 } from '@/utils/longVideoTaskCenter';
 import {
@@ -554,10 +541,8 @@ import {
 } from '@/utils/scriptParseError';
 import {
   chapterAnalysisFromPipeline,
-  pipelineAuditFresh,
   resumeStageFromPipeline,
-  rerunClearsFactsApproval,
-  rerunClearsShotsApproval,
+  rerunClearsBlueprintApproval,
 } from '@/utils/scriptPipeline';
 import { continuityBridgeForParse } from '@/utils/longVideoTimeline';
 import { buildLongVideoWorkflow } from '@/utils/longVideoWorkflow';
@@ -957,13 +942,6 @@ function isStillActiveProject(projectId: string | undefined): boolean {
   return Boolean(projectId) && project.value?.project_id === projectId;
 }
 
-function currentReviewGate(): 'facts' | 'shots' {
-  const awaiting = activeScriptPipeline.value?.workflow.awaiting_review;
-  if (awaiting === 'facts') return 'facts';
-  if (awaiting === 'shots') return 'shots';
-  return factsApproved.value ? 'shots' : 'facts';
-}
-
 function openScriptReviewTaskCenter() {
   const seriesId = project.value?.series_id;
   const projectId = project.value?.project_id;
@@ -974,7 +952,7 @@ function openScriptReviewTaskCenter() {
   void router.push({
     name: 'long_video_series',
     params: { seriesId },
-    query: { tab: 'tasks', project: projectId, gate: currentReviewGate() },
+    query: { tab: 'tasks', project: projectId },
   });
 }
 
@@ -1016,8 +994,9 @@ const activeScriptPipeline = computed(() => {
   return lv?.script_pipeline ?? null;
 });
 
-const factsApproved = computed(() => Boolean(activeScriptPipeline.value?.workflow?.facts_approved));
-const shotsApproved = computed(() => Boolean(activeScriptPipeline.value?.workflow?.shots_approved));
+/** Single human approval: the backend completes the workflow only on blueprint
+ * approval (aggregate status blueprint_approved / state.blueprint_approval_hash). */
+const blueprintApproved = computed(() => activeScriptPipeline.value?.workflow?.status === 'completed');
 
 const longVideoWorkflow = computed(() => buildLongVideoWorkflow({
   project: project.value,
@@ -1041,7 +1020,7 @@ function workflowStage(id: import('@/types').LongVideoEditorTab) {
 const scriptStepDone = computed(() => {
   const lv = project.value;
   if (!lv) return false;
-  return Boolean(activeScriptPipeline.value && factsApproved.value);
+  return Boolean(activeScriptPipeline.value && blueprintApproved.value);
 });
 
 const castStepDone = computed(() => workflowStage('cast').status === 'ready');
@@ -1050,9 +1029,9 @@ const scenesStepDone = computed(() => workflowStage('scenes').status === 'ready'
 
 const storyboardStepDone = computed(() => workflowStage('storyboard').status === 'ready');
 
-/** Soft gate: facts not approved — blocks cast/scenes/storyboard tabs, not a parse failure. */
-const awaitingFactsGate = computed(
-  () => Boolean(activeScriptPipeline.value && !factsApproved.value),
+/** Soft gate: blueprint not approved — blocks cast/scenes/storyboard tabs, not a parse failure. */
+const awaitingBlueprintGate = computed(
+  () => Boolean(activeScriptPipeline.value && !blueprintApproved.value),
 );
 
 /** Hard block shown as error alert (failed parse / critical quality / audit blockers). */
@@ -1072,10 +1051,10 @@ const scriptParseHardBlockedReason = computed(() => {
     || '';
 });
 
-const storyboardTabBlocked = computed(() => awaitingFactsGate.value || scriptParseHardBlocked.value);
+const storyboardTabBlocked = computed(() => awaitingBlueprintGate.value || scriptParseHardBlocked.value);
 
 const storyboardTabBlockedReason = computed(() => {
-  if (awaitingFactsGate.value) return $tt('video.longVideoPipeNeedFacts');
+  if (awaitingBlueprintGate.value) return $tt('video.longVideoPipeNeedBlueprint');
   return scriptParseHardBlockedReason.value;
 });
 
@@ -1083,10 +1062,7 @@ const episodeNextStepTab = computed((): LongVideoEditorTab | '' => longVideoWork
 
 const episodeNextStepLabel = computed(() => {
   const tab = episodeNextStepTab.value;
-  if (awaitingFactsGate.value) return $tt('video.longVideoPipeNeedFacts');
-  if (activeScriptPipeline.value && scriptStepDone.value && !shotsApproved.value) {
-    return $tt('video.longVideoPipeNeedShotsReview');
-  }
+  if (awaitingBlueprintGate.value) return $tt('video.longVideoPipeNeedBlueprint');
   if (!tab) return $tt('video.filmReviewBeforeGenerate');
   const map: Record<string, string> = {
     settings: 'video.longVideoEditorTabSettingsDesc',
@@ -1210,10 +1186,10 @@ function onStoryboardTabBlocked() {
 function onEditorTabChange(tab: LongVideoEditorTab) {
   if (
     activeScriptPipeline.value
-    && !factsApproved.value
+    && !blueprintApproved.value
     && (tab === 'cast' || tab === 'scenes' || tab === 'storyboard')
   ) {
-    toast.warning($tt('video.longVideoPipeNeedFacts'));
+    toast.warning($tt('video.longVideoPipeNeedBlueprint'));
     return;
   }
   if (tab === 'storyboard' && storyboardTabBlocked.value) {
@@ -2117,7 +2093,7 @@ const mergeDisabled = computed(() => {
   if (!shots.value.length || generating.value || segmentGeneratingIndices.value.size > 0) return true;
   // v4 omni delivery: one ingested group take per shot; the server EDL compile
   // + final review are the authority. No per-shot keyframe/segment_ready gate.
-  if (shotsApproved.value) {
+  if (blueprintApproved.value) {
     return !shots.value.every((s) => Boolean(s.segment_asset_id));
   }
   return !shots.value.every((s) => s.status === 'segment_ready' && s.segment_asset_id);
@@ -2167,7 +2143,7 @@ function onScriptTextChange(text: string) {
   longVideoProject.patchProject({ script_text: text });
 }
 
-type RunConfirmKind = 'parse' | 'expand' | 'shots' | 'resume' | 'rerun' | 'repair';
+type RunConfirmKind = 'parse' | 'expand' | 'resume' | 'rerun' | 'repair';
 
 const runConfirmKind = ref<RunConfirmKind>('parse');
 const runConfirmStage = ref('');
@@ -2185,7 +2161,6 @@ const runConfirmTitle = computed(() => {
   const titles: Record<RunConfirmKind, string> = {
     parse: $tt('video.filmRunParseTitle'),
     expand: $tt('video.filmRunExpandTitle'),
-    shots: $tt('video.filmRunShotsTitle'),
     resume: $tt('video.filmRunResumeTitle'),
     rerun: $tt('video.filmRunRerunTitle', { stage: runConfirmStage.value }),
     repair: $tt('video.filmRunRepairTitle'),
@@ -2203,12 +2178,9 @@ function buildRunPreviewRequest(instruction: string): Record<string, unknown> {
   const lv = project.value;
   const kind = runConfirmKind.value;
   const stage = runConfirmStage.value;
-  const untilShots = ['shots', 'repair'].includes(kind)
-    || (kind === 'resume' && Boolean(activeScriptPipeline.value?.workflow.facts_approved));
-  const stopAt = kind === 'parse' && stage === 'r1' ? 'r1' : ['shots', 'repair'].includes(kind) ? 'gate2' : 'gate1';
-  // Fresh facts parse/re-parse must not seed from this episode's prior pipeline;
-  // series roster is still injected. Shots / resume / rerun / repair keep existing_pipeline.
-  const keepExisting = untilShots || kind === 'rerun' || kind === 'resume' || kind === 'repair';
+  // Fresh blueprint parse/re-parse must not seed from this episode's prior pipeline;
+  // series roster is still injected. Resume / rerun / repair keep existing_pipeline.
+  const keepExisting = kind === 'rerun' || kind === 'resume' || kind === 'repair';
   return {
     script_text: scriptText.value.trim(),
     title: (lv?.chapter_title || '').trim(),
@@ -2220,8 +2192,6 @@ function buildRunPreviewRequest(instruction: string): Record<string, unknown> {
       effectiveCharacters.value,
       effectiveScenes.value,
     ),
-    until_shots: untilShots,
-    stop_at: stopAt,
     rerun_stage: kind === 'rerun' ? stage : undefined,
     only_scene_ids: kind === 'rerun'
       ? pendingRerunPayload.value?.sceneIds ?? (pendingRerunPayload.value?.sceneId ? [pendingRerunPayload.value.sceneId] : undefined)
@@ -2328,21 +2298,16 @@ function openRunConfirmation(kind: RunConfirmKind, stage = '') {
     warning: runConfirmWarning.value,
     resumeStage: runConfirmStage.value,
     running: () => runConfirmBusy.value,
-    // Duration knobs belong to shot generation (gate2), not facts parse (gate1).
-    parseParameters: kind === 'shots' ? currentScriptParseRunParameters() : undefined,
+    // Duration knobs shape the direction layer of the blueprint run.
+    parseParameters: kind === 'parse' ? currentScriptParseRunParameters() : undefined,
     previewRequest: previewRunRequest,
     buildRequest: buildRunPreviewRequest,
     confirm: onRunConfirm,
   });
-  const gate = kind === 'parse' || (kind === 'resume' && !factsApproved.value)
-    ? 'facts'
-    : kind === 'shots'
-      ? 'shots'
-      : currentReviewGate();
   void router.push({
     name: 'long_video_series',
     params: { seriesId },
-    query: { tab: 'tasks', confirm: '1', project: project.value?.project_id, gate },
+    query: { tab: 'tasks', confirm: '1', project: project.value?.project_id },
   });
 }
 
@@ -2358,9 +2323,7 @@ async function onRunConfirm(instruction: string) {
   await persistProjectToServer({ silent: true });
   runConfirmation.close();
   if (kind === 'parse') {
-    await runScriptParsePipeline(instruction, runConfirmStage.value === 'r1' ? 'r1' : 'gate1');
-  } else if (kind === 'shots') {
-    await runExpandPipeline({ mode: 'full', instruction });
+    await runScriptParsePipeline(instruction);
   } else if (kind === 'resume') {
     await executeResumePipeline(instruction);
   } else if (kind === 'rerun' && pendingRerunPayload.value) {
@@ -2421,7 +2384,7 @@ async function executeScriptExpand(instruction = '') {
 }
 
 async function runBlueprintProjectPipeline(projectId: string, options: import('@/utils/api').ProductionRunOptions): Promise<import('@/utils/api').ScriptParsePipelineResult | null> {
-  scriptParseProgressPhase.value = 'story_global';
+  scriptParseProgressPhase.value = 'story_scenes';
   scriptParseProgressMessage.value = uiLocale.value.startsWith('zh') ? '生成故事包、独立审校并复验' : 'Generating and independently reviewing the story bundle';
   try {
     await api.production.runBlueprint(projectId, options);
@@ -2818,10 +2781,10 @@ function pipelineBusy(): boolean {
   return isChapterAnalyzing.value || isStoryboardGenerating.value || pipelineApproving.value || pipelineRepairing.value || pipelineApplyingRepair.value;
 }
 
-async function runScriptParsePipeline(instruction = '', stopAt = 'gate1') {
+async function runScriptParsePipeline(instruction = '') {
   if (pipelineBusy()) return;
   scriptParseError.value = '';
-  scriptParseProgressPhase.value = 'r0';
+  scriptParseProgressPhase.value = 'source';
 
   const lv = project.value;
   if (!lv) return;
@@ -2853,9 +2816,9 @@ async function runScriptParsePipeline(instruction = '', stopAt = 'gate1') {
     return;
   }
 
-  await applyPipelineResult(pipelineResult, { mergeCharacters, clearShots: true });
+  await applyPipelineResult(pipelineResult, { mergeCharacters, applyShots: true });
   toast.success($tt('video.longVideoPipeParseOk'));
-  // Stay on script tab for Gate1 review — do not auto-jump to cast.
+  // Stay on script tab for blueprint review — do not auto-jump to cast.
 }
 
 async function onResumePipeline() {
@@ -2871,10 +2834,7 @@ async function executeResumePipeline(instruction = '') {
   const stage = resumeStageFromPipeline(pipe);
   if (!pipe || !stage) return;
   scriptParseError.value = '';
-  if (pipe.workflow.facts_approved || ['r5', 'r6', 'r7', 'gate2'].includes(stage)) {
-    await runExpandPipeline({ mode: 'full', instruction });
-    return;
-  }
+  // Every run goes through the full blueprint; resume re-enters at the saved checkpoint.
   await runScriptParsePipeline(instruction);
 }
 
@@ -2883,11 +2843,8 @@ async function onRerunPipelineStage(payload: { stage: string; sceneId?: string; 
   const pipe = activeScriptPipeline.value;
   if (!pipe) return;
   const warnings: string[] = [];
-  if (rerunClearsFactsApproval(payload.stage) && pipe.workflow.facts_approved) {
-    warnings.push($tt('video.longVideoPipeRerunClearsFacts'));
-  }
-  if (rerunClearsShotsApproval(payload.stage) && pipe.workflow.shots_approved) {
-    warnings.push($tt('video.longVideoPipeRerunClearsShots'));
+  if (rerunClearsBlueprintApproval(payload.stage) && blueprintApproved.value) {
+    warnings.push($tt('video.longVideoPipeRerunClearsBlueprint'));
   }
   pendingRerunPayload.value = payload;
   runConfirmWarning.value = warnings.join(' ');
@@ -2926,7 +2883,7 @@ async function runRerunPipelineStage(
     max_clip_sec: MAX_SHOT_DURATION_SEC,
   }, {
     quietSuccess: true,
-    forShots: factsApproved.value,
+    forShots: payload.stage.startsWith('direction'),
     onProgress: onParseProgress,
     onCheckpoint: persistPipelineCheckpoint,
     onError: handlePipelineStreamError,
@@ -2934,7 +2891,6 @@ async function runRerunPipelineStage(
   if (!result?.script_pipeline) return false;
   await applyPipelineResult(result, {
     mergeCharacters: true,
-    clearShots: false,
     applyShots: Boolean(result.shots?.length),
   });
   return true;
@@ -2960,7 +2916,7 @@ async function executeRerunPipelineStage(payload: { stage: string; sceneId?: str
 
 async function applyPipelineResult(
   result: import('@/utils/api').ScriptParsePipelineResult,
-  opts: { mergeCharacters?: boolean; clearShots?: boolean; applyShots?: boolean } = {},
+  opts: { mergeCharacters?: boolean; applyShots?: boolean } = {},
 ) {
   const lv = project.value;
   if (!lv) return;
@@ -2981,27 +2937,12 @@ async function applyPipelineResult(
     parse_blocked: false,
     parse_blocked_reason: '',
   };
-  if (pipe.workflow.facts_approved && result.characters?.length) {
+  if (result.characters?.length) {
     await applyPipelineRoster(result, { mergeCharacters: opts.mergeCharacters ?? true });
   }
   const base = project.value ?? lv;
   let nextShots = base.shots;
-  if (opts.clearShots) {
-    nextShots = [];
-    // Drop stale gate2 artifacts from the pipeline copy so Tasks shows facts confirm.
-    if (pipe.workflow?.awaiting_review === 'facts' || !pipe.workflow?.facts_approved) {
-      pipe = {
-        ...pipe,
-        shot_list: [],
-        generation_packages: [],
-        audit_report: undefined,
-        workflow: {
-          ...pipe.workflow,
-          shots_approved: false,
-        },
-      };
-    }
-  } else if (opts.applyShots && result.shots?.length) {
+  if (opts.applyShots && result.shots?.length) {
     let parsed = enrichShotsWithSceneLooks(
       storyboardShotsFromResponse(result.shots as never, {
         defaultSegmentSec: base.segment_duration_sec ?? 5,
@@ -3034,27 +2975,6 @@ async function applyPipelineResult(
   });
 }
 
-async function onApprovePipelineFacts() {
-  const pipe = activeScriptPipeline.value;
-  if (!pipe) return;
-  pipelineApproving.value = true;
-  scriptParseError.value = '';
-  try {
-    const saved = await persistProjectToServer({ silent: true });
-    const projectId = project.value?.project_id;
-    if (!saved || !projectId) throw new Error('facts review project could not be saved');
-    const result = await api.gen.scriptParseApproveFacts(projectId);
-    await applyPipelineResult(result, { mergeCharacters: true, clearShots: false });
-    toast.success($tt('video.longVideoPipeFactsOk'));
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    scriptParseError.value = msg;
-    toast.error($tt('studio.error', { msg }));
-  } finally {
-    pipelineApproving.value = false;
-  }
-}
-
 function onUpdateEpisodeExit(exit: NonNullable<LongVideoProjectState['episode_exit']>) {
   const pipe = activeScriptPipeline.value;
   if (!pipe) return;
@@ -3066,9 +2986,9 @@ function onUpdateEpisodeExit(exit: NonNullable<LongVideoProjectState['episode_ex
 }
 
 /**
- * Gate 2 stores the audited exit contract on the pipeline. If the series-side
- * continuity write was lost (revision race), heal it on project load so the next
- * episode still inherits a read-only opening bridge.
+ * Blueprint approval stores the audited exit contract on the pipeline. If the
+ * series-side continuity write was lost (revision race), heal it on project load
+ * so the next episode still inherits a read-only opening bridge.
  */
 async function backfillEpisodeExitFromPipeline() {
   const lv = project.value;
@@ -3112,7 +3032,7 @@ async function persistApprovedEpisodeExit(exit: NonNullable<LongVideoProjectStat
     });
   } catch (e: unknown) {
     if (!isRevisionConflictError(e)) throw e;
-    // The Gate 2 approval bumped the series revision server-side; adopt it and
+    // The blueprint approval bumped the series revision server-side; adopt it and
     // merge this episode's exit into the latest series state so parallel episode
     // writes are not clobbered.
     const fresh = await api.longVideo.getSeries(series.id);
@@ -3127,71 +3047,8 @@ async function persistApprovedEpisodeExit(exit: NonNullable<LongVideoProjectStat
   };
 }
 
-async function onApprovePipelineShots() {
-  const pipe = activeScriptPipeline.value;
-  if (!pipe) return;
-  pipelineApproving.value = true;
-  scriptParseError.value = '';
-  try {
-    const saved = await persistProjectToServer({ silent: true });
-    const projectId = project.value?.project_id;
-    if (!saved || !projectId) throw new Error('shots review project could not be saved');
-    let result: import('@/utils/api').ScriptParsePipelineResult;
-    try {
-      result = await api.gen.scriptParseApproveShots(projectId);
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (!/direction review required/i.test(msg)) throw e;
-      // A shot edit (or a rerun) invalidated the direction audit; Gate 2 cannot
-      // approve without a review bound to this version. Run it, persist, retry once.
-      toast.info($tt('video.longVideoPipeAuditRunning'));
-      const audited = await runRerunPipelineStage({ stage: 'direction_review' });
-      if (!audited || !pipelineAuditFresh(activeScriptPipeline.value)) throw e;
-      const reSaved = await persistProjectToServer({ silent: true });
-      if (!reSaved) throw e;
-      result = await api.gen.scriptParseApproveShots(projectId);
-    }
-    await applyPipelineResult(result, { applyShots: true });
-    const approved = await persistProjectToServer({ silent: true });
-    if (!approved) throw new Error('approved Gate 2 artifacts could not be saved');
-    const exit = result.script_pipeline.episode_exit;
-    if (exit) {
-      await persistApprovedEpisodeExit(exit);
-      longVideoProject.patchProject({ episode_exit: exit, script_pipeline: result.script_pipeline });
-      await persistProjectToServer({ silent: true });
-    }
-    toast.success($tt('video.longVideoPipeShotsOk'));
-    onEditorTabChange('storyboard');
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    scriptParseError.value = msg;
-    toast.error($tt('studio.error', { msg }));
-  } finally {
-    pipelineApproving.value = false;
-  }
-}
-
-function onRunPipelineToGate(gate: 'gate1' | 'gate2') {
-  if (pipelineBusy()) return;
-  pendingRerunPayload.value = null;
-  runConfirmWarning.value = '';
-  if (gate === 'gate1') {
-    openRunConfirmation('parse', 'gate1');
-  } else {
-    openRunConfirmation('shots', 'gate2');
-  }
-}
-
-async function onGeneratePipelineShots() {
-  if (!factsApproved.value) {
-    toast.warning($tt('video.longVideoPipeNeedFacts'));
-    return;
-  }
-  openRunConfirmation('shots', 'r5');
-}
-
-/** Gate 2 production edit: the server validates the patch against the locked
- * story, publishes a new immutable shot version and re-opens Gate 2. */
+/** Blueprint production edit: the server validates the patch against the locked
+ * story, publishes a new immutable shot version and re-opens blueprint review. */
 async function onEditProductionShot(payload: { shot_id: string; patch: Record<string, unknown> }) {
   const projectId = project.value?.project_id;
   if (!projectId || !payload?.shot_id || pipelineBusy()) return;
@@ -3206,7 +3063,6 @@ async function onEditProductionShot(payload: { shot_id: string; patch: Record<st
     );
     await applyPipelineResult(result, {
       mergeCharacters: true,
-      clearShots: false,
       applyShots: Boolean(result.shots?.length),
     });
     await persistProjectToServer({ silent: true });
@@ -3259,18 +3115,13 @@ async function onPipelineApplyRepair(previewPipe: import('@/types').ScriptPipeli
   pipelineApplyingRepair.value = true;
   try {
     const result = await api.gen.scriptParseApplyPatches(project.value.project_id, pipe.repair_run_id);
-    if (result.script_pipeline.workflow.awaiting_review === 'facts') {
-      // Commit invalidation before replacing the storyboard; otherwise a repair
-      // that clears shots is lost and stale media can be rendered under a new version.
-      const current = project.value;
-      if (current) longVideoProject.patchProject({ script_pipeline: result.script_pipeline });
-      await persistProjectToServer({ silent: true });
-      await applyPipelineResult(result, { mergeCharacters: true, clearShots: true });
-      return;
-    }
+    // Commit the re-opened blueprint review before replacing the storyboard;
+    // otherwise stale media can be rendered under a new version.
+    const current = project.value;
+    if (current) longVideoProject.patchProject({ script_pipeline: result.script_pipeline });
+    await persistProjectToServer({ silent: true });
     await applyPipelineResult(result, {
       mergeCharacters: true,
-      clearShots: false,
       applyShots: Boolean(result.shots?.length),
     });
     pendingRepairPipeline.value = null;
@@ -3300,8 +3151,8 @@ async function runExpandPipeline(
   const pipe = activeScriptPipeline.value;
   const lv = project.value;
   if (opts.mode === 'beat') beatRegeneratingIndex.value = opts.beatIndex;
-  if (!lv || !pipe?.workflow.facts_approved) {
-    scriptParseError.value = $tt('video.longVideoPipeNeedFacts');
+  if (!lv || !pipe) {
+    scriptParseError.value = $tt('video.longVideoPipeNeedBlueprint');
     beatRegeneratingIndex.value = null;
     return;
   }
@@ -3319,7 +3170,7 @@ async function runExpandPipeline(
     beatRegeneratingIndex.value = null;
     return;
   }
-  scriptParseProgressPhase.value = opts.mode === 'beat' ? 'r6' : 'r5';
+  scriptParseProgressPhase.value = opts.mode === 'beat' ? 'direction_review' : 'direction_scenes';
 
   await ensureProjectSavedForGeneration();
   const result = await scriptParseProcess(
@@ -3338,10 +3189,8 @@ async function runExpandPipeline(
       ),
       continuity_bridge: continuityBridgeForParse(lv),
       instruction: opts.mode === 'full' ? opts.instruction : undefined,
-      rerun_stage: opts.mode === 'beat' ? 'r6' : undefined,
+      rerun_stage: opts.mode === 'beat' ? 'direction_review' : undefined,
       only_shot_ids: opts.mode === 'beat' ? onlyShotIds : undefined,
-      until_shots: opts.mode === 'full',
-      stop_at: opts.mode === 'full' ? 'gate2' : undefined,
       target_duration_sec: lv.target_duration_sec ?? 60,
       segment_duration_sec: lv.segment_duration_sec ?? 5,
       max_clip_sec: MAX_SHOT_DURATION_SEC,
@@ -3886,8 +3735,8 @@ async function onGenerateKeyframe(index: number): Promise<boolean> {
   const snap = workspaceSnapshot.value;
   const chars = snap?.characters ?? effectiveCharacters.value;
   const scenes = snap?.scenes ?? effectiveScenes.value;
-  if (activeScriptPipeline.value && !shotsApproved.value) {
-    toast.warning($tt('video.longVideoPipeNeedShotsReview'));
+  if (activeScriptPipeline.value && !blueprintApproved.value) {
+    toast.warning($tt('video.longVideoPipeNeedBlueprint'));
     return false;
   }
   const castScope = castReferenceScope(
@@ -4216,7 +4065,7 @@ const selectedMediaBoard = computed(() => {
 });
 async function refreshMediaCandidates() {
   const episodeId = project.value?.project_id;
-  if (!episodeId || !shotsApproved.value) { omniMediaBoards.value = []; return; }
+  if (!episodeId || !blueprintApproved.value) { omniMediaBoards.value = []; return; }
   try {
     const result = await api.production.mediaCandidates(episodeId);
     omniMediaBoards.value = result.groups ?? [];
@@ -4240,7 +4089,7 @@ let omniPreviewToken = 0;
 
 async function refreshOmniGroupPreviews() {
   const lv = project.value;
-  if (!lv?.project_id || !shotsApproved.value) {
+  if (!lv?.project_id || !blueprintApproved.value) {
     omniGroupPreviews.value = [];
     omniPreviewError.value = '';
     return;
@@ -4271,7 +4120,7 @@ async function refreshOmniGroupPreviews() {
 }
 
 const omniPreviewForSelection = computed<MediaGroupPreview | null>(() => {
-  if (!shotsApproved.value || !omniGroupPreviews.value.length) return null;
+  if (!blueprintApproved.value || !omniGroupPreviews.value.length) return null;
   const sel = selection.value;
   if (!sel || sel.kind !== 'segment') return null;
   const shotId = shots.value[sel.index]?.id;
@@ -4280,7 +4129,7 @@ const omniPreviewForSelection = computed<MediaGroupPreview | null>(() => {
 });
 
 watch(
-  [() => project.value?.project_id, shotsApproved, () => editorTab.value],
+  [() => project.value?.project_id, blueprintApproved, () => editorTab.value],
   () => {
     if (editorTab.value === 'storyboard') void refreshOmniGroupPreviews();
   },
@@ -4300,8 +4149,8 @@ async function runOmniGroupGeneration(scopeShotIds?: string[]): Promise<void> {
   const lv = project.value;
   if (!lv?.project_id) return;
   if (batchGroupGenerating.value) return;
-  if (activeScriptPipeline.value && !shotsApproved.value) {
-    toast.warning($tt('video.longVideoPipeNeedShotsReview'));
+  if (activeScriptPipeline.value && !blueprintApproved.value) {
+    toast.warning($tt('video.longVideoPipeNeedBlueprint'));
     return;
   }
   if (toastProductionBlockers()) return;
@@ -4341,7 +4190,7 @@ async function runOmniGroupGeneration(scopeShotIds?: string[]): Promise<void> {
     } catch {
       return;
     }
-    // Server is authoritative: it recompiles every group from the Gate 2 lock.
+    // Server is authoritative: it recompiles every group from the approved blueprint lock.
     await bindEpisodeLookReferences(
       lv.project_id,
       effectiveCharacters.value,
@@ -4848,7 +4697,7 @@ async function saveProject() {
   }
   await persistActiveSeries();
   const saved = await persistProjectToServer({ silent: false });
-  if (saved && project.value?.project_id && shotsApproved.value) {
+  if (saved && project.value?.project_id && blueprintApproved.value) {
     await bindEpisodeLookReferences(
       project.value.project_id,
       effectiveCharacters.value,

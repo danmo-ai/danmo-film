@@ -91,8 +91,6 @@ export function useComposerLlm() {
       existing_pipeline?: import('@/types').ScriptPipeline;
       existing_roster?: import('@/utils/longVideoParseRoster').ExistingParseRoster;
       continuity_bridge?: import('@/types').EpisodeContinuityBridge;
-      stop_at?: string;
-      until_shots?: boolean;
       rerun_stage?: string;
       target_duration_sec?: number;
       segment_duration_sec?: number;

@@ -1377,7 +1377,7 @@ export type {
   ArtifactInventoryInput,
   ArtifactInventoryProjectionItem,
   ArtifactInventoryProjection,
-} from './longVideoArtifacts';
+} from '../utils/longVideoArtifacts';
 
 export interface ProductionReviewFinding {
   id?: string;
@@ -1410,7 +1410,6 @@ export interface ProductionReviewPacket {
 export interface ProductionRunOptions {
   model?: string;
   locale?: string;
-  stop_at?: string;
   only_scene_ids?: string[];
   target_duration_sec?: number;
   preferred_shot_sec?: number;

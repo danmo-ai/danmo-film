@@ -248,7 +248,7 @@ export function buildOmniGroupPlans(shots: OmniShotInput[], capability: OmniCapa
     currentKey = '';
   };
   for (const sh of shots) {
-    if (!(sh.duration_sec > 0)) throw new Error(`shot ${sh.shot_ref} has no positive duration; fix Gate 2 first`);
+    if (!(sh.duration_sec > 0)) throw new Error(`shot ${sh.shot_ref} has no positive duration; confirm the production blueprint first`);
     if (sh.duration_sec > capability.max_group_duration) {
       throw new Error(`shot ${sh.shot_ref} duration ${sh.duration_sec}s exceeds model max group duration ${capability.max_group_duration}s`);
     }

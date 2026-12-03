@@ -137,6 +137,7 @@
       @save="$emit('save')"
       @next="$emit('next')"
     />
+    </div>
   </section>
 </template>
 

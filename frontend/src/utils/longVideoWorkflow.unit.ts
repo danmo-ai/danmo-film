@@ -41,11 +41,11 @@ const pipeline: ScriptPipeline = {
   version_id: 'v1',
   source_hash: 'hash',
   workflow: {
-    stage: 'gate1',
+    stage: 'blueprint',
     status: 'awaiting_review',
     facts_approved: false,
     shots_approved: false,
-    awaiting_review: 'facts',
+    awaiting_review: 'blueprint',
   },
 };
 
@@ -67,20 +67,23 @@ assert(model.nextStage === 'script', 'pipeline approval gates production');
 
 base.script_pipeline = pipeline;
 model = buildLongVideoWorkflow({ project: base, characters: [character], scenes: [scene] });
-assert(model.stages[0].status === 'awaiting_review', 'facts gate awaits review');
-assert(model.nextStage === 'script', 'facts gate blocks production');
+assert(model.stages[0].status === 'awaiting_review', 'blueprint awaits review');
+assert(model.nextStage === 'script', 'unapproved blueprint blocks production');
 
-pipeline.workflow.facts_approved = true;
-pipeline.workflow.stage = 'gate2';
-pipeline.workflow.awaiting_review = 'shots';
+// Shots exist but the single blueprint is still unapproved → storyboard awaits
+// review and nextStage stays on script (no separate shot gate).
 base.shots = [shot];
 model = buildLongVideoWorkflow({ project: base, characters: [character], scenes: [scene] });
-assert(model.nextStage === 'storyboard', 'shot gate still needs approval');
-assert(model.stages[3].status === 'awaiting_review', 'shot review state is explicit');
+assert(model.stages[3].status === 'awaiting_review', 'storyboard review state is explicit');
 assert(model.stages[3].completed === 2 && model.stages[3].total === 2, 'media counts are independent from approval');
+assert(model.nextStage === 'script', 'blueprint approval still gates production');
 
-pipeline.workflow.shots_approved = true;
+// Approve the one blueprint → backend completes the workflow.
+pipeline.workflow.status = 'completed';
+pipeline.workflow.stage = 'completed';
+pipeline.workflow.awaiting_review = '';
 model = buildLongVideoWorkflow({ project: base, characters: [character], scenes: [scene] });
+assert(model.stages[0].status === 'ready', 'approved blueprint marks script ready');
 assert(model.stages[3].status === 'ready', 'approved and generated storyboard is ready');
 assert(model.nextStage === 'delivery', 'delivery follows storyboard');
 model = buildLongVideoWorkflow({ project: base, characters: [character], scenes: [scene], running: { storyboard: true } });
@@ -94,5 +97,10 @@ base.shots = [{ ...shot, status: 'failed', error: 'provider failed', segment_ass
 model = buildLongVideoWorkflow({ project: base, characters: [character], scenes: [scene] });
 assert(model.stages[3].status === 'needs_attention', 'failed shot needs attention');
 assert(model.stages[3].issueCount > 0, 'failed shot contributes issue count');
+
+// A stale blueprint is surfaced as stale (not silently blocked).
+pipeline.workflow.status = 'stale';
+model = buildLongVideoWorkflow({ project: base, characters: [character], scenes: [scene] });
+assert(model.stages[0].status === 'stale', 'stale blueprint is surfaced as stale');
 
 console.log('longVideoWorkflow.unit: ok');

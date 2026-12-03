@@ -30,8 +30,8 @@ import type {
   ProductionReferenceBinding,
   ShotProductionEditPayload,
   ArtifactRef,
-  type ArtifactInventoryInput,
-  type ProductionReviewPacket,
+  ArtifactInventoryInput,
+  ProductionReviewPacket,
   V4Aggregate,
   ScriptDialogueLine,
   QueueState,
@@ -1269,8 +1269,6 @@ export const api = {
       locale?: string;
       existing_pipeline?: ScriptPipeline;
       existing_roster?: import('@/utils/longVideoParseRoster').ExistingParseRoster;
-      until_shots?: boolean;
-      stop_at?: string;
       rerun_stage?: string;
     }): Promise<import('@/types').ScriptRunPreview> {
       const res = await client.post('/api/script-parse/preview', body);
@@ -1287,8 +1285,6 @@ export const api = {
         existing_pipeline?: ScriptPipeline;
         existing_roster?: import('@/utils/longVideoParseRoster').ExistingParseRoster;
         continuity_bridge?: import('@/types').EpisodeContinuityBridge;
-        stop_at?: string;
-        until_shots?: boolean;
         rerun_stage?: string;
         target_duration_sec?: number;
         segment_duration_sec?: number;
@@ -1319,21 +1315,6 @@ export const api = {
 
     async scriptParseGetPipeline(project_id: string): Promise<ScriptParsePipelineResult> {
       const res = await client.get('/api/script-parse/pipeline', { params: { project_id } });
-      return res.data as ScriptParsePipelineResult;
-    },
-
-    async scriptParseStageRenderPlan(project_id: string, shot_id: string, phase: 'keyframe' | 'segment', render_plan: import('@/types').ScriptRenderPlan): Promise<ScriptParsePipelineResult> {
-      const res = await client.post('/api/script-parse/stage-render-plan', { project_id, shot_id, phase, render_plan });
-      return res.data as ScriptParsePipelineResult;
-    },
-
-    async scriptParseRejectFacts(project_id: string): Promise<ScriptParsePipelineResult> {
-      const res = await client.post('/api/script-parse/reject/facts', { project_id });
-      return res.data as ScriptParsePipelineResult;
-    },
-
-    async scriptParseRejectShots(project_id: string): Promise<ScriptParsePipelineResult> {
-      const res = await client.post('/api/script-parse/reject/shots', { project_id });
       return res.data as ScriptParsePipelineResult;
     },
 

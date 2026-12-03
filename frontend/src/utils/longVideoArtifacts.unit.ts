@@ -23,11 +23,11 @@ const pipeline: ScriptPipeline = {
   version_id: 'v1',
   source_hash: 'source-hash',
   workflow: {
-    stage: 'gate1',
+    stage: 'blueprint',
     status: 'awaiting_review',
     facts_approved: false,
     shots_approved: false,
-    awaiting_review: 'facts',
+    awaiting_review: 'blueprint',
   },
   story_map: {
     logline: '雨夜里，一把钥匙改变两个人的选择。',
@@ -206,7 +206,7 @@ const inventory = buildArtifactInventoryProjection({
   production_id: 'prod_1',
   episode_id: 'ep_1',
   series_id: 'series_1',
-  status: 'story_locked',
+  status: 'blueprint_approved',
   groups: [
     {
       id: 'story',
