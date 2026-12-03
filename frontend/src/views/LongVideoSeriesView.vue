@@ -1101,6 +1101,7 @@ onMounted(async () => {
   border: 1px solid var(--line);
   border-radius: var(--dq-radius-group);
   background: var(--panel);
+  padding: 10px;
   box-sizing: border-box;
 }
 
