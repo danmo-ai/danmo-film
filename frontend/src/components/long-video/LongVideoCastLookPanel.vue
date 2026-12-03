@@ -51,6 +51,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import { $tt } from '@/utils/i18n';
 import { Close } from '@danqing/dq-shell';
 import type { LongVideoCharacter, LongVideoShotCastLook } from '@/types';
 import { charactersForShotCast, resolveShotCastLooks } from '@/utils/longVideoProject';
@@ -119,3 +120,54 @@ function removeCharacter(characterId: string) {
   emitCast(base.filter((c) => c.character_id !== characterId));
 }
 </script>
+
+<style scoped>
+.lv-cast-looks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lv-cast-looks__label {
+  font-size: var(--dq-font-size-caption);
+  font-weight: 600;
+  color: var(--dq-label-secondary);
+}
+
+.lv-cast-looks__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lv-cast-looks__name {
+  flex-shrink: 0;
+  min-width: 4em;
+  max-width: 8em;
+  font-size: var(--dq-font-size-caption);
+  color: var(--dq-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lv-cast-looks__select {
+  flex: 1;
+  min-width: 0;
+}
+
+.lv-cast-looks__select :deep(.dq-select),
+.lv-cast-looks__select :deep(.dq-select__trigger) {
+  width: 100%;
+  white-space: nowrap;
+}
+
+.lv-cast-looks__remove {
+  flex-shrink: 0;
+}
+
+.lv-cast-looks__add {
+  align-self: flex-start;
+}
+</style>

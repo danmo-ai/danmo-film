@@ -1,22 +1,22 @@
 <template>
   <div class="settings-page settings-page--rail">
-    <aside class="settings-sidebar" :aria-label="$tt('settings.title')">
-      <nav class="settings-nav" role="navigation" :aria-label="$tt('settings.title')">
-        <button
-          v-for="item in navItems"
-          :key="item.id"
-          type="button"
-          class="settings-nav__item"
-          :class="{ 'settings-nav__item--active': activeSection === item.id }"
-          @click="activeSection = item.id"
-        >
-          <span class="settings-nav__icon" aria-hidden="true">
-            <DqIcon :size="14"><component :is="item.icon" /></DqIcon>
-          </span>
-          <span class="settings-nav__label">{{ $tt(item.labelKey) }}</span>
-        </button>
-      </nav>
-    </aside>
+    <header class="settings-hero">
+      <p class="settings-eyebrow">Settings</p>
+      <h1>{{ $tt('settings.heroTitle') }}</h1>
+      <p>{{ $tt('settings.heroLead') }}</p>
+    </header>
+    <nav class="settings-nav" role="navigation" :aria-label="$tt('settings.title')">
+      <button
+        v-for="item in navItems"
+        :key="item.id"
+        type="button"
+        class="settings-nav__item"
+        :class="{ 'settings-nav__item--active': activeSection === item.id }"
+        @click="activeSection = item.id"
+      >
+        {{ $tt(item.labelKey) }}
+      </button>
+    </nav>
 
     <div class="settings-content">
       <div class="settings-content__body">
@@ -236,11 +236,6 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue';
-import {
-  MagicStick,
-  Monitor,
-  VideoCamera,
-} from '@danqing/dq-shell';
 import { toast } from '@/utils/feedback';
 import { $tt } from '@/utils/i18n';
 import {
@@ -248,7 +243,6 @@ import {
   type FilmGenProfile,
   type FilmLlmPreset,
   type FilmLlmProfile,
-  type FilmProviderBlock,
   type FilmSettingsPayload,
 } from '@/utils/api';
 import { DQ_STORAGE, getItem, setItem } from '@/utils/storage';
@@ -262,21 +256,19 @@ type SectionId = 'general' | 'llm' | 'generation' | 'image';
 interface NavItem {
   id: SectionId;
   labelKey: string;
-  icon: object;
 }
 
 const SECTION_IDS: SectionId[] = ['general', 'llm', 'generation', 'image'];
 
 const navItems: NavItem[] = [
-  { id: 'general', labelKey: 'settings.general', icon: Monitor },
-  { id: 'llm', labelKey: 'settings.llmProvider', icon: MagicStick },
-  { id: 'image', labelKey: 'settings.imgProvider', icon: MagicStick },
-  { id: 'generation', labelKey: 'settings.genProvider', icon: VideoCamera },
+  { id: 'general', labelKey: 'settings.general' },
+  { id: 'llm', labelKey: 'settings.llmProvider' },
+  { id: 'image', labelKey: 'settings.imgProvider' },
+  { id: 'generation', labelKey: 'settings.genProvider' },
 ];
 
 function readStoredSection(): SectionId {
   const raw = String(getItem(DQ_STORAGE.SETTINGS_TAB) || '').trim();
-  if (raw === 'workspace') return 'general';
   return (SECTION_IDS.includes(raw as SectionId) ? raw : 'general') as SectionId;
 }
 
@@ -288,28 +280,15 @@ watch(activeSection, (id) => {
 
 const llmUrlPlaceholder = 'https://api.openai.com/v1';
 
-const llmProtocols = [
+const llmProtocols = ref([
   { value: 'openai', label: 'OpenAI Chat' },
   { value: 'openai_responses', label: 'OpenAI Responses' },
   { value: 'anthropic', label: 'Anthropic Messages' },
-];
+]);
 
 const llmPresets = ref<FilmLlmPreset[]>([]);
 
-/** Fallback if /api/settings/llm/presets omits reasoning_dialects. */
-const DEFAULT_LLM_DIALECTS: Array<{ id: string; label: string }> = [
-  { id: 'openai', label: 'OpenAI (reasoning_effort)' },
-  { id: 'deepseek', label: 'DeepSeek (thinking.type)' },
-  { id: 'qwen', label: 'Qwen (enable_thinking)' },
-  { id: 'kimi', label: 'Kimi K2.5/K2.6' },
-  { id: 'kimi_code', label: 'Kimi Code K2.7' },
-  { id: 'kimi_k3', label: 'Kimi K3' },
-  { id: 'glm', label: 'GLM / 智谱' },
-  { id: 'minimax', label: 'MiniMax' },
-  { id: 'gemini', label: 'Gemini' },
-  { id: 'grok', label: 'Grok' },
-];
-const llmDialects = ref<Array<{ id: string; label: string }>>([...DEFAULT_LLM_DIALECTS]);
+const llmDialects = ref<Array<{ id: string; label: string }>>([]);
 
 const genPresets = computed(() => [
   { value: 'danmo-make', label: $tt('settings.genVendorMake') },
@@ -334,46 +313,6 @@ const PATH_LABEL_KEYS: Record<string, string> = {
   workspace_dir: 'settings.pathWorkspaceDir',
 };
 
-function emptyBlock(): FilmProviderBlock {
-  return {
-    protocol: '',
-    provider: '',
-    base_url: '',
-    api_key: '',
-    model: '',
-    enabled: true,
-    models: [],
-  };
-}
-
-function newProfile(partial?: Partial<FilmLlmProfile>): FilmLlmProfile {
-  const id = partial?.id || `llm-${Date.now().toString(36)}`;
-  return {
-    id,
-    label: partial?.label || 'OpenAI · Chat',
-    protocol: partial?.protocol || 'openai',
-    base_url: partial?.base_url || llmUrlPlaceholder,
-    api_key: partial?.api_key || '',
-    auth_style: partial?.auth_style || 'bearer',
-    enabled: partial?.enabled ?? true,
-    default_dialect: partial?.default_dialect || '',
-    preset_id: partial?.preset_id || '',
-    models: (partial?.models || []).map((m) => ({
-      id: m.id || '',
-      label: m.label || m.id || '',
-      enabled: m.enabled ?? true,
-      reasoning_dialect: m.reasoning_dialect || '',
-    })),
-  };
-}
-
-function normalizeLegacyProviderId(id: string): string {
-  const raw = id.trim().toLowerCase();
-  if (raw === 'danmo-make' || raw === 'make' || raw === 'danqing') return 'openai';
-  return id.trim() || 'openai';
-}
-
-const generation = reactive<FilmProviderBlock>(emptyBlock());
 const genProfiles = ref<FilmGenProfile[]>([]);
 const imgProfiles = ref<FilmGenProfile[]>([]);
 const paths = ref<Record<string, string>>({});
@@ -388,15 +327,8 @@ const llmModelParams = ref<Record<string, {
   thinking_mode?: string;
   thinking_budget?: number;
 }>>({});
-/** Video/image capability catalogs; round-tripped like llm_model_params. */
-const videoModelParams = ref<Record<string, {
-  modes?: string[];
-  protocol?: string;
-  v2v_slot?: string;
-  max_reference_images?: number;
-  max_reference_videos?: number;
-  max_duration_sec?: number;
-}>>({});
+/** Verified v4 omni capability catalog; round-tripped like llm_model_params. */
+const videoModelParams = ref<Record<string, import('@/utils/api').FilmVideoModelParams>>({});
 const imageModelParams = ref<Record<string, {
   modes?: string[];
   protocol?: string;
@@ -479,6 +411,27 @@ const pathRows = computed(() =>
   })),
 );
 
+function newProfile(partial?: Partial<FilmLlmProfile>): FilmLlmProfile {
+  const id = partial?.id || `llm-${Date.now().toString(36)}`;
+  return {
+    id,
+    label: partial?.label || 'OpenAI · Chat',
+    protocol: partial?.protocol || 'openai',
+    base_url: partial?.base_url || llmUrlPlaceholder,
+    api_key: partial?.api_key || '',
+    auth_style: partial?.auth_style || 'bearer',
+    enabled: partial?.enabled ?? true,
+    default_dialect: partial?.default_dialect || '',
+    preset_id: partial?.preset_id || '',
+    models: (partial?.models || []).map((m) => ({
+      id: m.id || '',
+      label: m.label || m.id || '',
+      enabled: m.enabled ?? true,
+      reasoning_dialect: m.reasoning_dialect || '',
+    })),
+  };
+}
+
 const enabledModelOptions = computed(() => {
   const opts: Array<{ value: string; label: string }> = [];
   for (const p of llmProfiles.value) {
@@ -500,28 +453,12 @@ const enabledModelOptions = computed(() => {
 
 function normalizeGenVendor(v: unknown): string {
   const raw = String(v ?? '').trim();
-  const map: Record<string, string> = {
-    'danmo-make': 'danmo-make',
-    make: 'danmo-make',
-    danqing: 'danmo-make',
-    'Danmo Make': 'danmo-make',
-    volcengine: 'volcengine',
-    'Volcengine Ark Seedance': 'volcengine',
-    火山引擎: 'volcengine',
-    dashscope: 'dashscope',
-    'DashScope 万相': 'dashscope',
-    阿里云: 'dashscope',
-    minimax: 'minimax',
-    'MiniMax Hailuo': 'minimax',
-    MiniMax: 'minimax',
-  };
-  return map[raw] || raw || 'volcengine';
+  return genPresets.value.some((p) => p.value === raw) ? raw : 'volcengine';
 }
 
 function normalizeImgVendor(v: unknown): string {
   const raw = String(v ?? '').trim();
-  if (raw === 'openai' || raw === 'OpenAI' || raw === 'dall-e' || raw === 'dalle') return 'openai';
-  return normalizeGenVendor(raw) || 'danmo-make';
+  return imgPresets.value.some((p) => p.value === raw) ? raw : 'danmo-make';
 }
 
 function newGenProfile(partial?: Partial<FilmGenProfile>): FilmGenProfile {
@@ -573,10 +510,6 @@ function resolveGenModelRef(raw: string): string {
 
 function syncGenDefaultModel() {
   genDefaultModel.value = resolveGenModelRef(genDefaultModel.value);
-  const ref = genDefaultModel.value;
-  if (ref.includes('/')) {
-    generation.provider = ref.split('/')[0];
-  }
 }
 
 function setGenDefaultModel(v: unknown) {
@@ -743,7 +676,7 @@ function parseImgProfilesFromSettings(data: FilmSettingsPayload): FilmGenProfile
         newImgProfile({
           id: p.id,
           label: p.label,
-          vendor: normalizeImgVendor(p.vendor || p.id),
+          vendor: p.vendor,
           base_url: p.base_url,
           api_key: p.api_key,
           enabled: p.enabled,
@@ -764,7 +697,7 @@ function parseGenProfilesFromSettings(data: FilmSettingsPayload): FilmGenProfile
         newGenProfile({
           id: p.id,
           label: p.label,
-          vendor: normalizeGenVendor(p.vendor || p.id),
+          vendor: p.vendor,
           base_url: p.base_url,
           api_key: p.api_key,
           enabled: p.enabled,
@@ -773,58 +706,7 @@ function parseGenProfilesFromSettings(data: FilmSettingsPayload): FilmGenProfile
       )
       .filter((p) => known.has(p.vendor) && p.id);
   }
-  // Legacy: string[] of vendor ids + fixed providers.<vendor> blocks.
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  if (Array.isArray(raw)) {
-    for (const x of raw as string[]) {
-      const id = normalizeGenVendor(x);
-      if (!known.has(id) || seen.has(id)) continue;
-      seen.add(id);
-      ids.push(id);
-    }
-  }
-  const active = normalizeGenVendor(data.providers?.generation?.provider || '');
-  if (active && known.has(active) && !seen.has(active)) {
-    ids.unshift(active);
-    seen.add(active);
-  }
-  const blocks: Record<string, FilmProviderBlock | undefined> = {
-    'danmo-make': data.providers?.['danmo-make'],
-    volcengine: data.providers?.volcengine,
-    dashscope: data.providers?.dashscope,
-    minimax: data.providers?.minimax,
-  };
-  if (!ids.length) {
-    for (const id of known) {
-      const b = blocks[id];
-      if (String(b?.api_key || '').trim() || (b?.models || []).some((m) => m.enabled && m.id)) {
-        ids.push(id);
-      }
-    }
-  }
-  return ids.map((vendor) => {
-    const b = blocks[vendor] || {};
-    let base = String(b.base_url || '').trim();
-    let key = String(b.api_key || '').trim();
-    let models = Array.isArray(b.models) ? b.models : [];
-    if (vendor === 'danmo-make' && !base) {
-      base = String(data.providers?.generation?.base_url || '').trim();
-      if (!key) key = String(data.providers?.generation?.api_key || '').trim();
-    }
-    if (!models.length && b.model) {
-      models = [{ id: b.model, label: b.model, enabled: true }];
-    }
-    return newGenProfile({
-      id: vendor,
-      label: genPresets.value.find((p) => p.value === vendor)?.label || vendor,
-      vendor,
-      base_url: base || GEN_DEFAULTS[vendor]?.base_url || '',
-      api_key: key,
-      enabled: b.enabled !== false,
-      models,
-    });
-  });
+  return [];
 }
 
 function setDefaultModel(v: unknown) {
@@ -833,16 +715,7 @@ function setDefaultModel(v: unknown) {
 }
 
 function setProfileProtocol(profile: FilmLlmProfile, v: unknown) {
-  const raw = String(v ?? '').trim();
-  const map: Record<string, string> = {
-    openai: 'openai',
-    'OpenAI-compatible': 'openai',
-    openai_responses: 'openai_responses',
-    'OpenAI Responses': 'openai_responses',
-    anthropic: 'anthropic',
-    Anthropic: 'anthropic',
-  };
-  profile.protocol = map[raw] || raw || 'openai';
+  profile.protocol = String(v ?? '').trim();
 }
 
 function openAddLlmProvider() {
@@ -1023,34 +896,12 @@ function syncDefaultModel() {
   llmDefaultModel.value = resolveModelRef(llmDefaultModel.value);
 }
 
-function assign(target: FilmProviderBlock, src?: FilmProviderBlock) {
-  target.protocol = src?.protocol ?? '';
-  target.provider = src?.provider ?? '';
-  target.base_url = src?.base_url ?? '';
-  target.api_key = src?.api_key ?? '';
-  target.model = src?.model ?? '';
-  target.enabled = src?.enabled !== false;
-  // Only persist models the user enabled after refresh — do not invent from legacy model field.
-  const models = Array.isArray(src?.models) ? src!.models! : [];
-  target.models = models
-    .map((m) => ({
-      id: String(m.id || '').trim(),
-      label: String(m.label || m.id || '').trim(),
-      enabled: m.enabled !== false,
-    }))
-    .filter((m) => m.id);
-}
-
 async function load() {
   loadError.value = '';
   try {
     const data = await api.settings.getFilmSettings();
-    assign(generation, data.providers?.generation);
     genProfiles.value = parseGenProfilesFromSettings(data);
     imgProfiles.value = parseImgProfilesFromSettings(data);
-    if (!generation.provider && genProfiles.value.length) {
-      generation.provider = genProfiles.value[0].id;
-    }
     genDefaultModel.value = data.providers?.generation_default_model || '';
     imgDefaultModel.value = data.providers?.image_default_model || '';
     syncGenDefaultModel();
@@ -1060,61 +911,16 @@ async function load() {
     try {
       const presets = await api.settings.listLlmPresets();
       llmPresets.value = presets.items || [];
-      llmDialects.value =
-        presets.reasoning_dialects?.length ? presets.reasoning_dialects : [...DEFAULT_LLM_DIALECTS];
+      llmDialects.value = presets.reasoning_dialects || [];
+      llmProtocols.value = presets.protocols || [];
     } catch {
-      llmDialects.value = [...DEFAULT_LLM_DIALECTS];
-      const catalog = (data.catalog || []).filter((c) => c.kind === 'llm');
-      llmPresets.value = catalog.map((c: any) => ({
-        id: String(c.id || ''),
-        label: String(c.label || c.id || ''),
-        protocol: String(c.protocol || 'openai'),
-        base_url: String(c.base_url || ''),
-        auth_style: String(c.auth_style || 'bearer'),
-        default_dialect: String(c.default_dialect || ''),
-        models: Array.isArray(c.models) ? c.models : [],
-      }));
+      loadError.value = '无法加载模型预设，请重试。';
+      return;
     }
 
-    const profiles = (data.providers?.llm_profiles || []).map((p) => {
-      const np = newProfile(p);
-      const wasMake = /^(danmo-make|make|danqing)$/i.test(np.id) || /danmo make/i.test(np.label || '');
-      if (wasMake) {
-        np.id = normalizeLegacyProviderId(np.id);
-        np.label = 'OpenAI · Chat';
-        np.preset_id = 'openai-chat';
-        if (!np.base_url || /127\.0\.0\.1:7800/.test(np.base_url)) {
-          np.base_url = llmUrlPlaceholder;
-        }
-      }
-      return np;
-    });
-    llmProfiles.value = profiles.length
-      ? profiles
-      : [
-          newProfile({
-            id: 'openai-chat',
-            label: 'OpenAI · Chat',
-            protocol: data.providers?.llm?.protocol || 'openai',
-            base_url: data.providers?.llm?.base_url || llmUrlPlaceholder,
-            api_key: data.providers?.llm?.api_key || '',
-            preset_id: 'openai-chat',
-            default_dialect: 'openai',
-            models: [
-              {
-                id: data.providers?.llm?.model || 'gpt-4.1',
-                label: data.providers?.llm?.model || 'GPT-4.1',
-                enabled: true,
-                reasoning_dialect: 'openai',
-              },
-            ],
-          }),
-        ];
+    llmProfiles.value = (data.providers?.llm_profiles || []).map((p) => newProfile(p));
     llmDefaultModel.value =
-      data.providers?.llm_default_model ||
-      data.providers?.llm?.model ||
-      enabledModelOptions.value[0]?.value ||
-      '';
+      data.providers?.llm_default_model || enabledModelOptions.value[0]?.value || '';
     llmModelParams.value = { ...(data.providers?.llm_model_params || {}) };
     videoModelParams.value = { ...(data.providers?.video_model_params || {}) };
     imageModelParams.value = { ...(data.providers?.image_model_params || {}) };
@@ -1158,13 +964,6 @@ function payload(): FilmSettingsPayload {
   }));
   return {
     providers: {
-      llm: {
-        protocol: profiles[0]?.protocol || 'openai',
-        provider: profiles[0]?.id || 'openai-chat',
-        base_url: profiles[0]?.base_url || llmUrlPlaceholder,
-        api_key: profiles[0]?.api_key || '',
-        model: llmDefaultModel.value || firstModel,
-      },
       llm_profiles: profiles,
       llm_default_model: llmDefaultModel.value || firstModel,
       llm_default_context_window: llmDefaultContextWindow.value,
@@ -1175,12 +974,6 @@ function payload(): FilmSettingsPayload {
       llm_model_params: { ...llmModelParams.value },
       video_model_params: { ...videoModelParams.value },
       image_model_params: { ...imageModelParams.value },
-      generation: {
-        ...generation,
-        provider: genDefaultModel.value.includes('/')
-          ? genDefaultModel.value.split('/')[0]
-          : generation.provider || genProfiles.value[0]?.id || '',
-      },
       generation_profiles: genProfiles.value.map((p) => ({
         id: p.id.trim(),
         label: (p.label || '').trim() || p.id,
@@ -1313,144 +1106,64 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-/* Full-height rail column — same 贯穿 divider chrome as create-page tab strip */
 .settings-page--rail {
   display: flex;
+  flex-direction: column;
   width: 100%;
-  height: 100%;
-  overflow: hidden;
+  min-height: 0;
+  overflow-y: auto;
   box-sizing: border-box;
 }
 
-.settings-sidebar {
-  width: 168px;
-  flex-shrink: 0;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  padding: 12px 8px 20px 12px;
-  border-right: 0.5px solid var(--dq-border-subtle);
-  border-radius: 0;
-  background: color-mix(in srgb, var(--dq-surface-elevated) 55%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, white 4%, transparent);
-  box-sizing: border-box;
-}
+.settings-hero { padding: 32px 4px 24px; }
+.settings-eyebrow { margin: 0; color: var(--film-accent); font-size: 11px; letter-spacing: .16em; text-transform: uppercase; }
+.settings-hero h1 { margin: 8px 0; font-family: var(--dq-font-serif, var(--dq-font-sans)); font-size: clamp(28px, 3.5vw, 40px); font-weight: 600; line-height: 1.1; letter-spacing: -.035em; }
+.settings-hero > p:last-child { margin: 0; color: var(--dq-label-secondary); font-size: 13px; }
 
 .settings-nav {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 0;
-  padding: 0;
+  gap: 24px;
+  margin: 0 0 24px;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--film-line);
 }
 
 .settings-nav__item {
   position: relative;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 40px;
-  padding: 9px 10px 9px 12px;
-  border: 0.5px solid transparent;
-  border-radius: 11px;
+  padding: 12px 0 14px;
+  border: 0;
+  border-radius: 0;
   background: transparent;
   color: var(--dq-label-secondary);
   cursor: pointer;
-  text-align: left;
   font-family: inherit;
-  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s, color 0.15s;
-}
-
-.settings-nav__item::before {
-  content: '';
-  position: absolute;
-  left: 4px;
-  top: 10px;
-  bottom: 10px;
-  width: 3px;
-  border-radius: 999px;
-  background: transparent;
-  transition: background 0.15s;
-}
-
-.settings-nav__item:hover:not(.settings-nav__item--active) {
-  background: color-mix(in srgb, var(--dq-fill-control) 65%, transparent);
-  color: var(--dq-label-primary);
-}
-
-.settings-nav__item:hover:not(.settings-nav__item--active) .settings-nav__label {
-  color: var(--dq-label-primary);
-}
-
-.settings-nav__item--active {
-  background: color-mix(in srgb, var(--dq-accent) 11%, transparent);
-  border-color: color-mix(in srgb, var(--dq-accent) 32%, transparent);
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--dq-accent) 8%, transparent);
-  color: var(--dq-label-primary);
-}
-
-.settings-nav__item--active::before {
-  background: var(--dq-accent);
-}
-
-.settings-nav__icon {
-  flex-shrink: 0;
-  width: 18px;
-  height: 18px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--dq-label-tertiary);
-  background: transparent;
-  border: none;
-}
-
-.settings-nav__item--active .settings-nav__icon {
-  color: var(--dq-accent);
-}
-
-.settings-nav__label {
-  flex: 1;
-  min-width: 0;
   font-size: 13px;
-  font-weight: 650;
-  letter-spacing: var(--dq-tracking-tight, -0.01em);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--dq-label-secondary);
 }
-
-.settings-nav__item--active .settings-nav__label {
-  color: var(--dq-label-primary);
-  font-weight: 700;
-}
+.settings-nav__item:hover { color: var(--dq-label-primary); }
+.settings-nav__item--active { color: var(--film-accent); font-weight: 600; }
+.settings-nav__item--active::after { content: ''; position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--film-accent); }
 
 .settings-content {
   flex: 1;
   min-width: 0;
-  min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  padding: 20px 28px 0;
+  padding: 0 4px 24px;
   box-sizing: border-box;
 }
 
-.settings-content__body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding-bottom: 16px;
-}
+.settings-content__body { flex: 1; min-width: 0; padding-bottom: 16px; }
 
 .settings-content :deep(.lv-step-save) {
-  margin-top: 0;
-  padding-bottom: 16px;
+  margin-top: 4px;
+  padding: 14px 2px;
+  border-top-color: var(--film-line);
 }
+
+.settings-content :deep(.lv-step-save__hint) { max-width: 520px; }
+.settings-content :deep(.lv-step-save__status) { max-width: 160px; }
+.settings-content :deep(.lv-step-save__actions .dq-btn[type='button']) { min-height: 32px; }
+.settings-content :deep(.lv-step-save__actions .dq-btn--text:last-child) { padding: 6px 14px; border: 1px solid var(--film-accent); border-radius: 7px; background: var(--film-accent); color: white; }
 
 .settings-provider-drawer__body {
   display: flex;
@@ -1505,165 +1218,94 @@ onMounted(async () => {
 </style>
 
 <style>
-/* Shared panel chrome (child components) — open surface, no nested boxes */
+/* One Apple Settings-style grouped surface for every Film settings tab. */
 .settings-page--rail .settings-grouped-form,
 .settings-page--rail .dq-pref-pane.settings-pref-pane-form {
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  overflow: visible;
+  border: 1px solid var(--dq-border-subtle);
+  border-radius: 10px;
+  background: var(--dq-surface-elevated);
+  box-shadow: none;
+  overflow: hidden;
 }
 
 .settings-page--rail .dq-pref-pane.settings-pref-pane-form .dq-pref-row {
-  padding-left: 0;
-  padding-right: 0;
-  min-height: 40px;
+  min-height: 52px;
+  padding: 12px 18px;
+  gap: 16px 24px;
 }
 
 .settings-page--rail .dq-pref-pane.settings-pref-pane-form .dq-pref-row + .dq-pref-row {
-  border-top: 0.5px solid color-mix(in srgb, var(--dq-border-subtle) 55%, transparent);
+  border-top: 1px solid var(--dq-border-subtle);
 }
+
+.settings-page--rail .dq-pref-row__label { flex: 0 0 148px; font-size: 13px; }
+.settings-page--rail .dq-pref-row__content { flex-direction: row; align-items: center; justify-content: flex-end; }
+.settings-page--rail .dq-pref-row__content > .dq-input,
+.settings-page--rail .dq-pref-row__content > .dq-select { width: min(100%, 480px); }
+.settings-page--rail .dq-pref-row__content > .dq-input input,
+.settings-page--rail .dq-pref-row__content > .dq-input textarea { text-align: left; }
+.settings-page--rail .dq-pref-row__content > .film-page__path { max-width: 100%; overflow-wrap: anywhere; text-align: right; font-family: var(--dq-font-sans); font-size: 12px; color: var(--dq-label-secondary); }
 
 .settings-panel {
   display: flex;
   flex-direction: column;
-  gap: 28px;
-  max-width: 640px;
+  gap: 24px;
+  width: 100%;
+  max-width: 100%;
 }
 
-.settings-panel__head h2 {
-  margin: 0 0 4px;
-  font-size: var(--dq-font-size-title, 18px);
-  font-weight: 650;
-  color: var(--dq-label-primary);
-}
+.settings-panel__head { margin-bottom: -10px; }
+.settings-panel__head h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; color: var(--dq-label-primary); }
+.settings-panel__head p { margin: 0; font-size: 12px; line-height: 1.5; color: var(--dq-label-secondary); }
+.settings-group-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 62px; padding: 10px 18px; border-bottom: 1px solid var(--dq-border-subtle); background: color-mix(in srgb, var(--dq-fill-secondary) 36%, var(--dq-surface-elevated)); box-sizing: border-box; }
+.settings-group-heading__identity { min-width: 0; }
+.settings-group-heading h3 { margin: 0 0 3px; font-size: 14px; font-weight: 600; line-height: 1.35; color: var(--dq-label-primary); }
+.settings-group-heading p { margin: 0; color: var(--dq-label-tertiary); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.settings-group-heading__delete { flex: none; margin-right: -8px; color: var(--dq-danger); }
+.settings-group-heading__delete:disabled { color: var(--dq-label-tertiary); }
 
-.settings-panel__head p {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.45;
-  color: var(--dq-label-secondary);
-}
+.settings-panel__head--row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.settings-panel__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.settings-panel__ok { margin: 0; font-size: 13px; color: var(--dq-success, #30d158); }
+.settings-panel__error { margin: 0; font-size: 12px; color: var(--dq-danger, #ff453a); }
+.settings-panel__hint { margin: 0; font-size: 11px; line-height: 1.55; color: var(--dq-label-tertiary); }
+.settings-page--rail .film-llm-models > .settings-panel__error { padding: 10px 18px; }
+.settings-page--rail .film-llm-models > .settings-panel__hint { padding: 14px 18px; }
 
-.settings-panel__head--row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
+.film-llm-default { margin: 0; }
+.film-llm-card { display: block; margin: 0; }
+.film-llm-card + .film-llm-card { margin-top: 4px; }
+.film-llm-card__connection { background: var(--dq-surface-elevated); }
+.film-llm-models { margin: 0; border: 0; border-top: 1px solid var(--dq-border-subtle); background: var(--dq-surface-elevated); overflow: hidden; }
+.film-llm-models__head { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 54px; margin: 0; padding: 10px 18px; border-bottom: 1px solid var(--dq-border-subtle); font-size: 13px; font-weight: 550; color: var(--dq-label-primary); }
+.film-llm-models__copy { min-width: 0; }
+.film-llm-models__copy > .settings-panel__hint { margin-top: 3px; }
+.film-llm-models__head > .dq-btn { flex: none; margin-right: -8px; }
+.film-llm-catalog { max-height: none; overflow: visible; }
+.film-llm-catalog__row { min-height: 50px; padding: 8px 18px; gap: 16px; box-sizing: border-box; }
+.film-llm-catalog__row + .film-llm-catalog__row { border-top: 1px solid var(--dq-border-subtle); }
+.film-llm-catalog__meta { flex: 1; min-width: 0; }
+.film-llm-catalog__label { font-size: 13px; line-height: 1.35; }
+.film-llm-catalog__id { font-size: 11px; line-height: 1.35; }
+.film-llm-catalog__controls { max-width: 50%; }
+.film-llm-catalog__dialect { min-width: 160px; }
 
-.settings-panel__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-.settings-panel__ok {
-  margin: 0;
-  font-size: 13px;
-  color: var(--dq-success, #30d158);
-}
-
-.settings-panel__error {
-  margin: 0;
-  font-size: 13px;
-  color: var(--dq-danger, #ff453a);
-}
-
-.settings-panel__hint {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--dq-label-tertiary);
-}
-
-.film-llm-default {
-  margin-bottom: 4px;
-}
-
-.film-llm-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 0;
-  margin: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-}
-
-.film-llm-card + .film-llm-card {
-  margin-top: 12px;
-  padding-top: 32px;
-  border-top: 0.5px solid color-mix(in srgb, var(--dq-label-tertiary) 28%, transparent);
-}
-
-.film-llm-card__head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 0;
-  padding: 0;
-  flex-wrap: wrap;
-  background: transparent;
-}
-
-.film-llm-card__title.dq-input,
-.film-llm-card__title {
-  flex: 1 1 200px;
-  min-width: 160px;
-  font-size: 16px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  border-color: transparent !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  padding-left: 0;
-}
-
-.film-llm-card__title.dq-input:hover,
-.film-llm-card__title.dq-input:focus {
-  border-color: var(--dq-border-subtle) !important;
-  background: color-mix(in srgb, var(--dq-fill-tertiary) 40%, transparent) !important;
-}
-
-.film-llm-card__toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--dq-label-secondary);
-  white-space: nowrap;
-}
-
-.film-llm-models {
-  margin-top: 10px;
-}
-
-.film-llm-models__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--dq-label-primary);
-}
-
-.film-llm-models__row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
-.film-llm-models__enable {
-  flex-shrink: 0;
-}
-
-.film-llm-models__id,
-.film-llm-models__label {
-  flex: 1 1 140px;
-  min-width: 100px;
+@media (max-width: 720px) {
+  .settings-page--rail { padding: 0 16px; }
+  .settings-hero { padding-top: 24px; }
+  .settings-nav { gap: 20px; overflow-x: auto; }
+  .settings-nav__item { flex: none; white-space: nowrap; }
+  .settings-content :deep(.lv-step-save) { align-items: flex-start; flex-direction: column; }
+  .settings-content :deep(.lv-step-save__hint) { max-width: 100%; }
+  .settings-content :deep(.lv-step-save__actions) { justify-content: flex-start; }
+  .settings-page--rail .dq-pref-pane.settings-pref-pane-form .dq-pref-row { align-items: flex-start; flex-direction: column; gap: 8px; padding: 12px 14px; }
+  .settings-page--rail .dq-pref-row__label { flex: none; width: 100%; }
+  .settings-page--rail .dq-pref-row__content { width: 100%; justify-content: flex-start; }
+  .settings-page--rail .dq-pref-row__content > .film-page__path { text-align: left; }
+  .settings-group-heading__delete { margin-right: -6px; }
+  .film-llm-models__head { align-items: flex-start; padding: 10px 14px; }
+  .film-llm-catalog__row { align-items: flex-start; padding: 8px 14px; }
+  .film-llm-catalog__controls { max-width: 55%; }
+  .film-llm-catalog__dialect { min-width: 0; width: 160px; }
 }
 </style>

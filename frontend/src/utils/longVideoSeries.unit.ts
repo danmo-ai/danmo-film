@@ -2,21 +2,21 @@
  * Run: npx tsx frontend/src/utils/longVideoSeries.unit.ts
  */
 import {
-  clearCharacterVariant,
-  characterHasEpisodeOverride,
+  defaultSeason,
   defaultSeriesState,
-  deriveCharacterLookVariant,
-  diffCharacterAgainstSeries,
   effectiveEpisodeRoster,
-  episodeOnlyCharacterVariant,
-  materializeCharacters,
-  promoteCharacterLookToSeries,
-  promoteEpisodeCharacterToSeries,
-  restoreCharacterFromSeries,
-  upsertCharacterVariant,
+  groupEpisodesBySeason,
+  nextSeasonNumber,
+  normalizeSeasons,
   workspaceRosterRevisions,
 } from './longVideoSeries';
-import type { LongVideoCharacter, LongVideoProjectState } from '@/types';
+import {
+  materializeEpisodeCast,
+  persistEpisodeCastEdits,
+  promoteCastCharacterToSeries,
+  promoteCastLookToSeries,
+} from './longVideoEpisodeCast';
+import type { EpisodeCastMember, LongVideoCharacter, LongVideoSeriesEpisodeSummary } from '@/types';
 
 function assert(cond: unknown, msg: string) {
   if (!cond) throw new Error(msg);
@@ -32,7 +32,7 @@ const baseChars: LongVideoCharacter[] = [
         id: 'l1',
         label: '日常',
         body: '黑发白裙',
-        reference_asset_id: 'fas_base',
+        wardrobe_ref_asset_id: 'fas_base',
       },
     ],
   },
@@ -40,42 +40,41 @@ const baseChars: LongVideoCharacter[] = [
 
 const series = defaultSeriesState({ characters: baseChars, scenes: [] });
 
-const inherited = materializeCharacters(baseChars, {});
-assert(inherited[0].looks[0].reference_asset_id === 'fas_base', 'inherit ref');
-assert(inherited[0].name === '林婉', 'inherit name');
-
-const withOverride = materializeCharacters(baseChars, {
-  c1: {
+const castWithEpLook: EpisodeCastMember[] = [
+  {
     character_id: 'c1',
-    name: '林总',
-    looks: [{ look_id: 'l1', body: '黑发红裙', reference_asset_id: null }],
+    source: 'series',
+    episode_looks: [{ id: 'l_ep', label: '受伤', body: '绷带' }],
+    default_look_id: 'l_ep',
   },
-});
-assert(withOverride[0].name === '林总', 'override name');
-assert(withOverride[0].looks[0].body === '黑发红裙', 'override body');
-assert(withOverride[0].looks[0].reference_asset_id === undefined, 'explicit null clears ref');
+];
 
-const { lookId, variant } = deriveCharacterLookVariant('c1', baseChars[0].looks[0], {
-  label: '受伤',
-  body: '绷带',
-});
-const vars = upsertCharacterVariant({}, 'c1', { looks: [variant] });
-const derived = materializeCharacters(baseChars, vars);
-assert(derived[0].looks.length === 2, 'derived look added');
-assert(derived[0].looks.some((lk) => lk.id === lookId && lk.label === '受伤'), 'derived label');
+const inherited = materializeEpisodeCast(
+  [{ character_id: 'c1', source: 'series' }],
+  [],
+  baseChars,
+);
+assert(inherited[0].looks[0].wardrobe_ref_asset_id === 'fas_base', 'inherit wardrobe ref');
+assert(inherited[0].name === '林婉', 'inherit name');
+assert(inherited[0].source === 'series', 'series source');
+assert(inherited[0].series_look_ids.includes('l1'), 'series look ids');
 
-const episode: Pick<
-  LongVideoProjectState,
-  'characters' | 'scenes' | 'character_variants' | 'scene_variants' | 'series_id'
-> = {
-  series_id: 'lvs_1',
-  characters: [],
-  scenes: [],
-  character_variants: vars,
-  scene_variants: {},
-};
-const roster = effectiveEpisodeRoster(episode, series);
-assert(roster.characters[0].looks.length === 2, 'effective uses series+variants');
+const withEpLook = materializeEpisodeCast(castWithEpLook, [], baseChars);
+assert(withEpLook[0].looks.length === 2, 'episode look merged');
+assert(withEpLook[0].looks.some((lk) => lk.id === 'l_ep' && lk.label === '受伤'), 'derived label');
+assert(withEpLook[0].default_look_id === 'l_ep', 'episode default look');
+
+const roster = effectiveEpisodeRoster(
+  {
+    series_id: 'lvs_1',
+    characters: [],
+    cast: castWithEpLook,
+    scenes: [],
+    scene_cast: [],
+  },
+  series,
+);
+assert(roster.characters[0].looks.length === 2, 'effective uses series+episode looks');
 
 const standalone = effectiveEpisodeRoster(
   { characters: baseChars, scenes: [] },
@@ -83,50 +82,26 @@ const standalone = effectiveEpisodeRoster(
 );
 assert(standalone.characters[0].name === '林婉', 'standalone uses local roster');
 
-const diff = diffCharacterAgainstSeries(baseChars[0], {
-  ...baseChars[0],
-  name: '林总',
-  looks: [{ ...baseChars[0].looks[0], body: '黑发红裙' }],
-});
-assert(diff?.name === '林总', 'diff character name');
-assert(diff?.looks?.[0]?.body === '黑发红裙', 'diff look body');
+const persisted = persistEpisodeCastEdits(withEpLook, castWithEpLook, baseChars);
+assert(persisted.cast[0]?.source === 'series', 'persist series ref');
+assert((persisted.cast[0]?.episode_looks ?? []).some((lk) => lk.id === 'l_ep'), 'persist episode look');
+assert(persisted.characters.length === 0, 'no episode-owned body for series ref');
 
-const identityDiff = diffCharacterAgainstSeries(baseChars[0], {
-  ...baseChars[0],
-  visual_identity: '瓜子脸',
-  role: 'protagonist',
-});
-assert(identityDiff?.visual_identity === '瓜子脸', 'diff visual_identity');
-assert(identityDiff?.role === 'protagonist', 'diff role');
-const identityMat = materializeCharacters(baseChars, {
-  c1: { character_id: 'c1', visual_identity: '瓜子脸', role: 'protagonist' },
-});
-assert(identityMat[0]?.visual_identity === '瓜子脸', 'materialize visual_identity');
-assert(identityMat[0]?.role === 'protagonist', 'materialize role');
-assert(characterHasEpisodeOverride({ c1: identityDiff! }, 'c1'), 'identity-only override counts');
+const rev = workspaceRosterRevisions({ series_id: 'lvs_1' }, { ...series, revision: 4 });
+assert(rev.c1 === 4, 'workspace revisions follow the current series revision');
 
-const cleared = clearCharacterVariant(vars, 'c1');
-assert(!cleared.c1, 'clear character variant');
-const restored = restoreCharacterFromSeries(vars, 'c1');
-assert(!restored.c1, 'restore clears variant');
-
-const rev = workspaceRosterRevisions(
-  { series_id: 'lvs_1', character_variants: { c1: { character_id: 'c1', base_version: 3 } } },
+const lookPromoted = promoteCastLookToSeries(
   series,
+  'c1',
+  { id: 'l_ep', label: 'Ep look', body: 'red coat' },
+  castWithEpLook,
 );
-assert(rev.c1 === 3, 'workspace revisions from variant base_version');
-
-const seriesCopy = JSON.parse(JSON.stringify(series)) as typeof series;
-materializeCharacters(series.characters, vars);
-assert(JSON.stringify(series) === JSON.stringify(seriesCopy), 'materialize does not mutate series');
-
-const promoted = promoteCharacterLookToSeries(series.characters, 'c1', {
-  id: 'l_ep',
-  label: 'Ep look',
-  body: 'red coat',
-});
-assert(promoted[0].looks.some((lk) => lk.id === 'l_ep'), 'promote adds look to series master');
-assert(series.characters[0].looks.length === 1, 'promote does not mutate input array in place');
+assert(lookPromoted.series.characters![0].looks.some((lk) => lk.id === 'l_ep'), 'promote adds look to series master');
+assert(series.characters![0].looks.length === 1, 'promote does not mutate input array in place');
+assert(
+  !(lookPromoted.cast.find((m) => m.character_id === 'c1')?.episode_looks ?? []).some((lk) => lk.id === 'l_ep'),
+  'promote clears episode look from cast',
+);
 
 const epOnly: LongVideoCharacter = {
   id: 'c_ep',
@@ -134,69 +109,75 @@ const epOnly: LongVideoCharacter = {
   default_look_id: 'l_ep_only',
   looks: [{ id: 'l_ep_only', label: '默认', body: '灰衣' }],
 };
-const epVars = { c_ep: episodeOnlyCharacterVariant(epOnly) };
-assert(characterHasEpisodeOverride(epVars, 'c_ep'), 'episode-only entity is promotable');
-const withEpOnly = materializeCharacters(baseChars, epVars);
-assert(withEpOnly.some((c) => c.id === 'c_ep' && c.name === '本集路人'), 'materialize episode-only char');
-const toSeries = promoteEpisodeCharacterToSeries(series, withEpOnly.find((c) => c.id === 'c_ep')!, epVars);
-assert(toSeries.series.characters.some((c) => c.id === 'c_ep'), 'promote writes entity into series');
-assert(!toSeries.characterVariants.c_ep, 'promote clears episode variant');
-
-const overridePromote = promoteEpisodeCharacterToSeries(
+const epCast: EpisodeCastMember[] = [
+  { character_id: 'c1', source: 'series' },
+  { character_id: 'c_ep', source: 'episode', default_look_id: 'l_ep_only' },
+];
+const withEpOnly = materializeEpisodeCast(epCast, [epOnly], baseChars);
+assert(withEpOnly.some((c) => c.id === 'c_ep' && c.name === '本集路人'), 'materialize episode-owned char');
+const toSeries = promoteCastCharacterToSeries(
   series,
-  { ...baseChars[0], name: '林总', looks: [{ ...baseChars[0].looks[0], body: '红裙' }] },
-  {
-    c1: {
-      character_id: 'c1',
-      name: '林总',
-      looks: [{ look_id: 'l1', body: '红裙' }],
-    },
-  },
+  withEpOnly.find((c) => c.id === 'c_ep')!,
+  epCast,
+  [epOnly],
 );
-assert(overridePromote.series.characters[0].name === '林总', 'promote updates series master fields');
-assert(overridePromote.series.characters[0].looks[0].body === '红裙', 'promote updates look body');
-assert(!overridePromote.characterVariants.c1, 'promote clears shared-look overrides');
+assert(toSeries.series.characters!.some((c) => c.id === 'c_ep'), 'promote writes entity into series');
+assert(toSeries.cast.find((m) => m.character_id === 'c_ep')?.source === 'series', 'promote becomes series ref');
+assert(!toSeries.characters.some((c) => c.id === 'c_ep'), 'promote clears episode body');
 
-// Episode scope: identity patches dropped when looksAndDefaultOnly
-const identityLocked = diffCharacterAgainstSeries(
-  baseChars[0],
-  { ...baseChars[0], name: '改名', role: 'protagonist', default_look_id: 'l1' },
-  { looksAndDefaultOnly: true },
-);
-assert(!identityLocked || identityLocked.name === undefined, 'RO identity: name not patched');
-assert(!identityLocked || identityLocked.role === undefined, 'RO identity: role not patched');
+const seasons = normalizeSeasons(undefined);
+assert(seasons.length === 1 && seasons[0].season_number === 1, 'default season 1');
+assert(nextSeasonNumber(seasons) === 2, 'next season');
+const withS2 = normalizeSeasons([...seasons, defaultSeason(2)]);
+assert(withS2.map((s) => s.season_number).join(',') === '1,2', 'season order');
 
-// Character promote leaves episode_only looks on episode
-const withEpLook = promoteEpisodeCharacterToSeries(
-  series,
+const epRows: LongVideoSeriesEpisodeSummary[] = [
   {
-    ...baseChars[0],
-    looks: [
-      ...baseChars[0].looks,
-      { id: 'l_ep_new', label: '本集铠甲', body: '铁甲' },
-    ],
+    series_id: 's1',
+    episode_project_id: 'p1',
+    season_number: 1,
+    episode_number: 2,
+    title: 'E2',
+    shot_count: 0,
+    keyframe_count: 0,
+    segment_count: 0,
+    has_final: false,
+    created_at: '',
+    updated_at: '',
   },
   {
-    c1: {
-      character_id: 'c1',
-      looks: [
-        {
-          look_id: 'l_ep_new',
-          episode_only: true,
-          label: '本集铠甲',
-          body: '铁甲',
-        },
-      ],
-    },
+    series_id: 's1',
+    episode_project_id: 'p2',
+    season_number: 1,
+    episode_number: 1,
+    title: 'E1',
+    shot_count: 0,
+    keyframe_count: 0,
+    segment_count: 0,
+    has_final: true,
+    created_at: '',
+    updated_at: '',
   },
-);
-assert(
-  !withEpLook.series.characters[0].looks.some((lk) => lk.id === 'l_ep_new'),
-  'character promote does not auto-promote episode_only look',
-);
-assert(
-  withEpLook.characterVariants.c1?.looks?.some((lk) => lk.look_id === 'l_ep_new' && lk.episode_only),
-  'episode_only look stays on episode after character promote',
-);
+  {
+    series_id: 's1',
+    episode_project_id: 'p3',
+    season_number: 2,
+    episode_number: 1,
+    title: 'S2E1',
+    shot_count: 0,
+    keyframe_count: 0,
+    segment_count: 0,
+    has_final: false,
+    created_at: '',
+    updated_at: '',
+  },
+];
+const groups = groupEpisodesBySeason(withS2, epRows);
+assert(groups.length === 2, 'two season groups');
+assert(groups[0].episodes.map((e) => e.episode_number).join(',') === '1,2', 'season1 ep order');
+assert(groups[0].readyCount === 1, 'season1 ready count');
+assert(groups[1].episodes[0].title === 'S2E1', 'season2 episode');
+
+assert(defaultSeriesState({}).seasons?.length === 1, 'series state seeds seasons');
 
 console.log('longVideoSeries.unit: ok');

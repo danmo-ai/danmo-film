@@ -8,9 +8,9 @@
     <span class="lv-step-save__hint">{{ hint }}</span>
     <div class="lv-step-save__actions">
       <slot name="actions-before" />
-      <span class="lv-step-save__status" :data-status="status">{{ statusLabel }}</span>
+      <span v-if="statusLabel" class="lv-step-save__status" :data-status="status">{{ statusLabel }}</span>
       <DqButton
-        :type="nextLabel ? 'default' : 'primary'"
+        type="text"
         size="sm"
         :loading="loading"
         @click="$emit('save')"
@@ -36,8 +36,8 @@ withDefaults(
   defineProps<{
     saveLabel: string;
     hint?: string;
-    status: string;
-    statusLabel: string;
+    status?: string;
+    statusLabel?: string;
     loading?: boolean;
     /** Forward / primary step action shown after Save (e.g. next tab or merge). */
     nextLabel?: string;
@@ -46,7 +46,7 @@ withDefaults(
     /** When true, sit under content instead of pinning to the pane bottom. */
     flush?: boolean;
   }>(),
-  { flush: false, nextDisabled: false, nextLoading: false },
+  { flush: false, nextDisabled: false, nextLoading: false, status: '', statusLabel: '' },
 );
 
 defineEmits<{
@@ -82,8 +82,14 @@ defineEmits<{
 .lv-step-save__actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.lv-step-save__actions :deep(.dq-btn) {
+  min-height: 38px;
 }
 
 .lv-step-save__status {

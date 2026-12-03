@@ -174,47 +174,59 @@
       </div>
     </template>
 
-    <!-- Project: same row form as the episode sheet -->
+    <!-- Project: same Apple Settings-style grouped form as application settings. -->
     <template v-else>
-      <div class="lv-ep-settings">
-        <div class="lv-ep-settings__field">
-          <label class="lv-ep-settings__label" :for="ids.title">{{ titleLabel }}</label>
+      <DqPrefPane class="lv-settings-group">
+        <DqPrefRow :label="titleLabel">
           <DqInput
             :id="ids.title"
             :model-value="title"
-            class="lv-ep-settings__control"
+            size="sm"
+            class="lv-settings-group__control"
             :placeholder="titlePlaceholder"
             @update:model-value="$emit('update:title', $event)"
           />
-        </div>
-        <div class="lv-ep-settings__field">
-          <label class="lv-ep-settings__label" :for="ids.keyframe">{{ $tt('video.longVideoKeyframeModel') }}</label>
+        </DqPrefRow>
+        <DqPrefRow :label="$tt('video.longVideoKeyframeModel')">
           <DqSelect
             :id="ids.keyframe"
             :model-value="keyframeModel"
-            class="lv-ep-settings__control"
+            size="sm"
+            class="lv-settings-group__control"
             @update:model-value="$emit('update:keyframeModel', $event)"
           >
             <DqOption v-for="optId in keyframeSelectOptions" :key="optId" :label="modelLabel(optId) || optId" :value="optId" />
           </DqSelect>
-        </div>
-        <div class="lv-ep-settings__field">
-          <label class="lv-ep-settings__label" :for="ids.segment">{{ $tt('video.longVideoSegmentModel') }}</label>
+        </DqPrefRow>
+        <DqPrefRow :label="$tt('video.longVideoSegmentModel')">
           <DqSelect
             :id="ids.segment"
             :model-value="segmentModel"
-            class="lv-ep-settings__control"
+            size="sm"
+            class="lv-settings-group__control"
             @update:model-value="$emit('update:segmentModel', $event)"
           >
             <DqOption v-for="optId in segmentSelectOptions" :key="optId" :label="modelLabel(optId) || optId" :value="optId" />
           </DqSelect>
-        </div>
-        <div class="lv-ep-settings__field">
-          <label class="lv-ep-settings__label" :for="ids.size">{{ $tt('video.longVideoOutputSize') }}</label>
+        </DqPrefRow>
+        <DqPrefRow :label="$tt('video.longVideoScriptParseLlm')">
+          <DqSelect
+            :id="ids.parseLlm"
+            :model-value="scriptParseLlmModel || ''"
+            size="sm"
+            class="lv-settings-group__control"
+            :placeholder="$tt('video.filmRunModelDefault')"
+            @update:model-value="$emit('update:scriptParseLlmModel', String($event ?? ''))"
+          >
+            <DqOption v-for="opt in scriptParseLlmModelOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+          </DqSelect>
+        </DqPrefRow>
+        <DqPrefRow :label="$tt('video.longVideoOutputSize')">
           <DqSelect
             :id="ids.size"
             :model-value="outputSize"
-            class="lv-ep-settings__control"
+            size="sm"
+            class="lv-settings-group__control"
             @update:model-value="$emit('update:outputSize', $event)"
           >
             <DqOption
@@ -224,29 +236,32 @@
               :value="opt.value"
             />
           </DqSelect>
-        </div>
-        <div class="lv-ep-settings__field">
-          <label class="lv-ep-settings__label" :for="ids.overlap">{{ $tt('video.longVideoOverlapFrames') }}</label>
+        </DqPrefRow>
+        <DqPrefRow :label="$tt('video.longVideoOverlapFrames')">
           <DqSelect
             :id="ids.overlap"
             :model-value="overlapFrames"
-            class="lv-ep-settings__control"
+            size="sm"
+            class="lv-settings-group__control"
             @update:model-value="$emit('update:overlapFrames', Number($event))"
           >
             <DqOption v-for="n in overlapFrameOptions" :key="n" :label="overlapFrameLabel(n)" :value="n" />
           </DqSelect>
-        </div>
-        <div class="lv-ep-settings__field lv-ep-settings__field--top">
-          <label class="lv-ep-settings__label" :for="ids.style">{{ $tt('video.longVideoProjectStyleLabel') }}</label>
+        </DqPrefRow>
+        <DqPrefRow :label="$tt('video.longVideoProjectStyleLabel')">
           <textarea
             :id="ids.style"
-            class="dq-input dq-input--textarea lv-ep-settings__control"
+            class="dq-input dq-input--textarea lv-settings-group__textarea"
             :value="styleAnchor"
             rows="3"
             @input="$emit('update:styleAnchor', ($event.target as HTMLTextAreaElement).value)"
           />
-        </div>
-      </div>
+        </DqPrefRow>
+        <DqPrefRow no-label class="lv-settings-group__footer">
+          <span class="lv-settings-group__footer-hint">{{ $tt('video.longVideoSeriesSaveSettingsHint') }}</span>
+          <slot name="save" />
+        </DqPrefRow>
+      </DqPrefPane>
     </template>
   </section>
 </template>
@@ -275,6 +290,8 @@ const props = withDefaults(
     lockedOverlapFrames?: number;
     canOpenProjectSettings?: boolean;
     styleAnchor?: string;
+    scriptParseLlmModel?: string;
+    scriptParseLlmModelOptions?: Array<{ value: string; label: string }>;
   }>(),
   {
     inline: false,
@@ -294,6 +311,7 @@ defineEmits<{
   (e: 'update:overlapFrames', value: number): void;
   (e: 'update:targetDurationSec', value: number): void;
   (e: 'update:styleAnchor', value: string): void;
+  (e: 'update:scriptParseLlmModel', value: string): void;
   (e: 'open-project-settings'): void;
 }>();
 
@@ -309,6 +327,7 @@ const ids = {
   overlap: 'lv-settings-overlap',
   duration: 'lv-settings-duration',
   style: 'lv-settings-style',
+  parseLlm: 'lv-settings-parse-llm',
 } as const;
 
 const panelAriaLabel = computed(() =>
@@ -382,6 +401,78 @@ function overlapFrameLabel(n: number): string {
   margin: 0;
   padding: 0;
   align-self: stretch;
+}
+
+.lv-settings--project,
+.lv-settings-group {
+  width: 100%;
+}
+
+.lv-settings-group {
+  overflow: hidden;
+  border: 1px solid var(--dq-border-subtle);
+  border-radius: 10px;
+  background: var(--dq-surface-elevated);
+  box-shadow: none;
+}
+
+.lv-settings-group :deep(.dq-pref-row) {
+  min-height: 52px;
+  padding: 12px 18px;
+  gap: 16px 24px;
+}
+
+.lv-settings-group :deep(.dq-pref-row + .dq-pref-row) {
+  border-top: 1px solid var(--dq-border-subtle);
+}
+
+.lv-settings-group :deep(.dq-pref-row__label) {
+  flex: 0 0 120px;
+  font-size: 13px;
+}
+
+.lv-settings-group :deep(.dq-pref-row__content) {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.lv-settings-group__control {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 720px;
+}
+
+.lv-settings-group :deep(.dq-pref-row--stacked) {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lv-settings-group :deep(.dq-pref-row--stacked .dq-pref-row__label) {
+  flex: none;
+  width: 100%;
+}
+
+.lv-settings-group :deep(.dq-pref-row--stacked .dq-pref-row__content) {
+  width: 100%;
+}
+
+.lv-settings-group :deep(.lv-settings-group__footer .dq-pref-row__content) {
+  justify-content: space-between;
+  width: 100%;
+}
+
+.lv-settings-group__footer-hint {
+  color: var(--dq-label-secondary);
+  font-size: 12px;
+}
+
+.lv-settings-group__textarea {
+  width: 100%;
+  max-width: 720px;
+  padding: 10px 12px;
+  resize: vertical;
 }
 
 .lv-ep-settings {
@@ -492,6 +583,28 @@ function overlapFrameLabel(n: number): string {
 }
 
 @media (max-width: 640px) {
+  .lv-settings--project {
+    width: 100%;
+  }
+
+  .lv-settings-group :deep(.dq-pref-row) {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+  }
+
+  .lv-settings-group :deep(.dq-pref-row__label),
+  .lv-settings-group :deep(.dq-pref-row__content),
+  .lv-settings-group__control {
+    flex: none;
+    width: 100%;
+  }
+
+  .lv-settings-group :deep(.dq-pref-row__content) {
+    justify-content: flex-start;
+  }
+
   .lv-ep-settings__row--title > .lv-ep-settings__field,
   .lv-ep-settings__row--models > .lv-ep-settings__field,
   .lv-ep-settings > .lv-ep-settings__field {

@@ -96,7 +96,8 @@ const DQ_COMPONENTS = {
 
 /** DanQing design-system components (macOS desktop). */
 export function installDanQingUi(app: App) {
-  installDanQingFeedback(app);
+  // Same Vue runtime as the app; linked package declarations use another type identity.
+  installDanQingFeedback(app as unknown as Parameters<typeof installDanQingFeedback>[0]);
   for (const [name, component] of Object.entries(DQ_COMPONENTS)) {
     app.component(name, component);
   }

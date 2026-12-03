@@ -4,11 +4,15 @@
 import {
   chapterAnalysisFromPipeline,
   findingAutoRepairable,
+  findingFieldPathLabel,
+  pipelineAuditFresh,
   pipelineFactsApproved,
   pipelineHasBlockers,
+  pipelineStageLabelKey,
   resolveScriptPipeline,
   resumeStageFromPipeline,
   rerunClearsFactsApproval,
+  rerunClearsShotsApproval,
 } from './scriptPipeline';
 import type { ScriptPipeline } from '@/types';
 
@@ -17,7 +21,7 @@ function assert(cond: unknown, msg: string) {
 }
 
 const base: ScriptPipeline = {
-  schema_version: '1.0',
+  schema_version: '3.0',
   script_id: 'script_1',
   version_id: 'ver_1',
   source_hash: 'abc',
@@ -73,11 +77,23 @@ assert(pipelineFactsApproved(base), 'facts approved');
 assert(resumeStageFromPipeline(base) == null, 'no resume when ok');
 base.workflow.status = 'failed';
 base.workflow.error = 'boom';
-base.workflow.stage = 'r3';
-assert(resumeStageFromPipeline(base) === 'r3', 'resume from failed stage');
-assert(rerunClearsFactsApproval('r4'), 'r4 clears facts');
-assert(!rerunClearsFactsApproval('r6'), 'r6 keeps facts');
+base.workflow.stage = 'story_review';
+assert(resumeStageFromPipeline(base) === 'story_review', 'resume from failed stage');
+assert(rerunClearsFactsApproval('story_global'), 'story_global clears facts');
+assert(rerunClearsFactsApproval('story_review'), 'story_review clears facts');
+assert(!rerunClearsFactsApproval('gate1'), 'gate1 keeps facts');
+assert(rerunClearsShotsApproval('direction_scenes'), 'direction_scenes clears shots approval');
+assert(rerunClearsShotsApproval('direction_review'), 'direction_review clears shots approval');
+assert(!pipelineAuditFresh(base), 'missing audit version is stale');
+base.audit_report!.source_version_id = 'old';
+assert(!pipelineAuditFresh(base), 'old audit version is stale');
+base.audit_report!.source_version_id = base.version_id;
+assert(pipelineAuditFresh(base), 'current audit version is fresh');
 assert(findingAutoRepairable('breakdown.elements'), 'path ok');
 assert(!findingAutoRepairable(''), 'empty path not auto');
+assert(pipelineStageLabelKey('story_review') === 'video.longVideoPipeStageR4', 'story_review pipe key');
+assert(pipelineStageLabelKey('beat_plan') === '', 'legacy phase has no i18n fallback');
+assert(findingFieldPathLabel('entity_registry.characters[0].visual_identity') === 'visual_identity', 'path short');
+assert(findingFieldPathLabel('breakdown.elements') === 'breakdown.elements', 'elements path');
 
 console.log('scriptPipeline.unit: ok');

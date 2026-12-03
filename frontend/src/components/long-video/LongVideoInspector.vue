@@ -10,6 +10,13 @@
       />
     </div>
 
+    <DqAlert v-if="selectedShot?.error" type="error" :closable="false" class="lv-inspector__generation-error" :title="$tt('video.longVideoGenerationFailed')">
+      <p>{{ selectedShot.error }}</p>
+      <DqButton size="sm" @click="activeTab === 'frame' ? $emit('generate-keyframe', segmentIndex) : $emit('generate-segment', segmentIndex)">
+        {{ $tt('video.filmRunRetryAction') }}
+      </DqButton>
+    </DqAlert>
+
     <!-- 分镜图 -->
     <div v-show="activeTab === 'frame' && selectedShot" class="lv-inspector__body">
       <DqAlert
@@ -28,52 +35,52 @@
         :title="$tt('video.longVideoPostAnchorStartHint')"
       />
 
-      <section v-if="showFramePreview" class="lv-inspector__canvas lv-inspector__canvas--sticky">
-        <div class="lv-inspector__media-head">
-          <div v-if="outputSizeLabel" class="lv-inspector__meta">
-            <span class="lv-inspector__meta-size">{{ outputSizeLabel }}</span>
-            <span v-if="roleLabel" class="lv-inspector__meta-dot" aria-hidden="true">·</span>
-            <span v-if="roleLabel" class="lv-inspector__meta-size">{{ roleLabel }}</span>
+      <section v-if="showFramePreview" class="lv-inspector__canvas">
+        <div
+          class="lv-inspector__preview"
+          :class="{
+            'is-generating': keyframeGenerating && showFrameCompose,
+            'is-empty': !framePreviewUrl && !(keyframeGenerating && showFrameCompose),
+          }"
+        >
+          <img v-if="framePreviewUrl" class="lv-inspector__img" :src="framePreviewUrl" alt="" />
+          <div v-else class="lv-inspector__preview-empty">
+            <DqIcon :size="22"><PictureFilled /></DqIcon>
+            <span v-if="outputSizeLabel">{{ outputSizeLabel }}</span>
+            <span v-else>{{ $tt('video.longVideoKeyframePending') }}</span>
           </div>
-          <div v-if="showFrameCompose" class="lv-inspector__tools">
+          <div v-if="keyframeGenerating && showFrameCompose" class="lv-inspector__loading" aria-live="polite">
+            <DqIcon :size="24"><Loading /></DqIcon>
+          </div>
+          <div v-if="showFrameCompose" class="lv-inspector__preview-overlay">
             <button
               type="button"
-              class="lv-inspector__tool"
+              class="lv-inspector__overlay-btn"
               :disabled="keyframeGenerating"
               @click="$emit('pick-keyframe-gallery', segmentIndex)"
             >
-              <DqIcon :size="14"><PictureFilled /></DqIcon>
-              <span>{{ $tt('video.longVideoGalleryShort') }}</span>
+              {{ $tt('video.longVideoCastPortraitImport') }}
             </button>
             <button
               v-if="selectedShot?.keyframe_asset_id"
               type="button"
-              class="lv-inspector__tool lv-inspector__tool--danger"
+              class="lv-inspector__overlay-btn lv-inspector__overlay-btn--danger"
               :disabled="keyframeGenerating"
               @click="$emit('clear-keyframe', segmentIndex)"
             >
-              <DqIcon :size="14"><Delete /></DqIcon>
-              <span>{{ $tt('video.longVideoClearShort') }}</span>
+              {{ $tt('video.longVideoClearShort') }}
             </button>
           </div>
-          <DqButton
-            v-if="isPostAnchorLinkedStart && faceAnchorIndex != null"
-            type="text"
-            size="sm"
-            @click="$emit('select-segment', faceAnchorIndex!)"
-          >
-            {{ $tt('video.longVideoJumpToAnchor') }}
-          </DqButton>
         </div>
-        <div
-          class="lv-inspector__preview"
-          :class="{ 'is-generating': keyframeGenerating && showFrameCompose }"
+        <DqButton
+          v-if="isPostAnchorLinkedStart && faceAnchorIndex != null"
+          type="text"
+          size="sm"
+          class="lv-inspector__jump-anchor"
+          @click="$emit('select-segment', faceAnchorIndex!)"
         >
-          <img v-if="framePreviewUrl" class="lv-inspector__img" :src="framePreviewUrl" alt="" />
-          <div v-if="keyframeGenerating && showFrameCompose" class="lv-inspector__loading" aria-live="polite">
-            <DqIcon :size="24"><Loading /></DqIcon>
-          </div>
-        </div>
+          {{ $tt('video.longVideoJumpToAnchor') }}
+        </DqButton>
       </section>
 
       <p v-if="firstFrameRequirementText" class="lv-inspector__requirement">
@@ -82,69 +89,8 @@
       </p>
       <p v-if="visibilitySummary" class="lv-inspector__vis-meta">{{ visibilitySummary }}</p>
 
-      <LongVideoAnchorComposePanel
-        v-if="showFrameCompose && isFaceAnchor"
-        :prompt="keyframePromptText"
-        :model="composeModel"
-        :mode="composeMode ?? 'text2img'"
-        :params="composeParams"
-        :generating="keyframeGenerating"
-        :can-generate="canGenerateKeyframe"
-        :styles="composeStyles"
-        :show-negative-prompt="composeShowNegativePrompt"
-        :reference-image="referenceImage"
-        :control-image="controlImage"
-        :inpaint-source-image="inpaintSourceImage"
-        :inpaint-mask-image="inpaintMaskImage"
-        :current-model-config="composeModelConfig"
-        :compatible-loras="compatibleLoras"
-        :compatible-control-nets="compatibleControlNets"
-        :control-net-runtime-available="controlNetRuntimeAvailable"
-        :enhancing="visualPolishing"
-        @update:prompt="$emit('update-visual', segmentIndex, $event)"
-        @update:mode="$emit('update-compose-mode', $event)"
-        @generate="$emit('generate-keyframe', segmentIndex)"
-        @pick-reference="$emit('pick-reference')"
-        @remove-reference="$emit('remove-reference')"
-        @pick-control="$emit('pick-control')"
-        @remove-control="$emit('remove-control')"
-        @pick-inpaint-source="$emit('pick-inpaint-source')"
-        @remove-inpaint-source="$emit('remove-inpaint-source')"
-        @pick-inpaint-mask="$emit('pick-inpaint-mask')"
-        @remove-inpaint-mask="$emit('remove-inpaint-mask')"
-        @reset-defaults="$emit('reset-compose-defaults')"
-        @enhance="$emit('polish-visual', segmentIndex)"
-      >
-        <template #after-prompt>
-          <LongVideoCastLookPanel
-            v-if="characters.length"
-            :characters="characters"
-            :cast-looks="selectedShot?.cast_looks ?? []"
-            :scene-text="shotCastMatchTextValue"
-            :select-id-prefix="`lv-cast-${segmentIndex}`"
-            @update:cast-looks="$emit('update-cast-looks', segmentIndex, $event)"
-          />
-          <LongVideoSceneLookPanel
-            v-if="(scenes ?? []).length"
-            :scenes="scenes ?? []"
-            :scene-look="selectedShot?.scene_look"
-            :beat-text="shotSceneBeatText"
-            :select-id-prefix="`lv-scene-anchor-${segmentIndex}`"
-            @update:scene-look="$emit('update-scene-look', segmentIndex, $event)"
-          />
-          <LongVideoGenerationPromptPreview
-            :preview="keyframeT2iPromptPreview"
-            :mode-hint="keyframePromptModeHint"
-          />
-          <LongVideoT2iProvenancePanel
-            :provenance="keyframeT2iProvenance"
-            :parse-run-id="parseRunId"
-          />
-        </template>
-      </LongVideoAnchorComposePanel>
-
       <LongVideoKeyframeComposePanel
-        v-else-if="showFrameCompose"
+        v-if="showFrameCompose"
         :prompt="keyframePromptText"
         :model="composeModel"
         :mode="composeMode ?? 'text2img'"
@@ -217,31 +163,16 @@
       <p v-if="!selectedShot" class="lv-inspector__tab-empty">
         {{ $tt('video.longVideoInspectorClipEmpty') }}
       </p>
+      <LongVideoOmniGroupPreview
+        v-else-if="omniMode"
+        :preview="omniGroupPreview ?? null"
+        :error="omniPreviewError ?? ''"
+        :media-board="mediaBoard"
+        :accepting-take-id="acceptingTakeId"
+        @accept-take="onAcceptGroupTake"
+      />
       <template v-else>
-        <section class="lv-inspector__canvas lv-inspector__canvas--sticky">
-          <div class="lv-inspector__media-head">
-            <div class="lv-inspector__meta">
-              <span class="lv-inspector__meta-range">#{{ segmentIndex + 1 }}</span>
-              <span class="lv-inspector__meta-dot" aria-hidden="true">·</span>
-              <span class="lv-inspector__meta-size">{{ segmentDurationLabel }}</span>
-              <template v-if="segmentModelLabel">
-                <span class="lv-inspector__meta-dot" aria-hidden="true">·</span>
-                <span class="lv-inspector__meta-size">{{ segmentModelLabel }}</span>
-              </template>
-            </div>
-            <div class="lv-inspector__tools">
-              <button
-                v-if="selectedShot.segment_asset_id"
-                type="button"
-                class="lv-inspector__tool lv-inspector__tool--danger"
-                :disabled="segmentGenerating"
-                @click="$emit('clear-segment', segmentIndex)"
-              >
-                <DqIcon :size="14"><Delete /></DqIcon>
-                <span>{{ $tt('video.longVideoClearShort') }}</span>
-              </button>
-            </div>
-          </div>
+        <section class="lv-inspector__canvas">
           <div
             class="lv-inspector__preview"
             :class="{ 'is-generating': segmentGenerating, 'is-empty': !segmentVideoUrl && !segmentGenerating }"
@@ -254,11 +185,23 @@
               playsinline
               preload="metadata"
             />
-            <p v-else-if="!segmentGenerating" class="lv-inspector__clip-empty">
-              {{ $tt('video.longVideoSegmentPreviewEmpty') }}
-            </p>
+            <div v-else-if="!segmentGenerating" class="lv-inspector__preview-empty">
+              <DqIcon :size="22"><PictureFilled /></DqIcon>
+              <span>{{ segmentDurationLabel }}</span>
+              <span class="lv-inspector__preview-empty-hint">{{ $tt('video.longVideoSegmentPreviewEmpty') }}</span>
+            </div>
             <div v-if="segmentGenerating" class="lv-inspector__loading" aria-live="polite">
               <DqIcon :size="24"><Loading /></DqIcon>
+            </div>
+            <div v-if="selectedShot.segment_asset_id" class="lv-inspector__preview-overlay">
+              <button
+                type="button"
+                class="lv-inspector__overlay-btn lv-inspector__overlay-btn--danger"
+                :disabled="segmentGenerating"
+                @click="$emit('clear-segment', segmentIndex)"
+              >
+                {{ $tt('video.longVideoClearShort') }}
+              </button>
             </div>
           </div>
         </section>
@@ -268,6 +211,7 @@
           :duration-sec="segmentDurationSec"
           :duration-options="segmentDurationOptions"
           :chain-mode="clipChainMode"
+          :omni-mode="omniMode"
           :can-use-last-frame="canUseLastFrame"
           :can-use-reference-r2v="canUseReferenceR2v"
           :params="segmentComposeParams"
@@ -302,6 +246,7 @@
       :project-id="projectId"
       :shot-id="selectedShot.id"
       :refresh-token="relatedTasksRefreshToken"
+      @retry="onRetryRelatedTask"
     />
   </div>
 </template>
@@ -309,10 +254,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Delete, Loading, PictureFilled } from '@danqing/dq-shell';
+import { Loading, PictureFilled } from '@danqing/dq-shell';
 import { api } from '@/utils/api';
 import {
-  appendReferenceImageLegend,
   buildKeyframeReferenceBindings,
   castReferenceScope,
   keyframeGenerationPrompt,
@@ -330,16 +274,16 @@ import {
   extractKeyframeShotScene,
   findFaceAnchorShot,
   shotCastMatchText,
-  segmentRoleLabelKey,
   visibilityShortLabel,
 } from '@/utils/longVideoProject';
-import LongVideoAnchorComposePanel from './LongVideoAnchorComposePanel.vue';
 import LongVideoCastLookPanel from './LongVideoCastLookPanel.vue';
 import LongVideoSceneLookPanel from './LongVideoSceneLookPanel.vue';
 import LongVideoGenerationPromptPreview from './LongVideoGenerationPromptPreview.vue';
 import LongVideoT2iProvenancePanel from './LongVideoT2iProvenancePanel.vue';
 import LongVideoKeyframeComposePanel from './LongVideoKeyframeComposePanel.vue';
 import LongVideoSegmentComposePanel from './LongVideoSegmentComposePanel.vue';
+import LongVideoOmniGroupPreview from './LongVideoOmniGroupPreview.vue';
+import type { GroupMediaBoard, MediaGroupPreview } from '@/utils/omniRequestCompile';
 import LongVideoRelatedTasks from './LongVideoRelatedTasks.vue';
 import type { KeyframeComposeParams } from '@/composables/useLongVideoKeyframeCompose';
 import type { SegmentComposeParams } from '@/composables/useLongVideoSegmentCompose';
@@ -368,6 +312,13 @@ const props = defineProps<{
   segmentShowSeedField?: boolean;
   segmentShowLora?: boolean;
   defaultChainMode: LongVideoChainMode;
+  /** v4 omni production: group generation only; no keyframe tab or chain modes. */
+  omniMode?: boolean;
+  /** Server-compiled ShotGroup request for the selected shot (read-only). */
+  omniGroupPreview?: MediaGroupPreview | null;
+  omniPreviewError?: string;
+  mediaBoard?: GroupMediaBoard | null;
+  acceptingTakeId?: string;
   keyframeGenerating?: boolean;
   segmentGenerating?: boolean;
   visualPolishing?: boolean;
@@ -395,7 +346,8 @@ const props = defineProps<{
   parseRunId?: string;
 }>();
 
-defineEmits<{
+const emit = defineEmits<{
+  (e: 'accept-take', takeId: string): void;
   (e: 'update-visual', index: number, value: string): void;
   (e: 'update-cast-looks', index: number, value: LongVideoShotCastLook[]): void;
   (e: 'update-scene-look', index: number, value: LongVideoShotSceneLook | undefined): void;
@@ -423,6 +375,11 @@ defineEmits<{
   (e: 'remove-inpaint-mask'): void;
 }>();
 
+function onRetryRelatedTask(phase: string) {
+  if (phase === 'segment') emit('generate-segment', segmentIndex.value);
+  else emit('generate-keyframe', segmentIndex.value);
+}
+
 const { t: $tt, locale } = useI18n();
 
 const activeTab = ref<LongVideoInspectorTab>('frame');
@@ -439,17 +396,11 @@ const relatedTasksRefreshToken = computed(() =>
   `${props.keyframeGenerating ? 1 : 0}:${props.segmentGenerating ? 1 : 0}:${selectedShot.value?.id ?? ''}`,
 );
 
-const roleLabel = computed(() => {
-  const role = selectedShot.value?.segment_role;
-  if (!role || role === 'keyframe') return '';
-  return $tt(segmentRoleLabelKey(role));
-});
-
 const inspectorTabOptions = computed(() => [
   {
     label: $tt('video.longVideoInspectorTabFrame'),
     value: 'frame' as LongVideoInspectorTab,
-    disabled: false,
+    disabled: Boolean(props.omniMode),
   },
   {
     label: $tt('video.longVideoInspectorTabClip'),
@@ -462,7 +413,15 @@ watch(
   () => props.selection,
   (sel) => {
     if (!sel) return;
-    activeTab.value = sel.kind === 'clip' ? 'clip' : 'frame';
+    activeTab.value = props.omniMode || sel.kind === 'clip' ? 'clip' : 'frame';
+  },
+  { immediate: true },
+);
+
+watch(
+  () => props.omniMode,
+  (omni) => {
+    if (omni) activeTab.value = 'clip';
   },
   { immediate: true },
 );
@@ -471,7 +430,7 @@ const characters = computed(() => props.characters ?? []);
 
 const isFaceAnchor = computed(() => selectedShot.value?.segment_role === 'face_anchor');
 
-const isTailChainSegment = computed(() => !shotNeedsKeyframe(selectedShot.value ?? undefined));
+const isTailChainSegment = computed(() => !props.omniMode && !shotNeedsKeyframe(selectedShot.value ?? undefined));
 
 const isPostAnchorLinkedStart = computed(
   () =>
@@ -480,7 +439,7 @@ const isPostAnchorLinkedStart = computed(
 );
 
 const showFrameCompose = computed(
-  () => shotNeedsKeyframe(selectedShot.value ?? undefined) && !isPostAnchorLinkedStart.value,
+  () => !props.omniMode && shotNeedsKeyframe(selectedShot.value ?? undefined) && !isPostAnchorLinkedStart.value,
 );
 
 const showFramePreview = computed(
@@ -488,6 +447,7 @@ const showFramePreview = computed(
 );
 
 const tailChainHint = computed(() => {
+  if (props.omniMode) return '';
   if (selectedShot.value?.segment_role === 'tail_continuation') {
     return $tt('video.longVideoSegmentTailFrameNoKeyframe');
   }
@@ -534,9 +494,7 @@ const keyframeT2iPromptPreview = computed(() => {
   if (!selectedShot.value || !showFrameCompose.value) return '';
   const visual = keyframePromptText.value;
   if (!visual && !(props.characters?.length)) return '';
-  const base = keyframeGenerationPrompt(visual, keyframePromptCtx.value);
   const shot = selectedShot.value;
-  const loc = String(locale.value).startsWith('zh') ? 'zh' : 'en';
   const bindings = buildKeyframeReferenceBindings(
     props.characters ?? [],
     shot.cast_looks ?? [],
@@ -549,7 +507,9 @@ const keyframeT2iPromptPreview = computed(() => {
     shot.scene_look,
     props.scenes,
   );
-  return appendReferenceImageLegend(base, bindings, loc);
+  return keyframeGenerationPrompt(visual, keyframePromptCtx.value, {
+    referenceBindings: bindings,
+  });
 });
 
 const keyframePromptCtx = computed(() => {
@@ -625,14 +585,19 @@ const canPolishMotion = computed(() => Boolean(segmentVideoPrompt.value));
 
 const canGenerateSegment = computed(() =>
   canGenerateSegmentShot(
-    { shots: props.shots, chain_mode: props.defaultChainMode, characters: props.characters },
+    {
+      shots: props.shots,
+      chain_mode: props.defaultChainMode,
+      characters: props.characters,
+      script_pipeline: props.omniMode ? { workflow: { shots_approved: true } } : undefined,
+    },
     segmentIndex.value,
   ),
 );
 
 const segmentMissingAnchor = computed(() => {
   const shot = selectedShot.value;
-  if (!shot) return false;
+  if (!shot || props.omniMode) return false;
   if (shot.start_frame_mode === 'anchor_link' || shot.segment_role === 'post_anchor') {
     return !faceAnchorShot.value?.keyframe_asset_id;
   }
@@ -642,6 +607,7 @@ const segmentMissingAnchor = computed(() => {
 const segmentMissingKeyframe = computed(() => {
   const shot = selectedShot.value;
   if (!shot) return true;
+  if (props.omniMode) return false;
   if (clipChainMode.value === 'last_frame' || !shotNeedsKeyframe(shot)) return false;
   if (shot.start_frame_mode === 'anchor_link') return false;
   return !shot.keyframe_asset_id;
@@ -692,36 +658,45 @@ const framePreviewUrl = computed(() => {
 .lv-inspector__canvas {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-}
-
-.lv-inspector__canvas--sticky {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  padding-bottom: 8px;
-  background: var(--dq-bg-base, var(--dq-bg-base));
-}
-
-.lv-inspector__media-head {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
+  background: transparent;
 }
 
 .lv-inspector__preview {
   position: relative;
-  aspect-ratio: 16 / 9;
-  border-radius: 10px;
+  aspect-ratio: var(--lv-project-aspect, 16 / 9);
+  height: min(48vh, 480px);
+  width: auto;
+  max-width: 100%;
+  margin-inline: auto;
+  border-radius: 12px;
   overflow: hidden;
-  background: var(--dq-color-black);
-  border: 0.5px solid var(--dq-glass-border, var(--dq-border-subtle));
-  box-shadow: inset 0 1px 0 color-mix(in srgb, white 4%, transparent);
+  background: var(--film-inset);
 }
 
 .lv-inspector__preview.is-empty {
-  background: color-mix(in srgb, var(--dq-surface-elevated) 40%, #000);
+  background: var(--film-inset);
+}
+
+.lv-inspector__preview-empty {
+  height: 100%;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  color: var(--dq-label-tertiary);
+  font-size: var(--dq-font-size-caption);
+  text-align: center;
+}
+
+.lv-inspector__preview-empty-hint {
+  max-width: 16em;
+  line-height: 1.45;
+  opacity: 0.85;
 }
 
 .lv-inspector__img {
@@ -736,95 +711,73 @@ const framePreviewUrl = computed(() => {
   height: 100%;
   object-fit: contain;
   display: block;
+  background: #111;
 }
 
-.lv-inspector__clip-empty {
+.lv-inspector__preview-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
   display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
-  height: 100%;
-  margin: 0;
-  padding: 16px 20px;
-  text-align: center;
-  font-size: var(--dq-font-size-caption);
-  line-height: 1.5;
-  color: var(--dq-label-tertiary);
+  gap: 8px;
+  opacity: 0;
+  background: color-mix(in srgb, black 58%, transparent);
+  transition: opacity 0.18s;
 }
 
-.lv-inspector__tools {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
+.lv-inspector__preview:hover .lv-inspector__preview-overlay,
+.lv-inspector__preview:focus-within .lv-inspector__preview-overlay {
+  opacity: 1;
 }
 
-.lv-inspector__tool {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 10px;
-  border: 0.5px solid var(--dq-glass-border, var(--dq-border-subtle));
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--dq-glass-floating-bar-bg, var(--dq-surface-elevated)) 85%, transparent);
-  color: var(--dq-label-secondary);
+.lv-inspector__overlay-btn {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 0.5px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.1);
+  color: white;
   font-size: var(--dq-font-size-caption);
   font-weight: 500;
   cursor: pointer;
+  transition: background 0.15s;
+  white-space: nowrap;
 }
 
-.lv-inspector__tool:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dq-accent) 12%, var(--dq-surface-elevated));
-  color: var(--dq-accent);
+.lv-inspector__overlay-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
 }
 
-.lv-inspector__tool:disabled {
+.lv-inspector__overlay-btn--danger {
+  border-color: color-mix(in srgb, var(--dq-danger) 50%, transparent);
+  color: #ffc9c9;
+}
+
+.lv-inspector__overlay-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.lv-inspector__tool--danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dq-danger) 10%, var(--dq-surface-elevated));
-  color: var(--dq-danger);
+.lv-inspector__jump-anchor {
+  align-self: center;
 }
 
 .lv-inspector__loading {
   position: absolute;
   inset: 0;
+  z-index: 3;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--dq-bg-base) 62%, transparent);
-  color: var(--dq-accent);
+  background: color-mix(in srgb, black 50%, transparent);
+  color: white;
 }
 
 .lv-inspector__preview.is-generating .lv-inspector__segment-video,
-.lv-inspector__preview.is-generating .lv-inspector__clip-empty {
+.lv-inspector__preview.is-generating .lv-inspector__preview-empty {
   opacity: 0.35;
-}
-
-.lv-inspector__meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.lv-inspector__meta-range {
-  font-size: var(--dq-font-size-caption);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--dq-label-secondary);
-}
-
-.lv-inspector__meta-dot {
-  font-size: var(--dq-font-size-caption);
-  color: var(--dq-label-tertiary);
-}
-
-.lv-inspector__meta-size {
-  font-size: var(--dq-font-size-caption);
-  color: var(--dq-label-tertiary);
 }
 </style>

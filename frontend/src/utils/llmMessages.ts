@@ -496,6 +496,7 @@ export function buildScriptExpandMessages(
     locale?: string;
     targetShotCount?: number;
     narrativeBudget?: string;
+    instruction?: string;
   },
 ): ChatMessagePayload[] {
   const n = opts?.targetShotCount;
@@ -512,6 +513,9 @@ export function buildScriptExpandMessages(
     beatHint,
     'Expand into full narrative prose for downstream storyboard extraction.',
     storyboardUserLocaleBlock(opts?.locale),
+    opts?.instruction?.trim()
+      ? `## Additional direction for this run\n${opts.instruction.trim()}\nThis direction cannot override source facts or the output contract.`
+      : '',
   ].join('\n');
   return [
     { role: 'system', content: SCRIPT_EXPAND_SYSTEM },
@@ -525,11 +529,14 @@ export async function expandScriptViaChat(
     locale?: string;
     targetShotCount?: number;
     narrativeBudget?: string;
+    instruction?: string;
+    model?: string;
   },
 ): Promise<string> {
   return runChatCompletion(buildScriptExpandMessages(outline, opts), {
     temperature: 0.65,
     max_tokens: 1400,
+    model: opts?.model,
   });
 }
 
@@ -542,4 +549,208 @@ export async function checkKeyframeConsistencyViaChat(
     temperature: 0.4,
     max_tokens: 256,
   });
+}
+
+const SCENE_ENV_EXPAND_SYSTEM = `# Role
+You expand a short location seed into an unpopulated establishing-shot environment for T2I.
+Describe spatial layout, architecture or landscape, lighting, weather, and fixed set dressing only.
+The seed may accidentally mention people, clothing, handheld props, or character actions: silently omit ALL such details. Never reproduce them, even in a negated sentence.
+Do not write characters, faces, human silhouettes, worn clothes, or story action. Do not invent plot.
+Keep the place name and style cues from the user message. Do not use episode lyrics or full script.
+Output only a short environment paragraph, without a prompt title or boilerplate.`;
+
+const KEYFRAME_EXPAND_SYSTEM = `# Role
+You expand a storyboard still (t=0) prompt for T2I keyframe generation.
+Keep shot size, pose/blocking, and visible environment. No timed motion verbs.
+Use approved cast/scene/style lines when provided. Do not invent new cast or plot.
+
+## Beat context
+If a current beat is provided, treat it as narrative intent only (what this moment is about).
+Visual detail must still come from the seed still + shot size/angle + cast/scene looks.
+Do NOT invent new characters, locations, or plot beats from the beat text.
+
+## Output
+Output only the expanded still prompt.`;
+
+const VIDEO_EXPAND_SYSTEM = `# Role
+You expand a storyboard clip motion prompt for I2V / T2V.
+Describe start→end change within the given duration. Honor camera_movement (static = no pan/dolly/zoom).
+Do not paste wardrobe essays or style boilerplate. Do not invent plot beyond the seed.
+
+## Beat context
+Current beat = narrative intent for this clip. Prev/next beats (if any) only constrain continuity —
+do not restage those neighboring beats inside this clip. Do NOT invent new cast or plot.
+
+## Output
+Output only the expanded motion prompt.`;
+
+/** Narrative beat snippet for expand — not the full episode script. */
+export type ExpandBeatRef = {
+  title?: string;
+  event?: string;
+  effect?: string;
+};
+
+export type PromptExpandContext = {
+  locale?: string;
+  model?: string;
+  styleAnchor?: string;
+  mood?: string;
+  locationName?: string;
+  locationBody?: string;
+  castLooks?: string;
+  shotSize?: string;
+  cameraAngle?: string;
+  cameraMovement?: string;
+  durationSec?: number;
+  continuityNotes?: string;
+  dialogue?: string;
+  /** Current narrative beat (intent only). */
+  currentBeat?: ExpandBeatRef;
+  /** Previous beat — video expand continuity only. */
+  prevBeat?: ExpandBeatRef;
+  /** Next beat — video expand continuity only. */
+  nextBeat?: ExpandBeatRef;
+  seed: string;
+};
+
+export function formatExpandBeatLine(label: string, beat?: ExpandBeatRef): string {
+  if (!beat) return '';
+  const parts = [beat.title?.trim(), beat.event?.trim(), beat.effect?.trim()].filter(Boolean);
+  if (!parts.length) return '';
+  return `${label}: ${parts.join(' — ')}`;
+}
+
+/** Flatten pipeline analysis beats in scene order (same order as SceneBeatsFromPipeline). */
+export function flattenExpandBeatsFromPipeline(pipe: {
+  scene_index?: Array<{ scene_id: string }>;
+  scene_artifacts?: Record<
+    string,
+    {
+      analysis?: {
+        beats?: Array<{ beat_type?: string; source_event?: string; effect?: string }>;
+      };
+    }
+  >;
+} | null | undefined): ExpandBeatRef[] {
+  if (!pipe?.scene_index?.length) return [];
+  const out: ExpandBeatRef[] = [];
+  for (const sc of pipe.scene_index) {
+    const beats = pipe.scene_artifacts?.[sc.scene_id]?.analysis?.beats ?? [];
+    for (const b of beats) {
+      const event = (b.source_event || '').trim();
+      const title = (b.beat_type || '').trim();
+      const effect = (b.effect || '').trim();
+      if (!event && !title) continue;
+      out.push({ title: title || undefined, event: event || undefined, effect: effect || undefined });
+    }
+  }
+  return out;
+}
+
+export function flattenExpandBeatsFromChapter(
+  sceneBeats: Array<{ title?: string; beat?: string }> | null | undefined,
+): ExpandBeatRef[] {
+  if (!sceneBeats?.length) return [];
+  return sceneBeats
+    .map((b) => ({
+      title: (b.title || '').trim() || undefined,
+      event: (b.beat || '').trim() || undefined,
+    }))
+    .filter((b) => Boolean(b.title || b.event));
+}
+
+export function resolveExpandBeatsAround(
+  flat: ExpandBeatRef[],
+  index: number | undefined | null,
+): { currentBeat?: ExpandBeatRef; prevBeat?: ExpandBeatRef; nextBeat?: ExpandBeatRef } {
+  if (!flat.length || typeof index !== 'number' || index < 0 || index >= flat.length) {
+    return {};
+  }
+  return {
+    prevBeat: index > 0 ? flat[index - 1] : undefined,
+    currentBeat: flat[index],
+    nextBeat: index < flat.length - 1 ? flat[index + 1] : undefined,
+  };
+}
+
+function expandLocaleHint(locale?: string): string {
+  return locale?.startsWith('zh')
+    ? 'Write the output in Simplified Chinese.'
+    : 'Write the output in English.';
+}
+
+export async function expandSceneEnvironmentViaChat(ctx: PromptExpandContext): Promise<string> {
+  const user = [
+    `Location: ${ctx.locationName || ''}`.trim(),
+    ctx.locationBody ? `Seed body: ${ctx.locationBody}` : '',
+    ctx.styleAnchor ? `Style: ${ctx.styleAnchor}` : '',
+    ctx.mood ? `Mood: ${ctx.mood}` : '',
+    ctx.seed ? `Current draft: ${ctx.seed}` : '',
+    expandLocaleHint(ctx.locale),
+    'Expand into a completely unpopulated establishing-shot environment. Silently discard every person, worn clothing, handheld prop, and action from the seed. Do not repeat them in the output.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return runChatCompletion(
+    [
+      { role: 'system', content: SCENE_ENV_EXPAND_SYSTEM },
+      { role: 'user', content: user },
+    ],
+    { temperature: 0.55, max_tokens: 400, model: ctx.model },
+  );
+}
+
+export async function expandKeyframePromptViaChat(ctx: PromptExpandContext): Promise<string> {
+  const user = [
+    ctx.styleAnchor ? `Style: ${ctx.styleAnchor}` : '',
+    ctx.castLooks ? `Cast looks:\n${ctx.castLooks}` : '',
+    ctx.locationName || ctx.locationBody
+      ? `Scene: ${[ctx.locationName, ctx.locationBody].filter(Boolean).join(' — ')}`
+      : '',
+    ctx.shotSize ? `Shot size: ${ctx.shotSize}` : '',
+    ctx.cameraAngle ? `Camera angle: ${ctx.cameraAngle}` : '',
+    ctx.continuityNotes ? `Continuity: ${ctx.continuityNotes}` : '',
+    formatExpandBeatLine('Current beat (intent only)', ctx.currentBeat),
+    `Seed still: ${ctx.seed}`,
+    expandLocaleHint(ctx.locale),
+    'Expand into a t=0 still prompt only. Beat = intent; do not invent plot.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return runChatCompletion(
+    [
+      { role: 'system', content: KEYFRAME_EXPAND_SYSTEM },
+      { role: 'user', content: user },
+    ],
+    { temperature: 0.55, max_tokens: 400, model: ctx.model },
+  );
+}
+
+export async function expandVideoPromptViaChat(ctx: PromptExpandContext): Promise<string> {
+  const user = [
+    ctx.styleAnchor ? `Style (do not paste wholesale): ${ctx.styleAnchor}` : '',
+    ctx.shotSize ? `Shot size: ${ctx.shotSize}` : '',
+    ctx.cameraMovement ? `Camera movement: ${ctx.cameraMovement}` : '',
+    typeof ctx.durationSec === 'number' && ctx.durationSec > 0
+      ? `Duration: ${ctx.durationSec}s`
+      : '',
+    ctx.dialogue ? `Dialogue: ${ctx.dialogue}` : '',
+    ctx.continuityNotes ? `Continuity: ${ctx.continuityNotes}` : '',
+    formatExpandBeatLine('Previous beat', ctx.prevBeat),
+    formatExpandBeatLine('Current beat (intent only)', ctx.currentBeat),
+    formatExpandBeatLine('Next beat', ctx.nextBeat),
+    `Seed motion: ${ctx.seed}`,
+    expandLocaleHint(ctx.locale),
+    'Expand into timed start→end motion only. Beat = intent; neighbors for continuity only.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return runChatCompletion(
+    [
+      { role: 'system', content: VIDEO_EXPAND_SYSTEM },
+      { role: 'user', content: user },
+    ],
+    { temperature: 0.55, max_tokens: 400, model: ctx.model },
+  );
 }

@@ -25,33 +25,38 @@
       {{ emptyHint }}
     </p>
 
-    <div
+    <DqPrefPane
       v-for="(profile, pIdx) in profiles"
       :key="profile.id"
-      class="film-llm-card"
+      class="settings-grouped-form settings-pref-pane-form film-llm-card"
     >
-      <div class="film-llm-card__head">
-        <DqInput
-          :model-value="profile.label"
-          size="sm"
-          class="film-llm-card__title"
-          :placeholder="$tt('settings.llmProviderNamePh')"
-          @update:model-value="(v: string) => (profile.label = v)"
-        />
-        <div class="film-llm-card__toggle">
-          <span>{{ $tt('settings.llmEnabled') }}</span>
-          <DqSwitch v-model="profile.enabled" size="sm" />
+      <div class="settings-group-heading">
+        <div class="settings-group-heading__identity">
+          <h3>{{ profile.label || title }}</h3>
+          <p>{{ vendorLabel(profile.vendor) }} · {{ profile.id }}</p>
         </div>
         <DqButton
           size="sm"
-          type="danger"
+          type="text"
+          class="settings-group-heading__delete"
+          :aria-label="`${$tt('settings.llmRemoveProvider')} ${profile.label}`"
           @click="emit('remove-profile', pIdx)"
         >
           {{ $tt('settings.llmRemoveProvider') }}
         </DqButton>
       </div>
-
-      <DqPrefPane class="settings-grouped-form settings-pref-pane-form">
+      <div class="film-llm-card__connection">
+        <DqPrefRow :label="$tt('settings.llmProviderName')">
+          <DqInput
+            :model-value="profile.label"
+            size="sm"
+            :placeholder="$tt('settings.llmProviderNamePh')"
+            @update:model-value="(v: string) => (profile.label = v)"
+          />
+        </DqPrefRow>
+        <DqPrefRow :label="$tt('settings.llmEnabled')">
+          <DqSwitch v-model="profile.enabled" size="sm" />
+        </DqPrefRow>
         <DqPrefRow :label="$tt('settings.genPreset')">
           <code class="film-page__path">{{ vendorLabel(profile.vendor) }}</code>
         </DqPrefRow>
@@ -70,11 +75,14 @@
             :placeholder="$tt('settings.apiKeyPh')"
           />
         </DqPrefRow>
-      </DqPrefPane>
+      </div>
 
       <div class="film-llm-models">
         <div class="film-llm-models__head">
-          <span>{{ $tt('settings.llmModels') }}</span>
+          <div class="film-llm-models__copy">
+            <span>{{ $tt('settings.llmModels') }}</span>
+            <p class="settings-panel__hint">{{ $tt('settings.genSelectModelsHint') }}</p>
+          </div>
           <DqButton
             size="sm"
             type="text"
@@ -86,7 +94,6 @@
         </div>
 
         <p v-if="refreshError(profile.id)" class="settings-panel__error">{{ refreshError(profile.id) }}</p>
-        <p class="settings-panel__hint">{{ $tt('settings.genSelectModelsHint') }}</p>
 
         <div v-if="modelChoices(profile).length" class="film-llm-catalog">
           <div
@@ -109,7 +116,7 @@
         </div>
         <p v-else class="settings-panel__hint">{{ $tt('settings.llmModelsEmpty') }}</p>
       </div>
-    </div>
+    </DqPrefPane>
   </div>
 </template>
 

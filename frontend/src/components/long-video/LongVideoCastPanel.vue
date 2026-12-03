@@ -1,42 +1,5 @@
 <template>
-  <section class="lv-cast-workshop lv-section">
-    <div v-if="scriptSourceLabel || characters.length" class="lv-cast-workshop__source">
-      <span v-if="scriptSourceLabel" class="lv-cast-workshop__source-text">{{ scriptSourceLabel }}</span>
-      <div class="lv-cast-workshop__source-actions">
-        <div
-          v-if="characters.length && totalLookCount > 0"
-          class="lv-cast-workshop__progress"
-          :title="$tt('video.longVideoCastReadyStat', { ready: readyPortraitCount, total: totalLookCount })"
-        >
-          <div class="lv-cast-workshop__progress-track">
-            <div
-              class="lv-cast-workshop__progress-fill"
-              :style="{ width: `${Math.round((readyPortraitCount / totalLookCount) * 100)}%` }"
-            />
-          </div>
-          <span class="lv-cast-workshop__stat">
-            {{ $tt('video.longVideoCastReadyStat', { ready: readyPortraitCount, total: totalLookCount }) }}
-          </span>
-        </div>
-        <DqButton
-          v-if="missingPortraitCount > 0"
-          size="sm"
-          type="default"
-          :loading="batchGenerating"
-          :disabled="batchGenerating || portraitGeneratingKey != null"
-          @click="emit('batch-generate-portraits')"
-        >
-          {{ $tt('video.longVideoCastPortraitBatch', { n: missingPortraitCount }) }}
-        </DqButton>
-        <DqButton v-if="canImport" type="text" size="sm" @click="importFromAnchor">
-          {{ $tt('video.longVideoCastImportFromAnchor') }}
-        </DqButton>
-        <DqButton v-if="scriptSourceLabel" size="sm" type="text" @click="emit('go-to-script')">
-          {{ $tt('video.longVideoCastEditScript') }}
-        </DqButton>
-      </div>
-    </div>
-
+  <section class="lv-cast-workshop lv-section" :style="projectAspectStyle">
     <div v-if="!characters.length" class="lv-cast-workshop__empty">
       <div class="lv-cast-workshop__empty-card">
         <p class="lv-cast-workshop__empty-text">{{ $tt('video.longVideoCastRosterEmpty') }}</p>
@@ -67,10 +30,17 @@
           <div class="lv-cast-workshop__char-info">
             <span class="lv-cast-workshop__char-name">{{ ch.name.trim() || $tt('video.longVideoCastNewCharacterName') }}</span>
             <span class="lv-cast-workshop__char-meta">
-              <template v-if="projectBoundVersion(ch)">
-                {{ $tt('video.longVideoEpisodeBoundCharacterVersion', { v: projectBoundVersion(ch) }) }}
-                ·
-              </template>
+              <span
+                v-if="seriesLinked"
+                class="lv-cast-workshop__source-badge"
+                :class="characterSource(ch) === 'series' ? 'is-series' : 'is-episode'"
+              >
+                {{
+                  characterSource(ch) === 'series'
+                    ? $tt('video.longVideoCastSourceSeries')
+                    : $tt('video.longVideoCastSourceEpisode')
+                }}
+              </span>
               {{ $tt('video.longVideoCastLookCount', { n: ch.looks.length }) }}
               ·
               {{ $tt('video.longVideoCastCharReady', { n: portraitCountForCharacter(ch) }) }}
@@ -109,19 +79,20 @@
                 :model-value="selectedCharacter.name"
                 size="sm"
                 class="lv-cast-workshop__detail-name"
-                :disabled="identityReadOnly || identityLocked"
                 :placeholder="$tt('video.longVideoCastNameExamplePh')"
+                :disabled="identityReadOnly"
                 @update:model-value="onCharacterName(selectedIndex, $event)"
               />
               <div class="lv-cast-workshop__detail-meta">
                 <span
-                  v-if="projectBoundVersion(selectedCharacter)"
-                  class="lv-cast-workshop__detail-chip is-bound-version"
+                  v-if="seriesLinked"
+                  class="lv-cast-workshop__detail-chip"
+                  :class="isSelectedSeriesRef ? 'is-series' : 'is-episode'"
                 >
                   {{
-                    $tt('video.longVideoEpisodeBoundCharacterVersion', {
-                      v: projectBoundVersion(selectedCharacter),
-                    })
+                    isSelectedSeriesRef
+                      ? $tt('video.longVideoCastSourceSeries')
+                      : $tt('video.longVideoCastSourceEpisode')
                   }}
                 </span>
                 <span class="lv-cast-workshop__detail-chip">
@@ -137,75 +108,6 @@
             </div>
           </div>
           <div class="lv-cast-workshop__detail-actions">
-            <div
-              v-if="showLibraryControls"
-              class="lv-cast-workshop__library-controls"
-            >
-              <span
-                class="lv-cast-workshop__status-badge"
-                :class="selectedAssetStatus === 'final' ? 'is-final' : 'is-draft'"
-              >
-                {{
-                  selectedAssetStatus === 'final'
-                    ? $tt('video.longVideoAssetStatusFinal')
-                    : $tt('video.longVideoAssetStatusDraft')
-                }}
-              </span>
-              <template v-if="selectedCharacter.library_entity_id && selectedAssetStatus === 'final'">
-                <label class="lv-cast-workshop__library-version">
-                  <span class="lv-cast-workshop__library-version-label">
-                    {{ $tt('video.longVideoLibraryVersionSelect') }}
-                  </span>
-                  <DqSelect
-                    :model-value="selectedCharacter.library_version ?? ''"
-                    size="sm"
-                    class="lv-cast-workshop__library-version-select"
-                    :loading="libraryVersionsLoading"
-                    :disabled="libraryVersionsLoading || librarySwitching"
-                    @update:model-value="onLibraryVersionSelect"
-                  >
-                    <DqOption
-                      v-for="v in libraryVersions"
-                      :key="v.version"
-                      :label="libraryVersionOptionLabel(v)"
-                      :value="v.version"
-                    />
-                  </DqSelect>
-                </label>
-              </template>
-              <span
-                v-else-if="selectedCharacter.library_version && selectedAssetStatus === 'draft'"
-                class="lv-cast-workshop__based-on"
-              >
-                {{ $tt('video.longVideoAssetStatusBasedOn', { v: selectedCharacter.library_version }) }}
-              </span>
-              <DqButton
-                v-if="selectedAssetStatus === 'draft'"
-                size="sm"
-                type="default"
-                :loading="librarySaving"
-                @click="emit('save-draft', selectedCharacter.id)"
-              >
-                {{ $tt('video.longVideoAssetSaveDraft') }}
-              </DqButton>
-              <DqButton
-                v-if="selectedAssetStatus === 'draft'"
-                size="sm"
-                type="primary"
-                :loading="libraryPublishing"
-                @click="emit('finalize-asset', selectedCharacter.id)"
-              >
-                {{ $tt('video.longVideoAssetFinalize') }}
-              </DqButton>
-              <DqButton
-                v-if="selectedAssetStatus === 'final'"
-                size="sm"
-                type="primary"
-                @click="emit('fork-draft', selectedCharacter.id)"
-              >
-                {{ $tt('video.longVideoAssetForkDraft') }}
-              </DqButton>
-            </div>
             <DqButton
               v-if="canRestoreFromSeries"
               size="sm"
@@ -222,12 +124,19 @@
             >
               {{ $tt('video.longVideoPromoteCharacterToSeries') }}
             </DqButton>
-            <DqButton type="primary" size="sm" @click="addLook(selectedIndex)">
+            <DqButton size="sm" type="default" @click="addLook(selectedIndex)">
               <DqIcon :size="12"><Plus /></DqIcon>
               {{ $tt('video.longVideoCastAddLook') }}
             </DqButton>
+            <DqButton
+              type="primary"
+              size="sm"
+              :loading="saving"
+              @click="emit('save')"
+            >
+              {{ $tt('video.longVideoSaveStepCast') }}
+            </DqButton>
             <DqIconButton
-              v-if="!identityLocked"
               type="text"
               size="sm"
               class="lv-cast-workshop__detail-delete"
@@ -243,13 +152,7 @@
           <div class="lv-cast-workshop__identity-head">
             <h3 class="lv-cast-workshop__identity-title">{{ $tt('video.longVideoCastIdentitySection') }}</h3>
             <p
-              v-if="identityLocked"
-              class="lv-cast-workshop__identity-hint"
-            >
-              {{ $tt('video.longVideoAssetFinalReadOnlyHint') }}
-            </p>
-            <p
-              v-else-if="identityReadOnly"
+              v-if="identityReadOnly"
               class="lv-cast-workshop__identity-hint"
             >
               {{ $tt('video.longVideoIdentityReadOnlyHint') }}
@@ -261,13 +164,12 @@
               {{ $tt('video.longVideoCastVisualIdentityHint') }}
             </p>
           </div>
-          <div class="lv-cast-workshop__identity-grid" :class="{ 'is-readonly': identityReadOnly || identityLocked }">
+          <div class="lv-cast-workshop__identity-form">
             <label class="lv-cast-workshop__field">
               <span class="lv-cast-workshop__field-label">{{ $tt('video.longVideoCastRoleLabel') }}</span>
               <DqSelect
                 :model-value="selectedCharacter.role || 'supporting'"
-                size="sm"
-                :disabled="identityReadOnly || identityLocked"
+                :disabled="identityReadOnly"
                 @update:model-value="onCharacterRole(selectedIndex, $event)"
               >
                 <DqOption :label="$tt('video.longVideoCastRoleProtagonist')" value="protagonist" />
@@ -279,9 +181,8 @@
               <span class="lv-cast-workshop__field-label">{{ $tt('video.longVideoCastAliasesLabel') }}</span>
               <DqInput
                 :model-value="(selectedCharacter.aliases ?? []).join('、')"
-                size="sm"
-                :disabled="identityReadOnly || identityLocked"
                 :placeholder="$tt('video.longVideoCastAliasesPh')"
+                :disabled="identityReadOnly"
                 @update:model-value="onCharacterAliases(selectedIndex, $event)"
               />
             </label>
@@ -289,9 +190,8 @@
               <span class="lv-cast-workshop__field-label">{{ $tt('video.longVideoCastAgeRangeLabel') }}</span>
               <DqInput
                 :model-value="selectedCharacter.age_range || ''"
-                size="sm"
-                :disabled="identityReadOnly || identityLocked"
                 :placeholder="$tt('video.longVideoCastAgeRangePh')"
+                :disabled="identityReadOnly"
                 @update:model-value="onCharacterField(selectedIndex, 'age_range', $event)"
               />
             </label>
@@ -299,9 +199,8 @@
               <span class="lv-cast-workshop__field-label">{{ $tt('video.longVideoCastGenderLabel') }}</span>
               <DqInput
                 :model-value="selectedCharacter.gender_presentation || ''"
-                size="sm"
-                :disabled="identityReadOnly || identityLocked"
                 :placeholder="$tt('video.longVideoCastGenderPh')"
+                :disabled="identityReadOnly"
                 @update:model-value="onCharacterField(selectedIndex, 'gender_presentation', $event)"
               />
             </label>
@@ -309,21 +208,19 @@
               <span class="lv-cast-workshop__field-label">{{ $tt('video.longVideoCastBaselineLabel') }}</span>
               <DqInput
                 :model-value="selectedCharacter.identity_baseline || ''"
-                size="sm"
-                :disabled="identityReadOnly || identityLocked"
                 :placeholder="$tt('video.longVideoCastBaselinePh')"
+                :disabled="identityReadOnly"
                 @update:model-value="onCharacterField(selectedIndex, 'identity_baseline', $event)"
               />
             </label>
             <label class="lv-cast-workshop__field lv-cast-workshop__field--wide">
               <span class="lv-cast-workshop__field-label">{{ $tt('video.longVideoCastVisualIdentityLabel') }}</span>
               <DqInput
-                :model-value="selectedCharacter.visual_identity || selectedCharacter.identity_notes || ''"
+                :model-value="selectedCharacter.visual_identity || ''"
                 type="textarea"
                 :rows="2"
-                size="sm"
-                :disabled="identityReadOnly || identityLocked"
                 :placeholder="$tt('video.longVideoCastVisualIdentityPh')"
+                :disabled="identityReadOnly"
                 @update:model-value="onCharacterField(selectedIndex, 'visual_identity', $event)"
               />
             </label>
@@ -331,9 +228,8 @@
               <span class="lv-cast-workshop__field-label">{{ $tt('video.longVideoCastVoiceMannerLabel') }}</span>
               <DqInput
                 :model-value="selectedCharacter.voice_manner || ''"
-                size="sm"
-                :disabled="identityReadOnly || identityLocked"
                 :placeholder="$tt('video.longVideoCastVoiceMannerPh')"
+                :disabled="identityReadOnly"
                 @update:model-value="onCharacterField(selectedIndex, 'voice_manner', $event)"
               />
             </label>
@@ -343,9 +239,8 @@
                 :model-value="selectedCharacter.performance_notes || ''"
                 type="textarea"
                 :rows="2"
-                size="sm"
-                :disabled="identityReadOnly || identityLocked"
                 :placeholder="$tt('video.longVideoCastPerformanceNotesPh')"
+                :disabled="identityReadOnly"
                 @update:model-value="onCharacterField(selectedIndex, 'performance_notes', $event)"
               />
             </label>
@@ -381,19 +276,6 @@
                 />
                 <div v-else class="lv-cast-workshop__look-portrait-empty">
                   <DqIcon :size="22"><PictureFilled /></DqIcon>
-                  <span>{{ identityAngleLabel(angle) }}</span>
-                </div>
-                <div class="lv-cast-workshop__look-badges">
-                  <span
-                    class="lv-cast-workshop__look-badge"
-                    :class="identityAssetId(selectedCharacter, angle) ? 'is-ready' : 'is-pending'"
-                  >
-                    {{
-                      angle === 'front'
-                        ? $tt('video.longVideoCastIdentityMaster')
-                        : identityAngleLabel(angle)
-                    }}
-                  </span>
                 </div>
                 <div
                   v-if="portraitGeneratingKey === identityKey(selectedIndex, angle)"
@@ -402,41 +284,53 @@
                 >
                   <DqIcon :size="20"><Loading /></DqIcon>
                 </div>
-              </div>
-              <footer class="lv-cast-workshop__look-foot">
-                <DqButton
-                  v-if="!identityLocked && !identityReadOnly"
-                  size="sm"
-                  type="primary"
-                  :loading="portraitGeneratingKey === identityKey(selectedIndex, angle)"
-                  :disabled="batchGenerating || portraitGeneratingKey != null || (angle !== 'front' && !identityAssetId(selectedCharacter, 'front'))"
-                  @click="emit('generate-identity-angle', selectedIndex, angle)"
+                <div
+                  v-if="!identityReadOnly"
+                  class="lv-cast-workshop__look-portrait-overlay"
                 >
+                  <button
+                    type="button"
+                    class="lv-cast-workshop__look-overlay-btn"
+                    :disabled="batchGenerating || portraitGeneratingKey != null"
+                    @click="emit('pick-identity-gallery', selectedIndex, angle)"
+                  >
+                    {{ $tt('video.longVideoCastPortraitImport') }}
+                  </button>
+                  <button
+                    v-if="identityAssetId(selectedCharacter, angle)"
+                    type="button"
+                    class="lv-cast-workshop__look-overlay-btn lv-cast-workshop__look-overlay-btn--danger"
+                    :disabled="batchGenerating || portraitGeneratingKey != null"
+                    @click="emit('clear-identity-view', selectedIndex, angle)"
+                  >
+                    {{ $tt('video.longVideoClearShort') }}
+                  </button>
+                </div>
+              </div>
+              <div class="lv-cast-workshop__identity-meta">
+                <span class="lv-cast-workshop__identity-angle">
                   {{
                     angle === 'front'
-                      ? $tt('video.longVideoCastIdentityGenerateFront')
-                      : $tt('video.longVideoCastIdentityGenerateFromFront')
+                      ? $tt('video.longVideoCastIdentityMaster')
+                      : identityAngleLabel(angle)
                   }}
-                </DqButton>
-                <DqButton
-                  v-if="!identityLocked && !identityReadOnly && !identityAssetId(selectedCharacter, angle)"
-                  size="sm"
-                  type="default"
-                  :disabled="batchGenerating || portraitGeneratingKey != null"
-                  @click="emit('pick-identity-gallery', selectedIndex, angle)"
-                >
-                  {{ $tt('video.longVideoCastPortraitImport') }}
-                </DqButton>
-                <DqButton
-                  v-if="!identityLocked && !identityReadOnly && identityAssetId(selectedCharacter, angle)"
-                  size="sm"
-                  type="text"
-                  :disabled="batchGenerating || portraitGeneratingKey != null"
-                  @click="emit('clear-identity-view', selectedIndex, angle)"
-                >
-                  {{ $tt('video.longVideoClearShort') }}
-                </DqButton>
-              </footer>
+                </span>
+                <div class="lv-cast-workshop__look-foot">
+                  <DqButton
+                    size="sm"
+                    type="primary"
+                    :loading="portraitGeneratingKey === identityKey(selectedIndex, angle)"
+                    :disabled="identityReadOnly || batchGenerating || portraitGeneratingKey != null || (angle !== 'front' && !identityAssetId(selectedCharacter, 'front'))"
+                    @click="emit('generate-identity-angle', selectedIndex, angle)"
+                  >
+                    {{
+                      angle === 'front'
+                        ? $tt('video.longVideoCastIdentityGenerateFront')
+                        : $tt('video.longVideoCastIdentityGenerateFromFront')
+                    }}
+                  </DqButton>
+                </div>
+              </div>
             </article>
           </div>
         </section>
@@ -451,7 +345,10 @@
             v-for="(lk, li) in selectedCharacter.looks"
             :key="lk.id"
             class="lv-cast-workshop__look-card"
-            :class="{ 'lv-cast-workshop__look-card--ready': Boolean(wardrobeRefId(lk)) }"
+            :class="{
+              'lv-cast-workshop__look-card--ready': Boolean(wardrobeRefId(lk)),
+              'lv-cast-workshop__look-card--series': isSeriesLook(selectedCharacter, lk.id),
+            }"
           >
             <div
               class="lv-cast-workshop__look-portrait"
@@ -463,6 +360,18 @@
                 <span>{{ $tt('video.longVideoCastWardrobeMissing') }}</span>
               </div>
               <div class="lv-cast-workshop__look-badges">
+                <span
+                  v-if="isSeriesLook(selectedCharacter, lk.id)"
+                  class="lv-cast-workshop__look-badge is-series"
+                >
+                  {{ $tt('video.longVideoCastLookSourceSeries') }}
+                </span>
+                <span
+                  v-else-if="isSelectedSeriesRef"
+                  class="lv-cast-workshop__look-badge is-episode"
+                >
+                  {{ $tt('video.longVideoCastLookSourceEpisode') }}
+                </span>
                 <span
                   class="lv-cast-workshop__look-badge"
                   :class="wardrobeRefId(lk) ? 'is-ready' : 'is-pending'"
@@ -481,7 +390,7 @@
                 <DqIcon :size="20"><Loading /></DqIcon>
               </div>
               <div
-                v-if="wardrobeRefId(lk) && !isLookLocked(lk)"
+                v-if="!isSeriesLook(selectedCharacter, lk.id)"
                 class="lv-cast-workshop__look-portrait-overlay"
               >
                 <button
@@ -493,6 +402,7 @@
                   {{ $tt('video.longVideoCastPortraitImport') }}
                 </button>
                 <button
+                  v-if="wardrobeRefId(lk)"
                   type="button"
                   class="lv-cast-workshop__look-overlay-btn lv-cast-workshop__look-overlay-btn--danger"
                   :disabled="batchGenerating || portraitGeneratingKey != null"
@@ -508,10 +418,9 @@
                 <span class="lv-cast-workshop__field-label">{{ $tt('video.longVideoCastLookLabelPh') }}</span>
                 <DqInput
                   :model-value="lk.label"
-                  size="sm"
                   class="lv-cast-workshop__look-label"
-                  :disabled="isLookLocked(lk)"
                   :placeholder="$tt('video.longVideoCastLookLabelExamplePh')"
+                  :disabled="isSeriesLook(selectedCharacter, lk.id)"
                   @update:model-value="onLookLabel(selectedIndex, li, $event)"
                 />
               </label>
@@ -521,10 +430,9 @@
                   :model-value="lk.body"
                   type="textarea"
                   :rows="3"
-                  size="sm"
                   class="lv-cast-workshop__look-desc"
-                  :disabled="isLookLocked(lk)"
                   :placeholder="$tt('video.longVideoCastLookBodyExamplePh')"
+                  :disabled="isSeriesLook(selectedCharacter, lk.id)"
                   @update:model-value="onLookBody(selectedIndex, li, $event)"
                 />
               </label>
@@ -534,10 +442,9 @@
                   :model-value="lk.vision_description || ''"
                   type="textarea"
                   :rows="2"
-                  size="sm"
                   class="lv-cast-workshop__look-vision"
-                  :disabled="isLookLocked(lk)"
                   :placeholder="$tt('video.longVideoCastVisionDescriptionExamplePh')"
+                  :disabled="isSeriesLook(selectedCharacter, lk.id)"
                   @update:model-value="onLookVisionDescription(selectedIndex, li, $event)"
                 />
               </label>
@@ -545,10 +452,9 @@
                 <span class="lv-cast-workshop__field-label">{{ $tt('video.longVideoCastLoraLabel') }}</span>
                 <DqSelect
                   :model-value="lk.lora_id || ''"
-                  size="sm"
                   clearable
                   class="lv-cast-workshop__lora-select"
-                  :disabled="isLookLocked(lk)"
+                  :disabled="isSeriesLook(selectedCharacter, lk.id)"
                   @update:model-value="onLookLora(selectedIndex, li, $event)"
                 >
                   <DqOption :label="$tt('video.longVideoCastLoraNone')" value="" />
@@ -563,71 +469,44 @@
             </div>
 
             <footer class="lv-cast-workshop__look-foot">
-              <span
-                v-if="showLibraryControls"
-                class="lv-cast-workshop__look-status"
-                :class="isLookLocked(lk) ? 'is-final' : 'is-draft'"
-              >
-                {{
-                  isLookLocked(lk)
-                    ? $tt('video.longVideoAssetStatusFinal')
-                    : $tt('video.longVideoAssetStatusDraft')
-                }}
-              </span>
-              <DqButton
-                v-if="!isLookLocked(lk)"
-                size="sm"
-                type="primary"
-                :loading="portraitGeneratingKey === portraitKey(selectedIndex, li)"
-                :disabled="batchGenerating || portraitGeneratingKey != null"
-                @click="emit('generate-portrait', selectedIndex, li)"
-              >
-                {{ $tt('video.longVideoCastWardrobeGenerate') }}
-              </DqButton>
-              <DqButton
-                v-if="!isLookLocked(lk) && !wardrobeRefId(lk)"
-                size="sm"
-                type="default"
-                :disabled="batchGenerating || portraitGeneratingKey != null"
-                @click="emit('pick-portrait-gallery', selectedIndex, li)"
-              >
-                {{ $tt('video.longVideoCastPortraitImport') }}
-              </DqButton>
-              <DqButton
-                v-if="!isLookLocked(lk) && wardrobeRefId(lk)"
-                size="sm"
-                type="text"
-                :loading="visionBackfillKey === portraitKey(selectedIndex, li)"
-                @click="emit('vision-backfill', selectedIndex, li)"
-              >
-                {{ $tt('video.longVideoCastVisionBackfill') }}
-              </DqButton>
-              <DqButton
-                v-if="showLibraryControls && !isLookLocked(lk)"
-                size="sm"
-                type="default"
-                @click="emit('finalize-look', selectedCharacter.id, lk.id)"
-              >
-                {{ $tt('video.longVideoAssetFinalizeLook') }}
-              </DqButton>
-              <DqButton
-                v-if="canPromoteLook(selectedCharacter.id, lk.id)"
-                size="sm"
-                type="text"
-                @click="emit('promote-look-to-series', selectedCharacter.id, lk.id)"
-              >
-                {{ $tt('video.longVideoPromoteLookToSeries') }}
-              </DqButton>
-              <DqIconButton
-                v-if="selectedCharacter.looks.length > 1 && !isLookLocked(lk)"
-                type="text"
-                size="sm"
-                class="lv-cast-workshop__look-remove"
-                :label="$tt('common.delete')"
-                @click="removeLook(selectedIndex, li)"
-              >
-                <DqIcon :size="12"><Close /></DqIcon>
-              </DqIconButton>
+              <template v-if="!isSeriesLook(selectedCharacter, lk.id)">
+                <DqButton
+                  size="sm"
+                  type="primary"
+                  :loading="portraitGeneratingKey === portraitKey(selectedIndex, li)"
+                  :disabled="batchGenerating || portraitGeneratingKey != null"
+                  @click="emit('generate-portrait', selectedIndex, li)"
+                >
+                  {{ $tt('video.longVideoCastWardrobeGenerate') }}
+                </DqButton>
+                <DqButton
+                  v-if="wardrobeRefId(lk)"
+                  size="sm"
+                  type="text"
+                  :loading="visionBackfillKey === portraitKey(selectedIndex, li)"
+                  @click="emit('vision-backfill', selectedIndex, li)"
+                >
+                  {{ $tt('video.longVideoCastVisionBackfill') }}
+                </DqButton>
+                <DqButton
+                  v-if="canPromoteLook(selectedCharacter, lk.id)"
+                  size="sm"
+                  type="text"
+                  @click="emit('promote-look-to-series', selectedCharacter.id, lk.id)"
+                >
+                  {{ $tt('video.longVideoPromoteLookToSeries') }}
+                </DqButton>
+                <DqIconButton
+                  v-if="canRemoveLook(selectedCharacter, li)"
+                  type="text"
+                  size="sm"
+                  class="lv-cast-workshop__look-remove"
+                  :label="$tt('common.delete')"
+                  @click="removeLook(selectedIndex, li)"
+                >
+                  <DqIcon :size="12"><Close /></DqIcon>
+                </DqIconButton>
+              </template>
             </footer>
             <LongVideoEntityRelatedTasks
               v-if="projectId"
@@ -636,9 +515,17 @@
               :match="{ cast_character_id: selectedCharacter.id, cast_look_id: lk.id }"
               :label="$tt('video.longVideoRelatedTasksPortrait')"
               :refresh-token="portraitGeneratingKey"
+              @retry="emit('generate-portrait', selectedIndex, li)"
             />
           </article>
         </div>
+      <section v-if="selectedCharacter && selectedCharacterDesigns.length" class="lv-director-designs">
+        <h3>{{ locale.startsWith('zh') ? '导演视觉设计 · 只读' : 'Director visual design · read-only' }}</h3>
+        <details v-for="design in selectedCharacterDesigns" :key="design.design_id"><summary>{{ design.design_id }}</summary>
+          <p v-if="design.visual_identity">{{ design.visual_identity }}</p><p v-if="design.hair">{{ design.hair }}</p>
+          <p v-if="design.wardrobe">{{ design.wardrobe }}</p><p v-if="design.accessories">{{ design.accessories }}</p>
+        </details>
+      </section>
       </div>
     </div>
 
@@ -653,16 +540,11 @@ import LongVideoEntityRelatedTasks from './LongVideoEntityRelatedTasks.vue';
 import { api } from '@/utils/api';
 import type {
   CharacterIdentityAngle,
-  LibraryEntityVersion,
+  EpisodeCastSource,
   LongVideoCastRole,
   LongVideoCharacter,
   LongVideoCharacterLook,
 } from '@/types';
-import {
-  characterAssetStatus,
-  characterLookStatus,
-  libraryVersionStatus,
-} from '@/utils/longVideoLibrary';
 import {
   CHARACTER_IDENTITY_ANGLES,
   characterVisualIdentity,
@@ -671,44 +553,41 @@ import {
   identityViewAssetId,
   lookWardrobeRefId,
   looksMissingPortrait,
-  parseCharacterRosterFromAnchor,
+  projectReferencePixels,
 } from '@/utils/longVideoProject';
+type CastPanelCharacter = LongVideoCharacter & {
+  source?: EpisodeCastSource;
+  series_look_ids?: string[];
+};
 
 const props = defineProps<{
-  characters: LongVideoCharacter[];
-  characterAnchor?: string;
-  scriptSynopsis?: string;
-  scriptParsed?: boolean;
+  characters: CastPanelCharacter[];
+  visualDesigns?: Array<Extract<NonNullable<import('@/types').ScriptPipeline['visual_designs']>, unknown[]>[number]>;
   projectId?: string;
   compatibleLoras?: Record<string, unknown>[];
   portraitGeneratingKey?: string | null;
   visionBackfillKey?: string | null;
   batchGenerating?: boolean;
+  saving?: boolean;
   seriesLinked?: boolean;
-  canRestoreFromSeries?: boolean;
-  /** Episode-only character ids eligible for「升级角色到项目」. */
-  promotableCharacterIds?: string[];
-  /** Per-character episode-only look ids for「升级此装扮到项目」. */
-  promotableLookIds?: Record<string, string[]>;
-  /** Characters that exist only on this episode (identity fully editable). */
-  episodeOnlyCharacterIds?: string[];
-  /** Project page: show library version select / publish. */
-  showLibraryControls?: boolean;
-  libraryPublishing?: boolean;
-  librarySaving?: boolean;
-  librarySwitching?: boolean;
+  /** Project output_size — portrait / wardrobe previews match storyboard ratio. */
+  outputSize?: string;
 }>();
+
+const projectAspectStyle = computed(() => {
+  const { width, height } = projectReferencePixels(props.outputSize);
+  return {
+    '--lv-project-aspect': `${width} / ${height}`,
+    '--lv-project-aspect-number': (width / height).toFixed(6),
+  };
+});
 
 const emit = defineEmits<{
   (e: 'update:characters', value: LongVideoCharacter[]): void;
+  (e: 'save'): void;
   (e: 'restore-series-master', characterId?: string): void;
   (e: 'promote-to-series', characterId: string): void;
   (e: 'promote-look-to-series', characterId: string, lookId: string): void;
-  (e: 'switch-library-version', characterId: string, version: number): void;
-  (e: 'save-draft', characterId: string): void;
-  (e: 'finalize-asset', characterId: string): void;
-  (e: 'finalize-look', characterId: string, lookId: string): void;
-  (e: 'fork-draft', characterId: string): void;
   (e: 'generate-identity-front', characterIndex: number): void;
   (e: 'generate-identity-angle', characterIndex: number, angle: CharacterIdentityAngle): void;
   (e: 'pick-identity-gallery', characterIndex: number, angle: CharacterIdentityAngle): void;
@@ -717,18 +596,7 @@ const emit = defineEmits<{
   (e: 'pick-portrait-gallery', characterIndex: number, lookIndex: number): void;
   (e: 'clear-portrait', characterIndex: number, lookIndex: number): void;
   (e: 'vision-backfill', characterIndex: number, lookIndex: number): void;
-  (e: 'batch-generate-portraits'): void;
-  (e: 'go-to-script'): void;
-  (e: 'import-style-anchor', value: string): void;
 }>();
-
-const showLibraryControls = computed(() => Boolean(props.showLibraryControls));
-const libraryPublishing = computed(() => Boolean(props.libraryPublishing));
-const librarySaving = computed(() => Boolean(props.librarySaving));
-const librarySwitching = computed(() => Boolean(props.librarySwitching));
-
-const libraryVersions = ref<LibraryEntityVersion[]>([]);
-const libraryVersionsLoading = ref(false);
 
 const seriesLinked = computed(() => Boolean(props.seriesLinked));
 
@@ -738,16 +606,6 @@ const selectedIndex = ref(0);
 
 const compatibleLoras = computed(() => props.compatibleLoras ?? []);
 const identityAngles = CHARACTER_IDENTITY_ANGLES;
-const missingPortraitCount = computed(() => looksMissingPortrait(props.characters).length);
-const totalLookCount = computed(() =>
-  props.characters.reduce((sum, ch) => sum + ch.looks.length, 0),
-);
-const readyPortraitCount = computed(() =>
-  props.characters.reduce(
-    (sum, ch) => sum + ch.looks.filter((lk) => Boolean(lookWardrobeRefId(lk))).length,
-    0,
-  ),
-);
 
 function wardrobeRefId(lk: LongVideoCharacterLook): string | undefined {
   return lookWardrobeRefId(lk);
@@ -773,133 +631,45 @@ function identityAngleLabel(angle: CharacterIdentityAngle): string {
 }
 
 const selectedCharacter = computed(() => props.characters[selectedIndex.value] ?? null);
+const selectedCharacterDesigns = computed(() => (props.visualDesigns ?? []).filter((design) => design.entity_id === selectedCharacter.value?.id || selectedCharacter.value?.looks.some((look) => look.id === design.look_id)));
 
-const selectedAssetStatus = computed(() =>
-  selectedCharacter.value ? characterAssetStatus(selectedCharacter.value) : 'draft',
-);
-
-/** Project page: finalized character version locks identity (looks may still be added). */
-const identityLocked = computed(
-  () => showLibraryControls.value && selectedAssetStatus.value === 'final',
-);
-
-function isLookLocked(look: LongVideoCharacterLook): boolean {
-  if (!showLibraryControls.value) return false;
-  return characterLookStatus(look) === 'final';
+function characterSource(ch: CastPanelCharacter | null | undefined): EpisodeCastSource {
+  return ch?.source === 'series' ? 'series' : 'episode';
 }
 
-const isSelectedEpisodeOnly = computed(() => {
-  const id = selectedCharacter.value?.id;
-  if (!id) return false;
-  return (props.episodeOnlyCharacterIds ?? props.promotableCharacterIds ?? []).includes(id);
-});
-
-/** Project-linked character on episode page: identity is read-only. */
-const identityReadOnly = computed(
-  () =>
-    seriesLinked.value
-    && Boolean(selectedCharacter.value)
-    && !isSelectedEpisodeOnly.value,
-);
-
-/** Bound project character version on episode page (read-only badge). */
-function projectBoundVersion(ch: LongVideoCharacter | null | undefined): number | null {
-  if (!ch || !seriesLinked.value || showLibraryControls.value) return null;
-  if ((props.episodeOnlyCharacterIds ?? props.promotableCharacterIds ?? []).includes(ch.id)) {
-    return null;
-  }
-  const v = ch.library_version;
-  return typeof v === 'number' && v > 0 ? v : null;
+function seriesLookIds(ch: CastPanelCharacter | null | undefined): string[] {
+  return ch?.series_look_ids ?? [];
 }
+
+function isSeriesLook(ch: CastPanelCharacter | null | undefined, lookId: string): boolean {
+  return seriesLookIds(ch).includes(lookId);
+}
+
+const isSelectedSeriesRef = computed(() => characterSource(selectedCharacter.value) === 'series');
+const identityReadOnly = computed(() => seriesLinked.value && isSelectedSeriesRef.value);
 
 const canPromoteSelectedToSeries = computed(() => {
-  const id = selectedCharacter.value?.id;
-  if (!id || !seriesLinked.value) return false;
-  return (props.promotableCharacterIds ?? []).includes(id);
+  if (!seriesLinked.value || !selectedCharacter.value) return false;
+  return characterSource(selectedCharacter.value) === 'episode';
 });
 
-const canRestoreFromSeries = computed(
-  () =>
-    seriesLinked.value
-    && Boolean(props.canRestoreFromSeries)
-    && Boolean(selectedCharacter.value)
-    && !isSelectedEpisodeOnly.value,
-);
-
-function canPromoteLook(characterId: string, lookId: string): boolean {
-  if (!seriesLinked.value) return false;
-  return (props.promotableLookIds?.[characterId] ?? []).includes(lookId);
-}
-
-function libraryVersionOptionLabel(v: LibraryEntityVersion): string {
-  const status = libraryVersionStatus(v);
-  const statusLabel =
-    status === 'final'
-      ? $tt('video.longVideoAssetStatusFinal')
-      : $tt('video.longVideoAssetStatusDraft');
-  const current = selectedCharacter.value?.library_version;
-  if (current === v.version) {
-    return $tt('video.longVideoLibraryVersionOptionCurrent', {
-      v: v.version,
-      status: statusLabel,
-    });
-  }
-  return $tt('video.longVideoLibraryVersionOption', { v: v.version, status: statusLabel });
-}
-
-async function loadLibraryVersions(entityId: string | undefined) {
-  if (!showLibraryControls.value || !entityId) {
-    libraryVersions.value = [];
-    return;
-  }
-  libraryVersionsLoading.value = true;
-  try {
-    libraryVersions.value = await api.library.listCharacterVersions(entityId);
-  } catch {
-    libraryVersions.value = [];
-  } finally {
-    libraryVersionsLoading.value = false;
-  }
-}
-
-function onLibraryVersionSelect(value: unknown) {
+const canRestoreFromSeries = computed(() => {
+  if (!seriesLinked.value || !isSelectedSeriesRef.value || !selectedCharacter.value) return false;
   const ch = selectedCharacter.value;
-  const version = Number(value);
-  if (!ch?.library_entity_id || !Number.isFinite(version) || version <= 0) return;
-  if (version === ch.library_version) return;
-  emit('switch-library-version', ch.id, version);
-}
-
-watch(
-  () => [showLibraryControls.value, selectedCharacter.value?.library_entity_id, selectedCharacter.value?.library_version] as const,
-  ([enabled, entityId]) => {
-    if (!enabled) {
-      libraryVersions.value = [];
-      return;
-    }
-    void loadLibraryVersions(entityId);
-  },
-  { immediate: true },
-);
-
-const scriptSourceLabel = computed(() => {
-  if (!props.scriptParsed) return '';
-  const n = props.characters.length;
-  const looks = totalLookCount.value;
-  if (n > 0) {
-    return $tt('video.longVideoCastFromScript', { n, looks });
-  }
-  const syn = props.scriptSynopsis?.trim();
-  if (syn) {
-    const short = syn.length > 48 ? `${syn.slice(0, 48)}…` : syn;
-    return $tt('video.longVideoCastFromScriptSynopsis', { text: short });
-  }
-  return $tt('video.longVideoCastFromScriptEmpty');
+  return ch.looks.some((lk) => !isSeriesLook(ch, lk.id));
 });
 
-const canImport = computed(
-  () => Boolean(props.characterAnchor?.trim()) && props.characters.length === 0,
-);
+function canPromoteLook(ch: CastPanelCharacter, lookId: string): boolean {
+  if (!seriesLinked.value || characterSource(ch) !== 'series') return false;
+  return !isSeriesLook(ch, lookId);
+}
+
+function canRemoveLook(ch: CastPanelCharacter, lookIndex: number): boolean {
+  const lk = ch.looks[lookIndex];
+  if (!lk || isSeriesLook(ch, lk.id)) return false;
+  if (characterSource(ch) === 'series') return true;
+  return ch.looks.length > 1;
+}
 
 watch(
   () => props.characters.length,
@@ -962,23 +732,15 @@ function onAddCharacter() {
   selectedIndex.value = next.length - 1;
 }
 
-function importFromAnchor() {
-  const anchor = props.characterAnchor?.trim();
-  if (!anchor) return;
-  const parsed = parseCharacterRosterFromAnchor(anchor, loc());
-  if (!parsed.characters.length) return;
-  if (parsed.styleAnchor.trim()) {
-    emit('import-style-anchor', parsed.styleAnchor);
-  }
-  emitCharacters(parsed.characters);
-  selectedIndex.value = 0;
-}
-
 function onCharacterName(index: number, name: string) {
+  const ch = props.characters[index];
+  if (!ch || (seriesLinked.value && characterSource(ch) === 'series')) return;
   emitCharacters(props.characters.map((c, i) => (i === index ? { ...c, name } : c)));
 }
 
 function onCharacterRole(index: number, value: string | number | boolean) {
+  const ch = props.characters[index];
+  if (!ch || (seriesLinked.value && characterSource(ch) === 'series')) return;
   const role = String(value || 'supporting') as LongVideoCastRole;
   const nextRole: LongVideoCastRole =
     role === 'protagonist' || role === 'supporting' || role === 'extra' ? role : 'supporting';
@@ -986,6 +748,8 @@ function onCharacterRole(index: number, value: string | number | boolean) {
 }
 
 function onCharacterAliases(index: number, raw: string) {
+  const ch = props.characters[index];
+  if (!ch || (seriesLinked.value && characterSource(ch) === 'series')) return;
   const aliases = String(raw || '')
     .split(/[,，、;/|]+/)
     .map((s) => s.trim())
@@ -1008,14 +772,13 @@ function onCharacterField(
     | 'performance_notes',
   raw: string,
 ) {
+  const ch = props.characters[index];
+  if (!ch || (seriesLinked.value && characterSource(ch) === 'series')) return;
   const trimmed = String(raw || '').trim();
   emitCharacters(
     props.characters.map((c, i) => {
       if (i !== index) return c;
       const next = { ...c, [key]: trimmed || undefined };
-      if (key === 'visual_identity' && trimmed) {
-        delete next.identity_notes;
-      }
       return next;
     }),
   );
@@ -1028,6 +791,9 @@ function removeCharacter(index: number) {
 }
 
 function onLookLabel(ci: number, li: number, label: string) {
+  const ch = props.characters[ci];
+  const look = ch?.looks[li];
+  if (!ch || !look || isSeriesLook(ch, look.id)) return;
   emitCharacters(
     props.characters.map((c, i) =>
       i !== ci ? c : { ...c, looks: c.looks.map((lk, j) => (j === li ? { ...lk, label } : lk)) },
@@ -1036,6 +802,9 @@ function onLookLabel(ci: number, li: number, label: string) {
 }
 
 function onLookBody(ci: number, li: number, body: string) {
+  const ch = props.characters[ci];
+  const look = ch?.looks[li];
+  if (!ch || !look || isSeriesLook(ch, look.id)) return;
   emitCharacters(
     props.characters.map((c, i) =>
       i !== ci ? c : { ...c, looks: c.looks.map((lk, j) => (j === li ? { ...lk, body } : lk)) },
@@ -1044,6 +813,9 @@ function onLookBody(ci: number, li: number, body: string) {
 }
 
 function onLookVisionDescription(ci: number, li: number, visionDescription: string) {
+  const ch = props.characters[ci];
+  const look = ch?.looks[li];
+  if (!ch || !look || isSeriesLook(ch, look.id)) return;
   const trimmed = visionDescription.trim();
   emitCharacters(
     props.characters.map((c, i) =>
@@ -1063,6 +835,9 @@ function onLookVisionDescription(ci: number, li: number, visionDescription: stri
 }
 
 function onLookLora(ci: number, li: number, loraId: string | number | boolean) {
+  const ch = props.characters[ci];
+  const look = ch?.looks[li];
+  if (!ch || !look || isSeriesLook(ch, look.id)) return;
   const id = String(loraId || '').trim() || undefined;
   emitCharacters(
     props.characters.map((c, i) =>
@@ -1086,6 +861,8 @@ function addLook(ci: number) {
 }
 
 function removeLook(ci: number, li: number) {
+  const ch = props.characters[ci];
+  if (!ch || !canRemoveLook(ch, li)) return;
   emitCharacters(
     props.characters.map((c, i) => {
       if (i !== ci) return c;
@@ -1104,77 +881,8 @@ function removeLook(ci: number, li: number) {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 16px 16px;
   width: 100%;
   box-sizing: border-box;
-}
-
-.lv-cast-workshop__source {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-bottom: 10px;
-  border-bottom: 0.5px solid var(--dq-border-subtle);
-}
-
-.lv-cast-workshop__source-text {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--dq-font-size-caption);
-  color: var(--dq-label-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lv-cast-workshop__source-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.lv-cast-workshop__progress {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 140px;
-}
-
-.lv-cast-workshop__progress-track {
-  width: 72px;
-  height: 5px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--dq-fill-control) 70%, transparent);
-}
-
-.lv-cast-workshop__progress-fill {
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--dq-accent) 85%, white),
-    var(--dq-accent)
-  );
-  transition: width 0.25s ease;
-}
-
-.lv-cast-workshop__stat {
-  font-size: var(--dq-font-size-caption);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  padding: 4px 10px;
-  border-radius: 999px;
-  color: var(--dq-label-secondary);
-  background: color-mix(in srgb, var(--dq-accent) 10%, transparent);
-  border: 0.5px solid color-mix(in srgb, var(--dq-accent) 22%, transparent);
-  white-space: nowrap;
 }
 
 .lv-cast-workshop__empty {
@@ -1211,8 +919,9 @@ function removeLook(ci: number, li: number) {
   min-height: 0;
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
-  gap: 12px;
+  gap: 18px;
   overflow: hidden;
+  font-family: var(--dq-font-sans);
 }
 
 .lv-cast-workshop__sidebar {
@@ -1220,12 +929,11 @@ function removeLook(ci: number, li: number) {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px;
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--dq-surface-elevated) 55%, transparent);
-  border: 0.5px solid var(--dq-glass-border, var(--dq-border-subtle));
-  box-shadow: inset 0 1px 0 color-mix(in srgb, white 4%, transparent);
+  gap: 4px;
+  padding: 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--dq-radius-group);
+  background: var(--panel);
 }
 
 .lv-cast-workshop__char {
@@ -1234,40 +942,26 @@ function removeLook(ci: number, li: number) {
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 9px 10px 9px 12px;
-  border: 0.5px solid transparent;
-  border-radius: 11px;
+  padding: 10px;
+  border: 0;
+  border-radius: 10px;
   background: transparent;
+  color: var(--ink);
   cursor: pointer;
   text-align: left;
-  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+  transition: background 0.15s, color 0.15s;
 }
 
-.lv-cast-workshop__char::before {
-  content: '';
-  position: absolute;
-  left: 4px;
-  top: 10px;
-  bottom: 10px;
-  width: 3px;
-  border-radius: 999px;
-  background: transparent;
-  transition: background 0.15s;
-}
+.lv-cast-workshop__char::before { display: none; }
 
-.lv-cast-workshop__char:hover {
-  background: color-mix(in srgb, var(--dq-fill-control) 65%, transparent);
-}
+.lv-cast-workshop__char:hover { background: var(--dq-fill-control-hover); }
 
 .lv-cast-workshop__char--active {
-  background: color-mix(in srgb, var(--dq-accent) 11%, transparent);
-  border-color: color-mix(in srgb, var(--dq-accent) 32%, transparent);
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--dq-accent) 8%, transparent);
+  background: var(--dq-accent-tint-strong);
+  color: var(--accent);
 }
 
-.lv-cast-workshop__char--active::before {
-  background: var(--dq-accent);
-}
+.lv-cast-workshop__char--active .lv-cast-workshop__char-name { color: var(--accent); }
 
 .lv-cast-workshop__char--add {
   justify-content: center;
@@ -1288,11 +982,9 @@ function removeLook(ci: number, li: number) {
   width: 42px;
   height: 52px;
   flex-shrink: 0;
-  border-radius: 9px;
+  border-radius: 8px;
   overflow: hidden;
-  background: color-mix(in srgb, var(--dq-bg-base) 80%, #000);
-  border: 0.5px solid color-mix(in srgb, white 8%, var(--dq-border-subtle));
-  box-shadow: 0 2px 8px color-mix(in srgb, black 25%, transparent);
+  background: var(--film-inset);
 }
 
 .lv-cast-workshop__char-thumb img {
@@ -1339,9 +1031,37 @@ function removeLook(ci: number, li: number) {
 }
 
 .lv-cast-workshop__char-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
   font-size: var(--dq-font-size-caption);
   font-weight: 500;
   color: var(--dq-label-tertiary);
+}
+
+.lv-cast-workshop__source-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.lv-cast-workshop__source-badge.is-series,
+.lv-cast-workshop__detail-chip.is-series,
+.lv-cast-workshop__look-badge.is-series {
+  color: var(--dq-label-secondary);
+  background: color-mix(in srgb, var(--dq-fill-muted-control) 80%, var(--dq-border-subtle));
+}
+
+.lv-cast-workshop__source-badge.is-episode,
+.lv-cast-workshop__detail-chip.is-episode,
+.lv-cast-workshop__look-badge.is-episode {
+  color: var(--dq-accent);
+  background: color-mix(in srgb, var(--dq-accent) 12%, transparent);
 }
 
 .lv-cast-workshop__char-warn {
@@ -1363,31 +1083,24 @@ function removeLook(ci: number, li: number) {
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 0;
+  gap: 20px;
+  padding: 24px;
   min-width: 0;
   width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--dq-radius-group);
+  background: var(--panel);
+  box-sizing: border-box;
 }
 
 .lv-cast-workshop__detail-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 16px;
   flex-wrap: wrap;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background:
-    linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--dq-accent) 9%, var(--dq-surface-elevated)) 0%,
-      color-mix(in srgb, var(--dq-surface-elevated) 55%, transparent) 52%
-    );
-  border: 0.5px solid color-mix(in srgb, var(--dq-accent) 18%, var(--dq-border-subtle));
-  box-shadow:
-    inset 3px 0 0 var(--dq-accent),
-    inset 0 1px 0 color-mix(in srgb, white 5%, transparent),
-    0 6px 20px color-mix(in srgb, black 10%, transparent);
+  padding: 0 0 20px;
+  border-bottom: 1px solid var(--line);
   flex-shrink: 0;
 }
 
@@ -1406,22 +1119,17 @@ function removeLook(ci: number, li: number) {
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 11px;
+  border-radius: 10px;
   overflow: hidden;
   font-size: var(--dq-font-size-body);
-  font-weight: 700;
-  color: var(--dq-accent);
-  background: color-mix(in srgb, var(--dq-accent) 14%, transparent);
-  border: 0.5px solid color-mix(in srgb, var(--dq-accent) 32%, transparent);
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--dq-accent) 12%, transparent),
-    0 4px 14px color-mix(in srgb, black 22%, transparent);
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--dq-accent-tint-strong);
 }
 
 .lv-cast-workshop__detail-avatar--photo {
   padding: 0;
-  background: var(--dq-color-black);
-  border-color: color-mix(in srgb, white 10%, var(--dq-border-subtle));
+  background: var(--film-inset);
 }
 
 .lv-cast-workshop__detail-avatar img {
@@ -1447,16 +1155,15 @@ function removeLook(ci: number, li: number) {
 .lv-cast-workshop__detail-name :deep(.dq-input) {
   width: 100%;
   padding: 0;
-  font-size: var(--dq-font-size-body);
-  font-weight: 650;
-  letter-spacing: var(--dq-tracking-tighter);
-  line-height: 1.25;
+  font-family: var(--font-prose);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.35;
   color: var(--dq-label-primary);
   background: transparent;
   border: none;
   box-shadow: none;
   border-radius: 8px;
-  transition: background 0.15s, box-shadow 0.15s;
 }
 
 .lv-cast-workshop__detail-name :deep(.dq-input::placeholder) {
@@ -1487,24 +1194,16 @@ function removeLook(ci: number, li: number) {
   align-items: center;
   padding: 3px 9px;
   border-radius: 999px;
-  font-size: var(--dq-font-size-caption);
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--dq-label-secondary);
-  background: color-mix(in srgb, var(--dq-fill-control) 55%, transparent);
-  border: 0.5px solid var(--dq-border-subtle);
-}
-
-.lv-cast-workshop__detail-chip.is-bound-version {
-  color: color-mix(in srgb, var(--dq-accent) 88%, white);
-  background: color-mix(in srgb, var(--dq-accent) 12%, transparent);
-  border-color: color-mix(in srgb, var(--dq-accent) 32%, transparent);
+  background: var(--dq-fill-muted-control);
 }
 
 .lv-cast-workshop__detail-chip.is-complete {
-  color: color-mix(in srgb, var(--dq-success) 85%, white);
-  background: color-mix(in srgb, var(--dq-success) 12%, transparent);
-  border-color: color-mix(in srgb, var(--dq-success) 35%, transparent);
+  color: var(--dq-success);
+  background: var(--dq-success-surface);
 }
 
 .lv-cast-workshop__detail-actions {
@@ -1513,82 +1212,6 @@ function removeLook(ci: number, li: number) {
   flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
-  padding-left: 12px;
-  border-left: 0.5px solid color-mix(in srgb, var(--dq-border-subtle) 80%, transparent);
-}
-
-.lv-cast-workshop__library-controls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.lv-cast-workshop__library-version {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.lv-cast-workshop__library-version-label {
-  font-size: 11px;
-  color: var(--dq-label-tertiary);
-  white-space: nowrap;
-}
-
-.lv-cast-workshop__library-version-select {
-  min-width: 112px;
-}
-
-.lv-cast-workshop__status-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-
-.lv-cast-workshop__status-badge.is-draft {
-  color: var(--dq-label-secondary);
-  background: color-mix(in srgb, var(--dq-fill-control) 70%, transparent);
-  border: 0.5px solid var(--dq-border-subtle);
-}
-
-.lv-cast-workshop__status-badge.is-final {
-  color: color-mix(in srgb, var(--dq-accent) 90%, white);
-  background: color-mix(in srgb, var(--dq-accent) 14%, transparent);
-  border: 0.5px solid color-mix(in srgb, var(--dq-accent) 35%, transparent);
-}
-
-.lv-cast-workshop__based-on {
-  font-size: 11px;
-  color: var(--dq-label-tertiary);
-  white-space: nowrap;
-}
-
-.lv-cast-workshop__look-status {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.lv-cast-workshop__look-status.is-draft {
-  color: var(--dq-label-secondary);
-  background: color-mix(in srgb, var(--dq-fill-control) 70%, transparent);
-  border: 0.5px solid var(--dq-border-subtle);
-}
-
-.lv-cast-workshop__look-status.is-final {
-  color: color-mix(in srgb, var(--dq-accent) 90%, white);
-  background: color-mix(in srgb, var(--dq-accent) 14%, transparent);
-  border: 0.5px solid color-mix(in srgb, var(--dq-accent) 35%, transparent);
 }
 
 .lv-cast-workshop__detail-delete {
@@ -1617,11 +1240,7 @@ function removeLook(ci: number, li: number) {
 .lv-cast-workshop__identity {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  border: 0.5px solid var(--dq-border-subtle);
-  background: color-mix(in srgb, var(--dq-fill-control) 35%, transparent);
+  gap: 12px;
 }
 
 .lv-cast-workshop__identity-head {
@@ -1641,7 +1260,7 @@ function removeLook(ci: number, li: number) {
 .lv-cast-workshop__identity-hint {
   margin: 0;
   font-size: var(--dq-font-size-caption);
-  color: var(--dq-warning);
+  color: var(--dq-label-tertiary);
   line-height: 1.4;
 }
 
@@ -1652,55 +1271,92 @@ function removeLook(ci: number, li: number) {
   line-height: 1.4;
 }
 
-.lv-cast-workshop__identity-grid {
+.lv-cast-workshop__identity-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 12px;
+  gap: 12px 20px;
+}
+
+.lv-cast-workshop__field {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  margin: 0;
 }
 
 .lv-cast-workshop__field--wide {
   grid-column: 1 / -1;
 }
 
+.lv-cast-workshop__field-label {
+  padding-top: 8px;
+  line-height: 1.35;
+  color: var(--dq-label-secondary);
+}
+
 .lv-cast-workshop__looks-head {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin-top: 4px;
+  gap: 8px;
+  margin: 8px 0 14px;
 }
 
 .lv-cast-workshop__identity-views {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 14px;
   margin-bottom: 8px;
 }
 
 .lv-cast-workshop__identity-card {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--dq-surface-elevated) 42%, transparent);
-  border: 0.5px solid var(--dq-glass-border, var(--dq-border-subtle));
-}
-
-.lv-cast-workshop__identity-card.is-master {
-  border-color: color-mix(in srgb, var(--dq-accent) 35%, var(--dq-border-subtle));
-}
-
-.lv-cast-workshop__identity-card.is-ready {
-  border-color: color-mix(in srgb, var(--dq-success) 22%, var(--dq-border-subtle));
+  gap: 8px;
+  min-width: 0;
 }
 
 .lv-cast-workshop__identity-card .lv-cast-workshop__look-portrait {
-  max-height: 220px;
+  max-height: none;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--film-inset);
+}
+
+.lv-cast-workshop__identity-card .lv-cast-workshop__look-portrait img {
+  object-fit: cover;
+}
+
+.lv-cast-workshop__identity-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lv-cast-workshop__identity-angle {
+  color: var(--dq-label-secondary);
+  line-height: 1.35;
+}
+
+.lv-cast-workshop__identity-card .lv-cast-workshop__look-foot {
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.lv-cast-workshop__identity-card .lv-cast-workshop__look-foot :deep(.dq-btn) {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
 }
 
 .lv-cast-workshop__looks {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 14px;
   align-content: start;
   width: 100%;
   max-width: 100%;
@@ -1710,35 +1366,32 @@ function removeLook(ci: number, li: number) {
 .lv-cast-workshop__look-card {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--dq-surface-elevated) 42%, transparent);
-  border: 0.5px solid var(--dq-glass-border, var(--dq-border-subtle));
-  box-shadow:
-    0 1px 0 color-mix(in srgb, white 4%, transparent),
-    0 8px 24px color-mix(in srgb, black 12%, transparent);
-  transition: border-color 0.18s, box-shadow 0.18s, transform 0.18s;
+  gap: 8px;
+  min-width: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
-.lv-cast-workshop__look-card:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--dq-accent) 28%, var(--dq-border-subtle));
-  box-shadow:
-    0 1px 0 color-mix(in srgb, white 5%, transparent),
-    0 12px 28px color-mix(in srgb, var(--dq-accent) 10%, transparent);
-}
-
+.lv-cast-workshop__look-card:hover,
 .lv-cast-workshop__look-card--ready {
-  border-color: color-mix(in srgb, var(--dq-success) 22%, var(--dq-border-subtle));
+  border-color: transparent;
+}
+
+.lv-cast-workshop__look-card .lv-cast-workshop__look-portrait {
+  border-radius: 12px;
 }
 
 .lv-cast-workshop__look-portrait {
   position: relative;
-  aspect-ratio: 9 / 16;
-  max-height: 360px;
+  aspect-ratio: var(--lv-project-aspect, 16 / 9);
+  width: min(100%, calc(48vh * var(--lv-project-aspect-number, 1.777778)));
+  max-width: calc(480px * var(--lv-project-aspect-number, 1.777778));
+  height: auto;
+  margin-inline: auto;
   overflow: hidden;
-  background: #080808;
-  border-bottom: 0.5px solid var(--dq-border-subtle);
+  background: var(--film-inset);
 }
 
 .lv-cast-workshop__look-portrait img {
@@ -1763,21 +1416,17 @@ function removeLook(ci: number, li: number) {
   padding: 3px 8px;
   border-radius: 999px;
   font-size: var(--dq-font-size-caption);
-  font-weight: 650;
-  letter-spacing: 0.01em;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border: 0.5px solid rgba(255, 255, 255, 0.12);
+  font-weight: 500;
 }
 
 .lv-cast-workshop__look-badge.is-pending {
-  color: #ffd89a;
-  background: color-mix(in srgb, var(--dq-warning) 55%, rgba(0, 0, 0, 0.5));
+  color: var(--dq-warning);
+  background: #fff8e9;
 }
 
 .lv-cast-workshop__look-badge.is-ready {
-  color: #b8f5c8;
-  background: color-mix(in srgb, var(--dq-success) 45%, rgba(0, 0, 0, 0.5));
+  color: var(--dq-success);
+  background: #edf7ef;
 }
 
 .lv-cast-workshop__look-badge.is-lora {
@@ -1785,13 +1434,17 @@ function removeLook(ci: number, li: number) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #b8d4ff;
-  background: color-mix(in srgb, var(--dq-accent) 50%, rgba(0, 0, 0, 0.5));
+  color: var(--accent);
+  background: #eef7f4;
+}
+
+.lv-cast-workshop__look-card--series {
+  opacity: 0.92;
 }
 
 .lv-cast-workshop__look-portrait-empty {
   height: 100%;
-  min-height: 200px;
+  min-height: 120px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1799,13 +1452,10 @@ function removeLook(ci: number, li: number) {
   gap: 10px;
   color: var(--dq-label-tertiary);
   font-size: var(--dq-font-size-caption);
-  background: repeating-linear-gradient(
-    -45deg,
-    transparent,
-    transparent 8px,
-    color-mix(in srgb, var(--dq-label-tertiary) 5%, transparent) 8px,
-    color-mix(in srgb, var(--dq-label-tertiary) 5%, transparent) 9px
-  );
+}
+
+.lv-cast-workshop__look-card .lv-cast-workshop__look-portrait-empty {
+  min-height: 200px;
 }
 
 .lv-cast-workshop__look-loading {
@@ -1822,7 +1472,8 @@ function removeLook(ci: number, li: number) {
   position: absolute;
   inset: 0;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
   gap: 8px;
@@ -1860,21 +1511,19 @@ function removeLook(ci: number, li: number) {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 14px 14px 0;
+  padding: 0;
 }
 
-.lv-cast-workshop__field {
+.lv-cast-workshop__look-body .lv-cast-workshop__field {
   display: flex;
   flex-direction: column;
   gap: 5px;
   margin: 0;
 }
 
-.lv-cast-workshop__field-label {
-  font-size: var(--dq-font-size-caption);
+.lv-cast-workshop__look-body .lv-cast-workshop__field-label {
+  padding-top: 0;
   font-weight: 500;
-  line-height: 1.35;
-  color: var(--dq-label-secondary);
 }
 
 .lv-cast-workshop__look-desc :deep(textarea) {
@@ -1890,16 +1539,32 @@ function removeLook(ci: number, li: number) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 12px 14px 14px;
-  margin-top: auto;
-  border-top: 0.5px solid var(--dq-border-subtle);
-  background: color-mix(in srgb, var(--dq-bg-base) 35%, transparent);
+  gap: 6px 8px;
+  padding: 0;
+  margin-top: 0;
+  border-top: 0;
+  min-width: 0;
+}
+
+.lv-cast-workshop__look-foot :deep(.dq-btn) {
+  flex: 0 0 auto;
+  min-width: max-content;
+  white-space: nowrap;
 }
 
 .lv-cast-workshop__look-remove {
   margin-left: auto;
   color: var(--dq-label-tertiary);
+}
+
+@media (max-width: 1200px) {
+  .lv-cast-workshop__identity-views {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .lv-cast-workshop__looks {
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  }
 }
 
 @media (max-width: 900px) {
@@ -1931,12 +1596,20 @@ function removeLook(ci: number, li: number) {
     justify-content: flex-end;
   }
 
-  .lv-cast-workshop__looks {
+  .lv-cast-workshop__identity-form {
     grid-template-columns: 1fr;
   }
 
-  .lv-cast-workshop__identity-grid {
-    grid-template-columns: 1fr;
+  .lv-cast-workshop__identity-views {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .lv-cast-workshop__looks {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
+.lv-director-designs { margin-top: 18px; padding: 16px; border: 1px solid var(--dq-border); border-radius: 10px; background: var(--dq-bg-container); }
+.lv-director-designs h3 { margin: 0 0 10px; font-size: 14px; }
+.lv-director-designs details + details { margin-top: 8px; }
+.lv-director-designs p { margin: 8px 0 0; white-space: pre-wrap; color: var(--dq-text-secondary); }
 </style>

@@ -21,34 +21,39 @@
       </DqPrefRow>
     </DqPrefPane>
 
-    <div
+    <DqPrefPane
       v-for="(profile, pIdx) in profiles"
       :key="profile.id"
-      class="film-llm-card"
+      class="settings-grouped-form settings-pref-pane-form film-llm-card"
     >
-      <div class="film-llm-card__head">
-        <DqInput
-          :model-value="profile.label"
-          size="sm"
-          class="film-llm-card__title"
-          :placeholder="$tt('settings.llmProviderNamePh')"
-          @update:model-value="(v: string) => (profile.label = v)"
-        />
-        <div class="film-llm-card__toggle">
-          <span>{{ $tt('settings.llmEnabled') }}</span>
-          <DqSwitch v-model="profile.enabled" size="sm" />
+      <div class="settings-group-heading">
+        <div class="settings-group-heading__identity">
+          <h3>{{ profile.label || $tt('settings.llmProvider') }}</h3>
+          <p>{{ protocolLabel(profile.protocol) }} · {{ profile.id }}</p>
         </div>
         <DqButton
           size="sm"
-          type="danger"
+          type="text"
+          class="settings-group-heading__delete"
           :disabled="profiles.length <= 1"
+          :aria-label="`${$tt('settings.llmRemoveProvider')} ${profile.label}`"
           @click="emit('remove-profile', pIdx)"
         >
           {{ $tt('settings.llmRemoveProvider') }}
         </DqButton>
       </div>
-
-      <DqPrefPane class="settings-grouped-form settings-pref-pane-form">
+      <div class="film-llm-card__connection">
+        <DqPrefRow :label="$tt('settings.llmProviderName')" class="settings-provider-name-row">
+          <DqInput
+            :model-value="profile.label"
+            size="sm"
+            :placeholder="$tt('settings.llmProviderNamePh')"
+            @update:model-value="(v: string) => (profile.label = v)"
+          />
+        </DqPrefRow>
+        <DqPrefRow :label="$tt('settings.llmEnabled')">
+          <DqSwitch v-model="profile.enabled" size="sm" />
+        </DqPrefRow>
         <DqPrefRow :label="$tt('settings.llmPreset')">
           <DqSelect
             size="sm"
@@ -86,8 +91,8 @@
             @update:model-value="(v: unknown) => onDefaultDialect(profile, v)"
           >
             <DqOption :value="DIALECT_INFER" :label="$tt('settings.llmDialectInfer')" />
-            <DqOption
-              v-for="d in dialectOptions"
+              <DqOption
+                v-for="d in props.dialects"
               :key="d.id"
               :value="d.id"
               :label="d.label"
@@ -105,11 +110,14 @@
             :placeholder="$tt('settings.apiKeyPh')"
           />
         </DqPrefRow>
-      </DqPrefPane>
+      </div>
 
       <div class="film-llm-models">
         <div class="film-llm-models__head">
-          <span>{{ $tt('settings.llmModels') }}</span>
+          <div class="film-llm-models__copy">
+            <span>{{ $tt('settings.llmModels') }}</span>
+            <p class="settings-panel__hint">{{ $tt('settings.llmSelectModelsHint') }}</p>
+          </div>
           <DqButton
             size="sm"
             type="text"
@@ -121,7 +129,6 @@
         </div>
 
         <p v-if="refreshError(profile.id)" class="settings-panel__error">{{ refreshError(profile.id) }}</p>
-        <p class="settings-panel__hint">{{ $tt('settings.llmSelectModelsHint') }}</p>
 
         <div v-if="modelChoices(profile).length" class="film-llm-catalog">
           <div
@@ -142,8 +149,8 @@
                 @update:model-value="(v: unknown) => onModelDialect(profile, item.id, v)"
               >
                 <DqOption :value="DIALECT_INHERIT" :label="$tt('settings.llmDialectInherit')" />
-                <DqOption
-                  v-for="d in dialectOptions"
+              <DqOption
+                v-for="d in props.dialects"
                   :key="d.id"
                   :value="d.id"
                   :label="d.label"
@@ -159,8 +166,7 @@
         </div>
         <p v-else class="settings-panel__hint">{{ $tt('settings.llmModelsEmpty') }}</p>
       </div>
-    </div>
-
+    </DqPrefPane>
   </div>
 </template>
 
@@ -175,19 +181,6 @@ export type RemoteLlmModel = { id: string; label: string };
 const DIALECT_INFER = '__infer__';
 const DIALECT_INHERIT = '__inherit__';
 
-const FALLBACK_DIALECTS: Array<{ id: string; label: string }> = [
-  { id: 'openai', label: 'OpenAI (reasoning_effort)' },
-  { id: 'deepseek', label: 'DeepSeek (thinking.type)' },
-  { id: 'qwen', label: 'Qwen (enable_thinking)' },
-  { id: 'kimi', label: 'Kimi K2.5/K2.6' },
-  { id: 'kimi_code', label: 'Kimi Code K2.7' },
-  { id: 'kimi_k3', label: 'Kimi K3' },
-  { id: 'glm', label: 'GLM / 智谱' },
-  { id: 'minimax', label: 'MiniMax' },
-  { id: 'gemini', label: 'Gemini' },
-  { id: 'grok', label: 'Grok' },
-];
-
 const props = defineProps<{
   profiles: FilmLlmProfile[];
   defaultModel: string;
@@ -198,10 +191,6 @@ const props = defineProps<{
   urlPlaceholder: string;
   refreshState?: Record<string, { loading?: boolean; error?: string; items?: RemoteLlmModel[] }>;
 }>();
-
-const dialectOptions = computed(() =>
-  props.dialects?.length ? props.dialects : FALLBACK_DIALECTS,
-);
 
 const emit = defineEmits<{
   (e: 'update:defaultModel', v: string): void;
@@ -236,7 +225,7 @@ function protocolLabel(protocol: string) {
 
 function isChatProtocol(profile: FilmLlmProfile) {
   const p = (profile.protocol || '').replace(/-/g, '_');
-  return p === 'openai' || p === 'openai_compatible' || p === '';
+  return p === 'openai';
 }
 
 function isRefreshing(profileId: string) {
@@ -299,13 +288,11 @@ function onModelDialect(profile: FilmLlmProfile, modelId: string, v: unknown) {
 .film-llm-catalog {
   display: flex;
   flex-direction: column;
-  margin-top: 2px;
+  margin: 0;
   padding: 0;
   border: none;
   border-radius: 0;
   background: transparent;
-  max-height: 280px;
-  overflow-y: auto;
 }
 
 .film-llm-catalog__row {
@@ -319,7 +306,7 @@ function onModelDialect(profile: FilmLlmProfile, modelId: string, v: unknown) {
 }
 
 .film-llm-catalog__row + .film-llm-catalog__row {
-  border-top: 0.5px solid color-mix(in srgb, var(--dq-border-subtle) 50%, transparent);
+  border-top: 1px solid var(--dq-border-subtle);
 }
 
 .film-llm-catalog__meta {

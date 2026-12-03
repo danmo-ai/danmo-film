@@ -12,6 +12,9 @@
       <DqButton size="sm" type="text" @click="openLog(row.taskId)">
         {{ $tt('video.longVideoRelatedTasksViewLog') }}
       </DqButton>
+      <DqButton v-if="row.status === 'failed' || row.status === 'cancelled'" size="sm" type="text" @click="emit('retry')">
+        {{ $tt('video.filmRunRetryAction') }}
+      </DqButton>
     </template>
   </div>
 </template>
@@ -33,6 +36,10 @@ const props = defineProps<{
   match: Record<string, string>;
   label: string;
   refreshToken?: string | null;
+}>();
+
+const emit = defineEmits<{
+  (e: 'retry'): void;
 }>();
 
 const { t: $tt } = useI18n();

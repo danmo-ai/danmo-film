@@ -11,9 +11,11 @@
           :group="group"
           :shots="shots"
           :selection="selection"
+          :variant="variant"
           :keyframe-generating-index="keyframeGeneratingIndex"
           :segment-generating-indices="segmentGeneratingIndices"
           :parse-regenerating="beatRegeneratingIndex === group.beatIndex"
+          :omni-mode="omniMode"
           @select-segment="$emit('select-segment', $event)"
           @insert-anchor="$emit('insert-anchor', $event)"
           @resplit-beat="$emit('resplit-beat', $event)"
@@ -31,7 +33,7 @@ import { groupShotsByBeat } from '@/utils/longVideoProject';
 import LongVideoBeatGroupCard from './LongVideoBeatGroupCard.vue';
 import type { LongVideoSelection, LongVideoShotState } from '@/types';
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   shots: LongVideoShotState[];
   selection: LongVideoSelection;
   keyframeGeneratingIndex?: number | null;
@@ -39,7 +41,12 @@ const props = defineProps<{
   outputWidth?: number;
   outputHeight?: number;
   beatRegeneratingIndex?: number | null;
-}>();
+  variant?: 'rail' | 'list';
+  /** v4 omni production: hide legacy face-anchor / resplit / beat-regen actions. */
+  omniMode?: boolean;
+}>(), {
+  variant: 'rail',
+});
 
 defineEmits<{
   (e: 'select-segment', index: number): void;

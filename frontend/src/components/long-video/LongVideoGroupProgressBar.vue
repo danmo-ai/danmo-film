@@ -57,6 +57,6 @@ function groupLabel(group: LongVideoBeatGroup) {
   const st = beatGroupProgress(props.shots, group);
   const prefix =
     st === 'group_ready' ? '✓' : st === 'anchor_ready' ? '◐' : '○';
-  return `${prefix} ${group.beatIndex + 1}`;
+  return `${prefix} ${(group.displayIndex ?? group.beatIndex) + 1}`;
 }
 </script>

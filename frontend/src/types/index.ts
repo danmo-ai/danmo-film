@@ -1,3 +1,21 @@
+/** v4 audio lanes (matches backend validAudioMode). */
+export type RenderAudioMode = 'native_audio' | 'post_tts_lipsync_pending' | 'silent';
+
+/** Legacy shot-plan media binding kept for reading pre-v4 render plans. */
+export interface MediaBinding {
+  role: string;
+  asset_id: string;
+  purpose?: string;
+}
+
+export type RenderStrategy = 'segmented_i2v' | 'latent_extend';
+
+export interface RenderPromptOverrides {
+  keyframe_prompt?: string;
+  video_prompt?: string;
+  negative_prompt?: string;
+}
+
 export interface GalleryItem {
   path: string;
   name: string;
@@ -24,15 +42,6 @@ export interface GalleryGroup {
   created_at: string;
   updated_at: string;
   metadata: Record<string, unknown>;
-}
-
-/** Global versioned character/scene library row (Film SoR, not fas_* bytes). */
-export interface LibraryEntityVersion {
-  entity_id: string;
-  version: number;
-  kind: 'character' | 'scene' | string;
-  definition: Record<string, unknown>;
-  created_at: string;
 }
 
 export interface AssetRow {
@@ -273,14 +282,6 @@ export type LongVideoSegmentRole =
 
 export type LongVideoFlfMode = 'none' | 'first_last' | 'continuation';
 
-/**
- * Version / look publish lifecycle.
- * - On a library version: draft vs finalized snapshot of identity.
- * - On a look: draft editable; final locked (may still add new looks on a final character version).
- * - On roster row `asset_status`: working mode for identity (fork to edit identity).
- */
-export type LongVideoAssetStatus = 'draft' | 'final';
-
 /** Identity sheet camera angles (character-level, shared across wardrobes). */
 export type CharacterIdentityAngle =
   | 'front'
@@ -309,23 +310,42 @@ export interface LongVideoCharacterLook {
   body: string;
   /** Manual vision backfill for keyframe outfit injection (does not replace body). */
   vision_description?: string;
-  /**
-   * Wardrobe / costume reference for this look (silhouette + outfit detail).
-   * Prefer this over deprecated `reference_asset_id`.
-   */
+  /** Explicit wardrobe / costume reference. */
   wardrobe_ref_asset_id?: string;
-  /**
-   * @deprecated Legacy single portrait; migrated to identity front + wardrobe_ref.
-   */
-  reference_asset_id?: string;
   lora_id?: string;
-  /** @deprecated Prefer identity view prompts / wardrobe generation prompts. */
-  portrait_prompt?: string;
-  /**
-   * Look-level lifecycle. Final looks are immutable; draft looks can edit.
-   * A finalized character version may still gain new draft looks.
-   */
-  look_status?: LongVideoAssetStatus;
+}
+
+/** How an episode includes a character in its cast roster. */
+export type EpisodeCastSource = 'series' | 'episode';
+
+/**
+ * Episode cast membership.
+ * - `series`: reference a project master (identity + series looks read-only).
+ * - `episode`: owned by this episode until promoted; then becomes `series`.
+ */
+export interface EpisodeCastMember {
+  character_id: string;
+  source: EpisodeCastSource;
+  /** Episode-only looks (additive for series refs; usually unused for episode-owned). */
+  episode_looks?: LongVideoCharacterLook[];
+  /** Preferred look for this episode (series or episode look id). */
+  default_look_id?: string;
+}
+
+/** How an episode includes a scene in its scene roster. */
+export type EpisodeSceneSource = 'series' | 'episode';
+
+/**
+ * Episode scene membership (parallel to EpisodeCastMember).
+ * - `series`: project master (identity + series looks read-only).
+ * - `episode`: owned by this episode until promoted.
+ */
+export interface EpisodeSceneMember {
+  scene_id: string;
+  source: EpisodeSceneSource;
+  /** Episode-only looks / variants (additive for series refs). */
+  episode_looks?: LongVideoSceneLook[];
+  default_look_id?: string;
 }
 
 export type LongVideoEditorTab =
@@ -337,6 +357,26 @@ export type LongVideoEditorTab =
   | 'delivery';
 
 export type LongVideoInspectorTab = 'frame' | 'clip';
+
+export interface ArtifactRef { kind: string; series_id: string; artifact_id: string; version: string; hash: string }
+export interface EpisodeTimelineClip {
+  clip_id: string; asset_ref: string; take_ref?: string; source_in_sec: number; source_out_sec: number;
+  timeline_start_sec: number; duration_sec: number; gain?: number; native_audio?: boolean;
+  fade_in_sec?: number; fade_out_sec?: number; lineage_refs?: ArtifactRef[];
+}
+export interface EpisodeTimelineTrack { track_id: 'video' | 'dialogue' | 'voiceover' | 'ambience' | 'music' | 'subtitle'; kind?: string; muted?: boolean; clips: EpisodeTimelineClip[] }
+export interface EpisodeTimelineCue { cue_id: string; start_sec: number; end_sec: number; text: string; speaker_ref?: string }
+export interface EpisodeTimeline {
+  schema_version: string; production_id: string; series_id: string; episode_id: string;
+  width: number; height: number; fps: number; duration_sec: number; audio_loudness_target?: string;
+  tracks: EpisodeTimelineTrack[]; subtitle_cues: EpisodeTimelineCue[]; lineage_refs?: ArtifactRef[];
+}
+export interface EpisodeTimelineView {
+  timeline: EpisodeTimeline | null; current_ref?: ArtifactRef | null; current_hash?: string;
+  render_asset_id?: string; render_file_url?: string; render_hash?: string; approval_hash?: string;
+  status?: string; render_progress?: number;
+}
+
 
 /** Narrative / production role in the cast (not segment_role). */
 export type LongVideoCastRole = 'protagonist' | 'supporting' | 'extra';
@@ -366,12 +406,6 @@ export interface LongVideoCharacter {
   voice_manner?: string;
   /** Optional acting notes (pressure habits, etc.). */
   performance_notes?: string;
-  /** @deprecated Prefer identity_baseline / visual_identity. */
-  identity_notes?: string;
-  library_entity_id?: string;
-  library_version?: number;
-  /** Working vs locked; omit = infer from library pin. */
-  asset_status?: LongVideoAssetStatus;
 }
 
 export interface LongVideoSceneLook {
@@ -384,8 +418,6 @@ export interface LongVideoSceneLook {
   reference_asset_id?: string;
   /** Cached T2I prompt for scene reference generation only. */
   environment_prompt?: string;
-  /** Look-level lifecycle; final = immutable. */
-  look_status?: LongVideoAssetStatus;
 }
 
 export interface LongVideoCharacterRelation {
@@ -411,10 +443,6 @@ export interface LongVideoScene {
   grounding_depth_asset_id?: string;
   time_of_day?: string;
   weather?: string;
-  library_entity_id?: string;
-  library_version?: number;
-  /** Working vs locked; omit = infer from library pin. */
-  asset_status?: LongVideoAssetStatus;
 }
 
 export interface LongVideoShotSceneLook {
@@ -438,6 +466,25 @@ export type FirstFrameStrategy =
   | 'img2img_light'
   | 't2i_from_grounding'
   | 'causal_generate';
+
+export interface ShotExecutionIR {
+  shot_id: string;
+  composition?: string;
+  camera_move?: { type: string; start_framing?: string; end_framing?: string; subject?: string };
+  performance_plans?: ScriptPerformancePlan[];
+  lighting?: ScriptLightingPlan;
+  start_state?: string;
+  end_state?: string;
+  continuity_notes?: string;
+  prop_ids?: string[];
+  preview_frame_asset_id?: string;
+  start_frame_asset_ref?: string;
+  end_frame_asset_ref?: string;
+  source_video_asset_ref?: string;
+  audio_track_asset_id?: string;
+  quality_tier?: string;
+  acceptance?: string[];
+}
 
 export interface LongVideoShotState {
   id: string;
@@ -496,6 +543,59 @@ export interface LongVideoShotState {
   asset_revision?: Record<string, number>;
   generation_model?: string;
   generation_seed?: number;
+  keyframe_takes?: LongVideoGenerationTake[];
+  segment_takes?: LongVideoGenerationTake[];
+  selected_keyframe_take_id?: string;
+  selected_segment_take_id?: string;
+  stale?: boolean;
+  dialogue_lines?: ScriptDialogueLine[];
+  narrative_purpose?: string;
+  audio_prompt?: string;
+  execution_plans?: Partial<Record<'keyframe' | 'segment', ScriptRenderPlan>>;
+  prop_ids?: string[];
+  negative_prompt?: string;
+  camera_angle?: string;
+  camera_movement?: string;
+  dialogue?: string;
+  continuity_notes?: string;
+  performance_plans?: ScriptPerformancePlan[];
+  lighting?: ScriptLightingPlan;
+  audio_plan?: ScriptAudioPlan;
+  artifact_version?: string;
+  plan_version?: string;
+  input_manifest_hash?: string;
+  compiled_plan_id?: string;
+  request_hash?: string;
+  audio_mode?: RenderAudioMode;
+  render_plan?: ScriptRenderPlan;
+  visual_action?: string;
+  composition?: string;
+  camera_move?: ShotExecutionIR['camera_move'];
+  preview_frame_asset_id?: string;
+  start_frame_asset_ref?: string;
+  end_frame_asset_ref?: string;
+  source_video_asset_ref?: string;
+  audio_track_asset_id?: string;
+  quality_tier?: string;
+  execution_ir?: ShotExecutionIR;
+}
+
+export interface LongVideoGenerationTake {
+  take_id: string;
+  kind: 'keyframe' | 'segment';
+  asset_id: string;
+  created_at: string;
+  model?: string;
+  seed?: number;
+  prompt?: string;
+  negative_prompt?: string;
+  profile_id?: string;
+  protocol?: string;
+  chain_mode?: LongVideoChainMode;
+  reference_asset_ids?: string[];
+  input_revision?: Record<string, number>;
+  selected?: boolean;
+  note?: string;
 }
 
 export type LongVideoSelection =
@@ -507,6 +607,8 @@ export type LongVideoSelection =
 export interface LongVideoBeatGroup {
   groupId: string;
   beatIndex: number;
+  /** 0-based position in the rail; unique even when several groups share a beat. */
+  displayIndex?: number;
   title: string;
   shotIndices: number[];
 }
@@ -556,6 +658,17 @@ export interface ScriptBreakdownElement {
   review_status?: ScriptReviewStatus;
 }
 
+export interface ScriptDialogueOccurrence {
+  occurrence_id: string;
+  speaker_id?: string;
+  speaker_name?: string;
+  text: string;
+  visibility: string;
+  parenthetical?: string;
+  evidence?: ScriptEvidence;
+  resolution_status: string;
+}
+
 export interface ScriptSceneBreakdown {
   artifact_id: string;
   scene_id: string;
@@ -565,6 +678,7 @@ export interface ScriptSceneBreakdown {
   cast_present?: string[];
   mentioned_not_present?: string[];
   elements?: ScriptBreakdownElement[];
+  dialogue_occurrences?: ScriptDialogueOccurrence[];
   review_questions?: string[];
   review_status?: ScriptReviewStatus;
 }
@@ -617,34 +731,173 @@ export interface ScriptContinuityReport {
   issues?: ScriptContinuityIssue[];
   cast_matrix?: Record<string, string[]>;
   prop_matrix?: Record<string, string[]>;
+  scene_states?: ScriptContinuityState[];
   review_status?: ScriptReviewStatus;
+}
+
+export interface ScriptShotCastBinding {
+  character_id: string;
+  look_id?: string;
+  name?: string;
+}
+
+export interface ScriptDialogueLine {
+  occurrence_id?: string;
+  text: string;
+  speaker_id?: string;
+  speaker_name?: string;
+  start_sec?: number;
+  end_sec?: number;
+  delivery?: string;
+  performance?: string;
+  voice_id?: string;
+  estimated_sec?: number;
+}
+
+export interface ScriptPerformancePlan {
+  character_id: string;
+  start_pose?: string;
+  end_pose?: string;
+  gaze_target?: string;
+  start_expression?: string;
+  end_expression?: string;
+  hand_prop_action?: string;
+  action_beats?: Array<{
+    start_sec: number;
+    end_sec: number;
+    action?: string;
+    micro_action?: string;
+    expression?: string;
+  }>;
+  provenance?: Record<string, unknown>;
+}
+
+export interface ScriptLightingPlan {
+  motivated_source?: string;
+  direction?: string;
+  quality?: string;
+  color?: string;
+  continuity_ref?: string;
+  change?: string;
+}
+
+export interface ScriptAudioPlan {
+  dialogue?: ScriptDialogueLine[];
+  ambience?: string;
+  mode: RenderAudioMode;
+}
+
+export interface ScriptRenderPlan {
+  plan_version: string;
+  keyframe_prompt: string;
+  video_prompt: string;
+  negative_prompt?: string;
+  audio: ScriptAudioPlan;
+  media?: MediaBinding[];
+  duration_sec: number;
+  strategy: RenderStrategy;
+  prompt_overrides?: RenderPromptOverrides;
+  input_manifest_hash: string;
+  compiled_plan_id?: string;
+  request_hash?: string;
+}
+
+export interface ScriptActionBeat {
+  start_sec: number;
+  end_sec: number;
+  action: string;
+  micro_action?: string;
+  expression?: string;
 }
 
 export interface ScriptShotListItem {
   shot_id: string;
+  artifact_version?: string;
   scene_id: string;
   source_beat_ids?: string[];
+  narrative_purpose?: string;
   shot_size?: string;
+  camera_angle?: string;
   camera_movement?: string;
   visual_action?: string;
+  start_state?: string;
+  end_state?: string;
   dialogue?: string;
+  dialogue_lines?: ScriptDialogueLine[];
   duration_sec?: number;
   continuity_notes?: string;
+  basis?: string;
   characters_on_screen?: string[];
+  cast_bindings?: ScriptShotCastBinding[];
+  location_id?: string;
+  location_look_id?: string;
+  prop_ids?: string[];
+  gen_strategy?: string;
+  plan_version?: string;
+  input_manifest_hash?: string;
+  lighting?: ScriptLightingPlan;
+  performance_plans?: ScriptPerformancePlan[];
+  audio_plan?: ScriptAudioPlan;
+  render_plan?: ScriptRenderPlan;
+  execution_plans?: Partial<Record<'keyframe' | 'segment', ScriptRenderPlan>>;
   review_status?: ScriptReviewStatus;
+  camera_move?: { type: string; start_framing?: string; end_framing?: string; subject?: string };
+  composition?: string;
 }
 
 export interface ScriptGenerationPackage {
   package_id: string;
+  artifact_version?: string;
+  render_plan?: ScriptRenderPlan;
   shot_id: string;
   scene_id?: string;
   keyframe_prompt?: string;
   video_prompt?: string;
+  audio_prompt?: string;
   negative_prompt?: string;
   start_visual?: string;
   end_visual?: string;
+  character_ids?: string[];
+  look_ids?: string[];
+  location_id?: string;
+  location_look_id?: string;
+  prop_ids?: string[];
   review_items?: string[];
   review_status?: ScriptReviewStatus;
+}
+
+export interface EpisodeExitState {
+  source_episode_id?: string;
+  source_version_id?: string;
+  ending_summary: string;
+  location_id?: string;
+  location_look_id?: string;
+  character_look_ids?: Record<string, string>;
+  character_states?: Record<string, string>;
+  prop_holder_ids?: Record<string, string>;
+  prop_states?: Record<string, string>;
+}
+
+export interface EpisodeContinuityBridge {
+  previous_episode_id?: string;
+  previous_episode_version?: string;
+  current_episode_id?: string;
+  previous_ending_summary?: string;
+  exit_state: EpisodeExitState;
+}
+
+export interface ScriptContinuityState {
+  scene_id: string;
+  story_day?: string;
+  story_time?: string;
+  location_id?: string;
+  location_look_id?: string;
+  character_look_ids?: Record<string, string>;
+  character_states?: Record<string, string>;
+  prop_holder_ids?: Record<string, string>;
+  prop_states?: Record<string, string>;
+  entry_notes?: string;
+  exit_notes?: string;
 }
 
 export interface ScriptAuditIssue {
@@ -661,6 +914,7 @@ export interface ScriptAuditIssue {
 
 export interface ScriptAuditReport {
   artifact_id: string;
+  source_version_id?: string;
   issues?: ScriptAuditIssue[];
   review_status?: ScriptReviewStatus;
 }
@@ -702,10 +956,24 @@ export interface ScriptRepairPatch {
   note?: string;
 }
 
+export interface ScriptStageRun {
+  id: string;
+  stage: string;
+  status: 'running' | 'completed' | 'failed' | 'awaiting_review' | string;
+  scene_ids?: string[];
+  shot_ids?: string[];
+  started_at: string;
+  finished_at?: string;
+  llm_calls?: number;
+  auto_retries?: number;
+  error?: string;
+}
+
 export interface ScriptWorkflowState {
   stage: string;
   status: string;
   awaiting_review?: string;
+  /** Backend technical lock fields; the UI exposes only one blueprint approval. */
   facts_approved: boolean;
   shots_approved: boolean;
   error?: string;
@@ -717,13 +985,48 @@ export interface ScriptEntityRegistry {
     name: string;
     aliases?: string[];
     role?: string;
-    look_body?: string;
+    decision?: 'reuse' | 'create' | string;
+    existing_character_id?: string;
+    scope?: 'series' | 'episode' | string;
+    age_range?: string;
+    gender_presentation?: string;
+    visual_identity?: string;
+    identity_baseline?: string;
+    voice_manner?: string;
+    voice_id?: string;
+    performance_notes?: string;
+    looks?: Array<{
+      look_id?: string;
+      label?: string;
+      body?: string;
+      hair?: string;
+      wardrobe?: string;
+      accessories?: string;
+      decision?: 'reuse' | 'create' | string;
+      existing_look_id?: string;
+      scope?: 'series' | 'episode' | string;
+      reference_asset_id?: string;
+      review_status?: ScriptReviewStatus;
+    }>;
     review_status?: ScriptReviewStatus;
   }>;
   locations?: Array<{
     location_id: string;
     name: string;
     body?: string;
+    decision?: 'reuse' | 'create' | string;
+    existing_location_id?: string;
+    scope?: 'series' | 'episode' | string;
+    looks?: Array<{
+      look_id?: string;
+      label?: string;
+      body?: string;
+      decision?: 'reuse' | 'create' | string;
+      existing_look_id?: string;
+      scope?: 'series' | 'episode' | string;
+      reference_asset_id?: string;
+      review_status?: ScriptReviewStatus;
+    }>;
     review_status?: ScriptReviewStatus;
   }>;
   props?: Array<{
@@ -735,7 +1038,40 @@ export interface ScriptEntityRegistry {
   }>;
 }
 
-/** Multi-stage script breakdown SoR (replaces opaque script_artifact). */
+/** Multi-stage script breakdown source of truth. */
+export interface ScriptRunPreviewBlock {
+  id: string;
+  label: string;
+  source: string;
+  content: string;
+  bytes: number;
+}
+
+export interface ScriptRunPreview {
+  contractVersion: string;
+  kind: 'parse_to_facts' | 'parse_to_shots' | string;
+  sourceHash: string;
+  blocks: ScriptRunPreviewBlock[];
+  systemPrompts?: ScriptRunPreviewBlock[];
+  calls?: Array<{
+    id: string;
+    stage: string;
+    label: string;
+    system: string;
+    user: string;
+    maxCalls: number;
+  }>;
+  policy: {
+    minCalls: number;
+    maxCalls: number;
+    allowRepair: boolean;
+    maxRepairs: number;
+    noAutoCommit: boolean;
+  };
+  lastError?: string;
+  resumeStage?: string;
+}
+
 export interface ScriptPipeline {
   schema_version: string;
   script_id: string;
@@ -751,19 +1087,28 @@ export interface ScriptPipeline {
   };
   scene_index?: ScriptSceneIndexEntry[];
   story_map?: {
+    artifact_id?: string;
+    artifact_version?: string;
     genre?: string;
     logline: string;
     mood?: string;
     style_anchor?: string;
     core_conflict?: string;
+    character_arc?: string;
     hypotheses?: string[];
     open_questions?: string[];
     review_status?: ScriptReviewStatus;
   };
+  global_beats?: Array<{ beat_id: string; scene_id: string; event: string; cause_ids?: string[] }>;
+  story_review?: { artifact_id: string; version_id: string; issues?: ScriptAuditIssue[]; reviewed: boolean; review_status?: ScriptReviewStatus };
+  story_lock_hash?: string;
   entity_registry?: ScriptEntityRegistry;
   scene_artifacts?: Record<string, ScriptSceneArtifact>;
   continuity_report?: ScriptContinuityReport;
+  continuity_bridge?: EpisodeContinuityBridge;
+  episode_exit?: EpisodeExitState;
   shot_list?: ScriptShotListItem[];
+  visual_designs?: Array<{ design_id: string; entity_id: string; look_id: string; kind: 'character' | 'location'; visual_identity?: string; hair?: string; wardrobe?: string; accessories?: string; layout?: string; atmosphere?: string; base_lighting?: string; proposed_fields?: Array<{ path: string }>; review_status?: string }>;
   generation_packages?: ScriptGenerationPackage[];
   audit_report?: ScriptAuditReport;
   rule_findings?: ScriptRuleFinding[];
@@ -771,6 +1116,13 @@ export interface ScriptPipeline {
   scene_change_set?: Array<{ scene_id: string; status: string }>;
   parse_run_id?: string;
   llm_calls?: number;
+  stage_runs?: ScriptStageRun[];
+  pending_repair_impact?: 'facts' | 'shots' | string;
+  repair_run_id?: string;
+  artifact_root?: string;
+  execution_plans?: Record<string, ScriptRenderPlan>;
+  source_path?: string;
+  artifact_runs?: Array<{ stage: string; run_id: string; root: string; input_path: string; output_path: string; review_path: string; manifest_path: string; input_hash: string; output_hash: string; pipeline_path: string; pipeline_hash: string }>;
 }
 
 export interface LongVideoChapterAnalysis {
@@ -793,14 +1145,6 @@ export interface LongVideoChapterAnalysis {
   /** Latest script parse run id (prun_*), for project activity lookup. */
   parse_run_id?: string;
   last_parse_at?: string;
-  /** Cached parse phase trail from last analyze response. */
-  parse_phases?: Array<{ phase: string; message?: string }>;
-  /** ScriptArtifact v2 from decompose — sent back on expand. */
-  script_artifact?: Record<string, unknown>;
-  /** Latest per-shot T2I assembly provenance (keyed by shot id). */
-  shot_t2i_provenance?: Record<string, KeyframeT2iProvenance>;
-  /** Rolling parse run snapshots (newest last, max 5). */
-  parse_history?: LongVideoParseHistoryEntry[];
   /** Expand failed (e.g. critical parse quality) — block Storyboard tab until re-run succeeds. */
   parse_blocked?: boolean;
   parse_blocked_reason?: string;
@@ -824,10 +1168,6 @@ export interface KeyframeT2iProvenance {
   /** Always false — FFR is not merged into T2I scene line. */
   first_frame_requirement_merged: boolean;
   ffr_skip_reason?: KeyframeFfrProvenanceSkipReason;
-  /** @deprecated FFR no longer merges into T2I; kept for parse-run JSON compat. */
-  ffr_clauses_total?: number;
-  /** @deprecated FFR no longer merges into T2I; kept for parse-run JSON compat. */
-  ffr_clauses_merged?: number;
   scene_parts: Array<{
     source: 'beat_narrative' | 'first_frame_requirement' | 'visual_prompt' | 'location';
     text_preview: string;
@@ -835,82 +1175,35 @@ export interface KeyframeT2iProvenance {
   composed_scene_line: string;
 }
 
-export interface LongVideoParseHistoryEntry {
-  parse_run_id: string;
-  at: string;
-  shot_count: number;
-  provenance_by_shot_id: Record<string, KeyframeT2iProvenance>;
-}
-
 /** Field-level patch for a character look within an episode (undefined = inherit). */
-export interface LongVideoCharacterLookVariant {
-  look_id: string;
-  label?: string;
-  body?: string;
-  vision_description?: string | null;
-  wardrobe_ref_asset_id?: string | null;
-  /** @deprecated Prefer wardrobe_ref_asset_id. */
-  reference_asset_id?: string | null;
-  lora_id?: string | null;
-  portrait_prompt?: string | null;
-  /** When true, this look exists only on the episode (derived from base_look_id). */
-  episode_only?: boolean;
-  base_look_id?: string;
+/** Season bucket under a series project (分季 → 分集). */
+export interface LongVideoSeason {
+  id: string;
+  season_number: number;
+  title?: string;
 }
 
-export interface LongVideoCharacterVariant {
-  character_id: string;
-  name?: string;
-  role?: LongVideoCastRole | null;
-  aliases?: string[] | null;
-  age_range?: string | null;
-  gender_presentation?: string | null;
-  identity_baseline?: string | null;
-  visual_identity?: string | null;
-  voice_manner?: string | null;
-  performance_notes?: string | null;
-  default_look_id?: string;
-  /** Episode override of identity sheet (null clears inherited sheet views' assets when episode_only). */
-  identity_sheet?: CharacterIdentitySheet | null;
-  looks?: LongVideoCharacterLookVariant[];
-  /** Whole character exists only on this episode until promoted to series. */
-  episode_only?: boolean;
-  scope?: 'episode' | 'series';
-  base_version?: number;
-}
-
-export interface LongVideoSceneLookVariant {
-  look_id: string;
-  label?: string;
-  body?: string;
-  vision_description?: string | null;
-  reference_asset_id?: string | null;
-  environment_prompt?: string | null;
-  episode_only?: boolean;
-  base_look_id?: string;
-}
-
-export interface LongVideoSceneVariant {
-  scene_id: string;
-  name?: string;
-  default_look_id?: string;
-  looks?: LongVideoSceneLookVariant[];
-  spatial_layout_json?: Record<string, unknown> | null;
-  grounding_panorama_asset_id?: string | null;
-  grounding_depth_asset_id?: string | null;
-  /** Whole scene exists only on this episode until promoted to series. */
-  episode_only?: boolean;
-  scope?: 'episode' | 'series';
-  base_version?: number;
-}
-
-/** Shared series (剧集) state — characters/scenes live here for multi-episode reuse. */
+/**
+ * v4 series shell — seasons and pointers only; entities live in artifacts/v4.
+ * The optional legacy fields below exist solely so pre-cutover UI modules
+ * keep compiling until the three-layer/omni phases replace them; the server
+ * rejects any series state that is not version 3, and v4 creation never
+ * populates them.
+ */
 export interface LongVideoSeriesState {
-  version: 1;
+  version: 3;
   revision?: number;
-  characters: LongVideoCharacter[];
-  scenes: LongVideoScene[];
+  /** Ordered season list; episodes nest under a season. */
+  seasons?: LongVideoSeason[];
   style_anchor?: string;
+  script_parse_llm_model?: string;
+  /** Lightweight asset pointer list for reference reuse (no embedded bodies). */
+  reference_asset_ids?: string[];
+  /** @deprecated legacy roster — removed with the old production UI. */
+  characters?: LongVideoCharacter[];
+  /** @deprecated legacy roster — removed with the old production UI. */
+  scenes?: LongVideoScene[];
+  /** @deprecated legacy fields — removed with the old production UI. */
   keyframe_model?: string;
   segment_video_model?: string;
   segment_duration_sec?: number;
@@ -919,7 +1212,6 @@ export interface LongVideoSeriesState {
   output_size?: string;
   target_duration_sec?: number;
   portrait_model?: string;
-  script_parse_llm_model?: string;
   relations?: LongVideoCharacterRelation[];
   props?: LongVideoProp[];
   episode_continuity?: Record<
@@ -927,6 +1219,7 @@ export interface LongVideoSeriesState {
     {
       prev_summary?: string;
       ending_summary?: string;
+      exit_state?: EpisodeExitState;
     }
   >;
 }
@@ -934,6 +1227,8 @@ export interface LongVideoSeriesState {
 export interface LongVideoSeriesSummary {
   id: string;
   title: string;
+  schema_version?: number;
+  incompatible?: boolean;
   episode_count: number;
   created_at: string;
   updated_at: string;
@@ -942,6 +1237,8 @@ export interface LongVideoSeriesSummary {
 export interface LongVideoSeriesDetail {
   id: string;
   title: string;
+  schema_version?: number;
+  incompatible?: boolean;
   state: LongVideoSeriesState;
   created_at: string;
   updated_at: string;
@@ -950,51 +1247,258 @@ export interface LongVideoSeriesDetail {
 export interface LongVideoSeriesEpisodeSummary {
   series_id: string;
   episode_project_id: string;
+  /** 1-based season number within the series (defaults to 1). */
+  season_number?: number;
   episode_number: number;
   title: string;
+  incompatible?: boolean;
   shot_count: number;
-  keyframe_count: number;
   segment_count: number;
+  /** @deprecated legacy summary field, unused by v4 series cards. */
+  keyframe_count?: number;
   has_final: boolean;
   created_at: string;
   updated_at: string;
 }
 
+// ---- v4 novel adaptation contracts (shared with Go core/port/v4.go) ----
+
+export interface ArtifactRef {
+  kind: string;
+  series_id: string;
+  artifact_id: string;
+  version: string;
+  hash: string;
+}
+
+export interface V4Aggregate {
+  kind: string;
+  id: string;
+  series_id?: string;
+  episode_id?: string;
+  status: string;
+  revision: number;
+  active_version?: string;
+  active_hash?: string;
+  state: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NovelChapterBoundary {
+  order: number;
+  title: string;
+  start_line: number;
+  end_line: number;
+  text: string;
+}
+
+export interface NovelImportResult {
+  source_id: string;
+  source_ref: ArtifactRef;
+  chapter_refs: ArtifactRef[];
+  chapters: NovelChapterBoundary[];
+}
+
+export interface NovelFinding {
+  finding_id: string;
+  severity: 'blocker' | 'warning';
+  category: string;
+  detail?: string;
+  repair_instruction?: string;
+  [key: string]: unknown;
+}
+
+export interface NovelBibleResult {
+  bible_id: string;
+  bible_ref: ArtifactRef;
+  event_refs: ArtifactRef[];
+  findings: NovelFinding[];
+  blockers: number;
+}
+
+export interface NovelPlanConfig {
+  episode_count: number;
+  duration_target_sec: number;
+  genre?: string;
+  audience?: string;
+  fidelity: 'faithful' | 'balanced' | 'strong';
+  scene_budget: number;
+  must_keep?: string[];
+  allowed_ops?: string[];
+  forbidden_ops?: string[];
+  new_asset_budget?: number;
+  locale?: string;
+}
+
+export interface NovelPlanResult {
+  plan_id: string;
+  plan_ref: ArtifactRef;
+  outline_refs: ArtifactRef[];
+  findings: NovelFinding[];
+  blockers: number;
+}
+
+export interface NovelCandidateResult {
+  candidate_id: string;
+  candidate_ref: ArtifactRef;
+  scene_refs: ArtifactRef[];
+  script_md: string;
+  preprocess_ok: boolean;
+}
+
+export interface NovelAuditResult {
+  run_id: string;
+  findings: NovelFinding[];
+  blockers: number;
+}
+
+export interface NovelSelectionEntry {
+  episode_number: number;
+  candidate_id: string;
+  candidate_version?: string;
+}
+
+export interface NovelLockResult {
+  locked_script_id: string;
+  lock_ref: ArtifactRef;
+  script_md: string;
+}
+
+export interface NovelWriteEpisode {
+  locked_script_id: string;
+  title?: string;
+  replace_project_id?: string;
+}
+
+// ---- v4 three-layer production contracts (Go scriptparse.ProductionSnapshot) ----
+
+export type {
+  ArtifactInventoryInput,
+  ArtifactInventoryProjectionItem,
+  ArtifactInventoryProjection,
+} from './longVideoArtifacts';
+
+export interface ProductionReviewFinding {
+  id?: string;
+  finding_id?: string;
+  problem: string;
+  severity?: string;
+  field_path?: string;
+  repair_instruction?: string;
+}
+
+export interface ProductionReviewPacket {
+  packet_id: string;
+  artifact_kind: string;
+  artifact_id: string;
+  version: string;
+  content_hash: string;
+  status: string;
+  reviewed: boolean;
+  repair_round: number;
+  technical_retries?: number;
+  findings?: ProductionReviewFinding[];
+  patches?: Array<{ finding_id?: string; field_path?: string; before?: unknown; after?: unknown; note?: string }>;
+  warnings?: string[];
+  decisions?: string[];
+  affected_refs?: string[];
+  allowed_actions?: string[];
+  reviewed_hash?: string;
+}
+
+export interface ProductionRunOptions {
+  model?: string;
+  locale?: string;
+  stop_at?: string;
+  only_scene_ids?: string[];
+  target_duration_sec?: number;
+  preferred_shot_sec?: number;
+  max_shot_sec?: number;
+  instruction?: string;
+}
+
+export interface ProductionSnapshot {
+  production_id: string;
+  episode_id: string;
+  series_id: string;
+  status: string;
+  revision: number;
+  locked_script_ref?: ArtifactRef;
+  story_lock_ref?: ArtifactRef;
+  direction_lock_ref?: ArtifactRef;
+  story_lock_hash?: string;
+  workflow?: Record<string, unknown>;
+  state: Record<string, unknown>;
+  llm_calls: number;
+  decisions?: Array<Record<string, unknown>>;
+}
+
+/** Immutable impact reports and hash-verified refs remain available in review contexts. */
+export interface ShotProductionEditPayload {
+  narrative_purpose?: string;
+  shot_size?: string;
+  camera_angle?: string;
+  camera_movement?: string;
+  composition?: string;
+  visual_action?: string;
+  duration_sec?: number;
+  performance_plans?: unknown[];
+  lighting?: unknown;
+  audio_mode?: string;
+  dialogue_lines?: unknown[];
+  keyframe_prompt?: string;
+  video_prompt?: string;
+  start_visual?: string;
+  end_visual?: string;
+  negative_prompt?: string;
+  audio_prompt?: string;
+}
+
+export interface ProductionReferenceBinding {
+  entity_kind: string;
+  entity_id: string;
+  asset_id: string;
+  asset_kind?: string;
+  role: 'entity' | 'look' | 'location' | 'style';
+  note?: string;
+}
+
 export interface LongVideoProjectState {
-  version: 1 | 2;
+  version: 2;
   revision?: number;
   strategy: 'segmented_i2v' | 'latent_extend';
   /** Main editor tab: script source → cast roster → scene roster → storyboard timeline. */
   editor_tab?: LongVideoEditorTab;
   title?: string;
   script_text?: string;
-  /** @deprecated use script_text */
-  brief?: string;
-  /** @deprecated use script_text */
-  chapter_text?: string;
   chapter_title?: string;
   chapter_analysis?: LongVideoChapterAnalysis;
   /** Multi-stage script parse SoR. */
   script_pipeline?: ScriptPipeline;
+  /** Phase-specific execution inputs, saved before each provider request. */
+  execution_plans?: Record<string, ScriptRenderPlan>;
   target_duration_sec: number;
   /** Plan-round [Anchor] cached from last storyboard expand; reference only. */
   character_anchor?: string;
   /**
-   * Episode-local cast roster (standalone projects) or legacy cache.
-   * When series_id is set, prefer series state + character_variants.
+   * Episode-owned characters only (source=episode).
+   * Series-ref characters live on the project shared roster.
    */
   characters?: LongVideoCharacter[];
+  /** Ordered cast: series refs + episode-owned ids. */
+  cast?: EpisodeCastMember[];
   /**
-   * Episode-local scene roster (standalone projects) or legacy cache.
-   * When series_id is set, prefer series state + scene_variants.
+   * Episode-owned scenes only (source=episode).
+   * Series-ref scenes live on the project shared roster.
    */
   scenes?: LongVideoScene[];
+  /** Ordered scene roster: series refs + episode-owned ids. */
+  scene_cast?: EpisodeSceneMember[];
   style_anchor?: string;
   character_lora_id?: string;
   /** Optional model override for cast portrait generation (defaults to keyframe_model). */
   portrait_model?: string;
-  /** LLM for script/chapter parse (defaults to app default_model_llm when empty). */
-  script_parse_llm_model?: string;
   keyframe_model: string;
   segment_video_model: string;
   segment_duration_sec: number;
@@ -1009,30 +1513,92 @@ export interface LongVideoProjectState {
   project_id?: string;
   /** Parent series id when this project is an episode. */
   series_id?: string;
-  /** 1-based episode number within the series. */
+  /** 1-based season number within the series. */
+  season_number?: number;
+  /** 1-based episode number within the season. */
   episode_number?: number;
   /** Notes bridging from prior episode narrative. */
   continuity_notes?: string;
   opening_from_prev?: string;
-  /** Per-character field patches over series shared cast. */
-  character_variants?: Record<string, LongVideoCharacterVariant>;
-  /** Per-scene field patches over series shared scenes. */
-  scene_variants?: Record<string, LongVideoSceneVariant>;
+  continuity_bridge?: EpisodeContinuityBridge;
+  episode_exit?: EpisodeExitState;
   /**
-   * Parse-name / alias → series (or episode_only) character id.
+   * Parse-name / alias → series or episode character id.
    * Keys are normalized names, aliases, or incoming parse ids.
    */
   character_links?: Record<string, string>;
   /** Parse scene name / id → series (or episode_only) scene id. */
   scene_links?: Record<string, string>;
+  generation_attempts?: LongVideoGenerationAttempt[];
+  timeline?: LongVideoTimeline;
+  render_manifest?: LongVideoRenderManifest;
+  animatic_asset_id?: string;
   selection?: LongVideoSelection;
+}
+
+export interface LongVideoGenerationAttempt {
+  attempt_id: string;
+  shot_id?: string;
+  kind: 'keyframe' | 'segment' | 'audio' | 'animatic';
+  created_at: string;
+  profile_id?: string;
+  model_id?: string;
+  protocol?: string;
+  request?: Record<string, unknown>;
+  response_task_id?: string;
+  output_asset_id?: string;
+  error?: string;
+  cost_hint?: string;
+  input_revision?: Record<string, number>;
+}
+
+export interface LongVideoTimelineClip {
+  clip_id: string;
+  shot_id: string;
+  take_id?: string;
+  asset_id?: string;
+  order: number;
+  trim_in_sec?: number;
+  trim_out_sec?: number;
+  transition?: string;
+  volume?: number;
+}
+
+export interface LongVideoTimelineTrack {
+  track_id: string;
+  kind: 'video' | 'dialogue' | 'sfx' | 'music' | 'subtitle';
+  clips: LongVideoTimelineClip[];
+}
+
+export interface LongVideoTimeline {
+  tracks: LongVideoTimelineTrack[];
+  fps?: number;
+  revised_at?: string;
+}
+
+export interface LongVideoRenderManifest {
+  manifest_id: string;
+  created_at: string;
+  kind: 'animatic' | 'final';
+  resolution?: string;
+  fps?: number;
+  codec?: string;
+  loudness_lufs?: number;
+  include_native_audio?: boolean;
+  subtitle_asset_id?: string;
+  timeline_revision?: string;
+  shot_take_ids?: Record<string, string>;
+  parse_revision?: number;
+  output_asset_id?: string;
+  locked?: boolean;
 }
 
 export interface LongVideoProjectSummary {
   id: string;
   title: string;
+  schema_version?: number;
+  incompatible?: boolean;
   shot_count: number;
-  keyframe_count: number;
   segment_count: number;
   has_final: boolean;
   created_at: string;
@@ -1042,6 +1608,8 @@ export interface LongVideoProjectSummary {
 export interface LongVideoProjectDetail {
   id: string;
   title: string;
+  schema_version?: number;
+  incompatible?: boolean;
   state: Omit<LongVideoProjectState, 'project_id' | 'selection'>;
   created_at: string;
   updated_at: string;

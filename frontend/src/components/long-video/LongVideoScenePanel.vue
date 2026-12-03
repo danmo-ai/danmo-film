@@ -1,39 +1,5 @@
 <template>
-  <section class="lv-scene-workshop lv-section">
-    <div v-if="scriptSourceLabel || scenes.length" class="lv-scene-workshop__source">
-      <span v-if="scriptSourceLabel" class="lv-scene-workshop__source-text">{{ scriptSourceLabel }}</span>
-      <div class="lv-scene-workshop__source-actions">
-        <div
-          v-if="scenes.length && totalLookCount > 0"
-          class="lv-scene-workshop__progress"
-          :title="$tt('video.longVideoSceneReadyStat', { ready: readyRefCount, total: totalLookCount })"
-        >
-          <div class="lv-scene-workshop__progress-track">
-            <div
-              class="lv-scene-workshop__progress-fill"
-              :style="{ width: `${Math.round((readyRefCount / totalLookCount) * 100)}%` }"
-            />
-          </div>
-          <span class="lv-scene-workshop__stat">
-            {{ $tt('video.longVideoSceneReadyStat', { ready: readyRefCount, total: totalLookCount }) }}
-          </span>
-        </div>
-        <DqButton
-          v-if="missingRefCount > 0"
-          size="sm"
-          type="default"
-          :loading="batchGenerating"
-          :disabled="batchGenerating || refGeneratingKey != null"
-          @click="emit('batch-generate-refs')"
-        >
-          {{ $tt('video.longVideoSceneRefBatch', { n: missingRefCount }) }}
-        </DqButton>
-        <DqButton v-if="scriptSourceLabel" size="sm" type="text" @click="emit('go-to-script')">
-          {{ $tt('video.longVideoSceneEditScript') }}
-        </DqButton>
-      </div>
-    </div>
-
+  <section class="lv-scene-workshop lv-section" :style="projectAspectStyle">
     <div v-if="!scenes.length" class="lv-scene-workshop__empty">
       <div class="lv-scene-workshop__empty-card">
         <p class="lv-scene-workshop__empty-text">{{ $tt('video.longVideoSceneRosterEmpty') }}</p>
@@ -64,13 +30,24 @@
           <div class="lv-scene-workshop__scene-info">
             <span class="lv-scene-workshop__scene-name">{{ sc.name.trim() || $tt('video.longVideoSceneUntitled') }}</span>
             <span class="lv-scene-workshop__scene-meta">
-              <template v-if="projectBoundVersion(sc)">
-                {{ $tt('video.longVideoEpisodeBoundSceneVersion', { v: projectBoundVersion(sc) }) }}
-                ·
-              </template>
-              {{ $tt('video.longVideoSceneVariantCount', { n: sc.looks.length }) }}
+              <span
+                v-if="seriesLinked"
+                class="lv-scene-workshop__source-badge"
+                :class="sceneSource(sc) === 'series' ? 'is-series' : 'is-episode'"
+              >
+                {{
+                  sceneSource(sc) === 'series'
+                    ? $tt('video.longVideoCastSourceSeries')
+                    : $tt('video.longVideoCastSourceEpisode')
+                }}
+              </span>
+              {{
+                sceneMasterRefAssetId(sc)
+                  ? $tt('video.longVideoSceneMasterReady')
+                  : $tt('video.longVideoSceneMasterMissing')
+              }}
               ·
-              {{ $tt('video.longVideoSceneRefsReady', { n: refCountForScene(sc) }) }}
+              {{ $tt('video.longVideoSceneVariantCount', { n: Math.max(0, sc.looks.length - 1) }) }}
             </span>
           </div>
           <span
@@ -101,114 +78,55 @@
               />
               <span v-else>{{ sceneInitial(selectedScene.name) }}</span>
             </div>
-            <div class="lv-scene-workshop__detail-copy">
-              <DqInput
-                :model-value="selectedScene.name"
-                size="sm"
-                class="lv-scene-workshop__detail-name"
-                :disabled="identityReadOnly || identityLocked"
-                :placeholder="$tt('video.longVideoSceneNamePh')"
-                @update:model-value="onSceneName(selectedIndex, $event)"
-              />
-              <p v-if="identityLocked" class="lv-scene-workshop__identity-hint">
-                {{ $tt('video.longVideoAssetFinalReadOnlyHint') }}
-              </p>
-              <p v-else-if="identityReadOnly" class="lv-scene-workshop__identity-hint">
-                {{ $tt('video.longVideoIdentityReadOnlyHint') }}
-              </p>
-              <div class="lv-scene-workshop__detail-meta">
-                <span
-                  v-if="projectBoundVersion(selectedScene)"
-                  class="lv-scene-workshop__detail-chip is-bound-version"
-                >
-                  {{
-                    $tt('video.longVideoEpisodeBoundSceneVersion', {
-                      v: projectBoundVersion(selectedScene),
-                    })
-                  }}
-                </span>
-                <span class="lv-scene-workshop__detail-chip">
-                  {{ $tt('video.longVideoSceneVariantCount', { n: selectedScene.looks.length }) }}
-                </span>
-                <span
-                  class="lv-scene-workshop__detail-chip"
-                  :class="{ 'is-complete': sceneRefsComplete(selectedScene) }"
-                >
-                  {{ $tt('video.longVideoSceneRefsReady', { n: refCountForScene(selectedScene) }) }}
-                </span>
-              </div>
-            </div>
-          </div>
-          <div class="lv-scene-workshop__detail-actions">
-            <div
-              v-if="showLibraryControls"
-              class="lv-scene-workshop__library-controls"
-            >
+          <div class="lv-scene-workshop__detail-copy">
+            <DqInput
+              :model-value="selectedScene.name"
+              size="sm"
+              class="lv-scene-workshop__detail-name"
+              :placeholder="$tt('video.longVideoSceneNamePh')"
+              :disabled="identityReadOnly"
+              @update:model-value="onSceneName(selectedIndex, $event)"
+            />
+            <div class="lv-scene-workshop__detail-meta">
               <span
-                class="lv-scene-workshop__status-badge"
-                :class="selectedAssetStatus === 'final' ? 'is-final' : 'is-draft'"
+                v-if="seriesLinked"
+                class="lv-scene-workshop__detail-chip"
+                :class="isSelectedSeriesRef ? 'is-series' : 'is-episode'"
               >
                 {{
-                  selectedAssetStatus === 'final'
-                    ? $tt('video.longVideoAssetStatusFinal')
-                    : $tt('video.longVideoAssetStatusDraft')
+                  isSelectedSeriesRef
+                    ? $tt('video.longVideoCastSourceSeries')
+                    : $tt('video.longVideoCastSourceEpisode')
                 }}
               </span>
-              <template v-if="selectedScene.library_entity_id && selectedAssetStatus === 'final'">
-                <label class="lv-scene-workshop__library-version">
-                  <span class="lv-scene-workshop__library-version-label">
-                    {{ $tt('video.longVideoSceneLibraryVersionSelect') }}
-                  </span>
-                  <DqSelect
-                    :model-value="selectedScene.library_version ?? ''"
-                    size="sm"
-                    class="lv-scene-workshop__library-version-select"
-                    :loading="libraryVersionsLoading"
-                    :disabled="libraryVersionsLoading || librarySwitching"
-                    @update:model-value="onLibraryVersionSelect"
-                  >
-                    <DqOption
-                      v-for="v in libraryVersions"
-                      :key="v.version"
-                      :label="libraryVersionOptionLabel(v)"
-                      :value="v.version"
-                    />
-                  </DqSelect>
-                </label>
-              </template>
               <span
-                v-else-if="selectedScene.library_version && selectedAssetStatus === 'draft'"
-                class="lv-scene-workshop__based-on"
+                class="lv-scene-workshop__detail-chip"
+                :class="{ 'is-complete': Boolean(sceneMasterRefAssetId(selectedScene)) }"
               >
-                {{ $tt('video.longVideoAssetStatusBasedOn', { v: selectedScene.library_version }) }}
+                {{
+                  sceneMasterRefAssetId(selectedScene)
+                    ? $tt('video.longVideoSceneMasterReady')
+                    : $tt('video.longVideoSceneMasterMissing')
+                }}
               </span>
-              <DqButton
-                v-if="selectedAssetStatus === 'draft'"
-                size="sm"
-                type="default"
-                :loading="librarySaving"
-                @click="emit('save-draft', selectedScene.id)"
+              <span class="lv-scene-workshop__detail-chip">
+                {{ $tt('video.longVideoSceneVariantCount', { n: Math.max(0, selectedScene.looks.length - 1) }) }}
+              </span>
+              <span
+                class="lv-scene-workshop__detail-chip"
+                :class="{ 'is-complete': sceneRefsComplete(selectedScene) }"
               >
-                {{ $tt('video.longVideoAssetSaveDraft') }}
-              </DqButton>
-              <DqButton
-                v-if="selectedAssetStatus === 'draft'"
-                size="sm"
-                type="primary"
-                :loading="libraryPublishing"
-                @click="emit('finalize-asset', selectedScene.id)"
-              >
-                {{ $tt('video.longVideoAssetFinalize') }}
-              </DqButton>
-              <DqButton
-                v-if="selectedAssetStatus === 'final'"
-                size="sm"
-                type="primary"
-                @click="emit('fork-draft', selectedScene.id)"
-              >
-                {{ $tt('video.longVideoAssetForkDraft') }}
-              </DqButton>
+                {{
+                  $tt('video.longVideoSceneReadyStat', {
+                    ready: refCountForScene(selectedScene),
+                    total: selectedScene.looks.length,
+                  })
+                }}
+              </span>
             </div>
+          </div>
+        </div>
+          <div class="lv-scene-workshop__detail-actions">
             <DqButton
               v-if="canRestoreFromSeries"
               size="sm"
@@ -225,12 +143,19 @@
             >
               {{ $tt('video.longVideoPromoteSceneToSeries') }}
             </DqButton>
-            <DqButton type="primary" size="sm" @click="addLook(selectedIndex)">
+            <DqButton size="sm" type="default" @click="addLook(selectedIndex)">
               <DqIcon :size="12"><Plus /></DqIcon>
               {{ $tt('video.longVideoSceneAddVariant') }}
             </DqButton>
+            <DqButton
+              type="primary"
+              size="sm"
+              :loading="saving"
+              @click="emit('save')"
+            >
+              {{ $tt('video.longVideoSaveStepScenes') }}
+            </DqButton>
             <DqIconButton
-              v-if="!identityLocked"
               type="text"
               size="sm"
               class="lv-scene-workshop__detail-delete"
@@ -242,163 +167,347 @@
           </div>
         </header>
 
-        <div class="lv-scene-workshop__looks">
+        <section
+          v-if="masterLookEntry"
+          class="lv-scene-workshop__master"
+          :aria-label="$tt('video.longVideoSceneMasterSection')"
+        >
+          <div class="lv-scene-workshop__looks-head">
+            <h3 class="lv-scene-workshop__looks-title">{{ $tt('video.longVideoSceneMasterSection') }}</h3>
+            <p class="lv-scene-workshop__looks-hint">{{ $tt('video.longVideoSceneMasterSectionHint') }}</p>
+          </div>
           <article
-            v-for="(lk, li) in selectedScene.looks"
-            :key="lk.id"
-            class="lv-scene-workshop__look-card"
-            :class="{ 'lv-scene-workshop__look-card--ready': Boolean(lk.reference_asset_id) }"
+            class="lv-scene-workshop__look-card lv-scene-workshop__look-card--master"
+            :class="{ 'lv-scene-workshop__look-card--ready': Boolean(masterLookEntry.look.reference_asset_id) }"
           >
             <div
               class="lv-scene-workshop__look-ref"
-              :class="{ 'is-empty': !lk.reference_asset_id, 'is-loading': refGeneratingKey === refKey(selectedIndex, li) }"
+              :class="{
+                'is-empty': !masterLookEntry.look.reference_asset_id,
+                'is-loading': refGeneratingKey === refKey(selectedIndex, masterLookEntry.index),
+              }"
             >
-              <img v-if="lk.reference_asset_id" :src="refUrl(lk.reference_asset_id)" alt="" />
+              <img
+                v-if="masterLookEntry.look.reference_asset_id"
+                :src="refUrl(masterLookEntry.look.reference_asset_id)"
+                alt=""
+              />
               <div v-else class="lv-scene-workshop__look-ref-empty">
                 <DqIcon :size="22"><PictureFilled /></DqIcon>
-                <span>{{ $tt('video.longVideoSceneRefMissing') }}</span>
-              </div>
-              <div class="lv-scene-workshop__look-badges">
-                <span
-                  class="lv-scene-workshop__look-badge"
-                  :class="lk.reference_asset_id ? 'is-ready' : 'is-pending'"
-                >
-                  {{ lk.reference_asset_id ? $tt('video.longVideoSceneRefReady') : $tt('video.longVideoSceneRefMissing') }}
-                </span>
               </div>
               <div
-                v-if="refGeneratingKey === refKey(selectedIndex, li)"
+                v-if="refGeneratingKey === refKey(selectedIndex, masterLookEntry.index)"
                 class="lv-scene-workshop__look-loading"
                 aria-live="polite"
               >
                 <DqIcon :size="20"><Loading /></DqIcon>
               </div>
               <div
-                v-if="lk.reference_asset_id && !isLookLocked(lk)"
+                v-if="!lookReadOnly(selectedScene, masterLookEntry.look.id)"
                 class="lv-scene-workshop__look-ref-overlay"
               >
                 <button
                   type="button"
                   class="lv-scene-workshop__look-overlay-btn"
                   :disabled="batchGenerating || refGeneratingKey != null"
-                  @click="emit('pick-ref-gallery', selectedIndex, li)"
+                  @click="emit('pick-ref-gallery', selectedIndex, masterLookEntry.index)"
                 >
                   {{ $tt('video.longVideoSceneRefImport') }}
                 </button>
                 <button
+                  v-if="masterLookEntry.look.reference_asset_id"
                   type="button"
                   class="lv-scene-workshop__look-overlay-btn lv-scene-workshop__look-overlay-btn--danger"
                   :disabled="batchGenerating || refGeneratingKey != null"
-                  @click="emit('clear-ref', selectedIndex, li)"
+                  @click="emit('clear-ref', selectedIndex, masterLookEntry.index)"
                 >
                   {{ $tt('video.longVideoClearShort') }}
                 </button>
               </div>
             </div>
 
+            <div class="lv-scene-workshop__look-meta">
+              <span class="lv-scene-workshop__look-badge is-master">{{ $tt('video.longVideoSceneMasterBadge') }}</span>
+              <span
+                class="lv-scene-workshop__look-status"
+                :class="masterLookEntry.look.reference_asset_id ? 'is-ready' : 'is-pending'"
+              >
+                {{
+                  masterLookEntry.look.reference_asset_id
+                    ? $tt('video.longVideoSceneRefReady')
+                    : $tt('video.longVideoSceneRefMissing')
+                }}
+              </span>
+            </div>
+
             <div class="lv-scene-workshop__look-body">
               <label class="lv-scene-workshop__field">
-                <span class="lv-scene-workshop__field-label">{{ $tt('video.longVideoSceneVariantPh') }}</span>
+                <span class="lv-scene-workshop__field-label">{{ $tt('video.longVideoSceneBodyLabel') }}</span>
                 <DqInput
-                  :model-value="lk.label"
-                  size="sm"
-                  class="lv-scene-workshop__look-label"
-                  :disabled="isLookLocked(lk)"
-                  :placeholder="formatSceneLookOptionLabel(lk, uiLocale)"
-                  @update:model-value="onLookLabel(selectedIndex, li, $event)"
-                />
-              </label>
-              <label class="lv-scene-workshop__field">
-                <span class="lv-scene-workshop__field-label">{{ $tt('video.longVideoSceneBodyPh') }}</span>
-                <DqInput
-                  :model-value="lk.body"
+                  :model-value="masterLookEntry.look.body"
                   type="textarea"
                   :rows="3"
-                  size="sm"
                   class="lv-scene-workshop__look-desc"
-                  :disabled="isLookLocked(lk)"
-                  :placeholder="$tt('video.longVideoSceneBodyPh')"
-                  @update:model-value="onLookBody(selectedIndex, li, $event)"
+                  :placeholder="$tt('video.longVideoSceneMasterBodyPh')"
+                  :disabled="lookReadOnly(selectedScene, masterLookEntry.look.id)"
+                  @update:model-value="onLookBody(selectedIndex, masterLookEntry.index, $event)"
                 />
               </label>
-              <label v-if="lk.reference_asset_id || lk.vision_description" class="lv-scene-workshop__field">
+              <label v-if="masterLookEntry.look.environment_prompt" class="lv-scene-workshop__field">
+                <span class="lv-scene-workshop__field-label">{{ $tt('video.longVideoSceneEnvPromptLabel') }}</span>
+                <DqInput
+                  :model-value="masterLookEntry.look.environment_prompt || ''"
+                  type="textarea"
+                  :rows="3"
+                  class="lv-scene-workshop__look-env"
+                  :placeholder="$tt('video.longVideoSceneEnvPromptLabel')"
+                  :disabled="lookReadOnly(selectedScene, masterLookEntry.look.id)"
+                  @update:model-value="onLookEnvironmentPrompt(selectedIndex, masterLookEntry.index, $event)"
+                />
+              </label>
+              <label
+                v-if="masterLookEntry.look.reference_asset_id || masterLookEntry.look.vision_description"
+                class="lv-scene-workshop__field"
+              >
                 <span class="lv-scene-workshop__field-label">{{ $tt('video.longVideoSceneVisionDescriptionPh') }}</span>
                 <DqInput
-                  :model-value="lk.vision_description || ''"
+                  :model-value="masterLookEntry.look.vision_description || ''"
                   type="textarea"
                   :rows="2"
-                  size="sm"
                   class="lv-scene-workshop__look-vision"
-                  :disabled="isLookLocked(lk)"
                   :placeholder="$tt('video.longVideoSceneVisionDescriptionExamplePh')"
-                  @update:model-value="onLookVisionDescription(selectedIndex, li, $event)"
+                  :disabled="lookReadOnly(selectedScene, masterLookEntry.look.id)"
+                  @update:model-value="onLookVisionDescription(selectedIndex, masterLookEntry.index, $event)"
                 />
               </label>
             </div>
 
             <footer class="lv-scene-workshop__look-foot">
+              <template v-if="!lookReadOnly(selectedScene, masterLookEntry.look.id)">
+                <DqButton
+                  size="sm"
+                  type="default"
+                  :loading="envExpandingKey === refKey(selectedIndex, masterLookEntry.index)"
+                  :disabled="
+                    batchGenerating
+                    || refGeneratingKey != null
+                    || Boolean(envExpandingKey)
+                    || !(masterLookEntry.look.body || '').trim()
+                  "
+                  @click="emit('expand-env', selectedIndex, masterLookEntry.index)"
+                >
+                  {{ $tt('video.longVideoSceneEnvExpand') }}
+                </DqButton>
+                <DqButton
+                  size="sm"
+                  type="primary"
+                  :loading="refGeneratingKey === refKey(selectedIndex, masterLookEntry.index)"
+                  :disabled="batchGenerating || refGeneratingKey != null"
+                  @click="emit('generate-ref', selectedIndex, masterLookEntry.index)"
+                >
+                  {{ $tt('video.longVideoSceneMasterGenerate') }}
+                </DqButton>
+                <DqButton
+                  v-if="masterLookEntry.look.reference_asset_id"
+                  size="sm"
+                  type="text"
+                  :loading="visionBackfillKey === refKey(selectedIndex, masterLookEntry.index)"
+                  @click="emit('vision-backfill', selectedIndex, masterLookEntry.index)"
+                >
+                  {{ $tt('video.longVideoSceneVisionBackfill') }}
+                </DqButton>
+                <DqButton
+                  v-if="canPromoteLook(selectedScene, masterLookEntry.look.id)"
+                  size="sm"
+                  type="text"
+                  @click="emit('promote-look-to-series', selectedScene.id, masterLookEntry.look.id)"
+                >
+                  {{ $tt('video.longVideoPromoteLookToSeries') }}
+                </DqButton>
+              </template>
+            </footer>
+            <LongVideoEntityRelatedTasks
+              v-if="projectId"
+              :project-id="projectId"
+              phase="scene_ref"
+              :match="{ scene_id: selectedScene.id, scene_look_id: masterLookEntry.look.id }"
+              :label="$tt('video.longVideoRelatedTasksSceneRef')"
+              :refresh-token="refGeneratingKey"
+              @retry="emit('generate-ref', selectedIndex, masterLookEntry.index)"
+            />
+          </article>
+        </section>
+
+        <div class="lv-scene-workshop__looks-head">
+          <h3 class="lv-scene-workshop__looks-title">{{ $tt('video.longVideoSceneLooksSection') }}</h3>
+          <p class="lv-scene-workshop__looks-hint">{{ $tt('video.longVideoSceneLooksSectionHint') }}</p>
+        </div>
+
+        <div v-if="!variantLookEntries.length" class="lv-scene-workshop__variants-empty">
+          {{ $tt('video.longVideoSceneVariantsEmpty') }}
+        </div>
+
+        <div v-else class="lv-scene-workshop__looks">
+          <article
+            v-for="entry in variantLookEntries"
+            :key="entry.look.id"
+            class="lv-scene-workshop__look-card"
+            :class="{ 'lv-scene-workshop__look-card--ready': Boolean(entry.look.reference_asset_id) }"
+          >
+            <div
+              class="lv-scene-workshop__look-ref"
+              :class="{
+                'is-empty': !entry.look.reference_asset_id,
+                'is-loading': refGeneratingKey === refKey(selectedIndex, entry.index),
+              }"
+            >
+              <img
+                v-if="entry.look.reference_asset_id"
+                :src="refUrl(entry.look.reference_asset_id)"
+                alt=""
+              />
+              <div v-else class="lv-scene-workshop__look-ref-empty">
+                <DqIcon :size="22"><PictureFilled /></DqIcon>
+              </div>
+              <div
+                v-if="refGeneratingKey === refKey(selectedIndex, entry.index)"
+                class="lv-scene-workshop__look-loading"
+                aria-live="polite"
+              >
+                <DqIcon :size="20"><Loading /></DqIcon>
+              </div>
+              <div
+                v-if="!lookReadOnly(selectedScene, entry.look.id)"
+                class="lv-scene-workshop__look-ref-overlay"
+              >
+                <button
+                  type="button"
+                  class="lv-scene-workshop__look-overlay-btn"
+                  :disabled="batchGenerating || refGeneratingKey != null"
+                  @click="emit('pick-ref-gallery', selectedIndex, entry.index)"
+                >
+                  {{ $tt('video.longVideoSceneRefImport') }}
+                </button>
+                <button
+                  v-if="entry.look.reference_asset_id"
+                  type="button"
+                  class="lv-scene-workshop__look-overlay-btn lv-scene-workshop__look-overlay-btn--danger"
+                  :disabled="batchGenerating || refGeneratingKey != null"
+                  @click="emit('clear-ref', selectedIndex, entry.index)"
+                >
+                  {{ $tt('video.longVideoClearShort') }}
+                </button>
+              </div>
+            </div>
+
+            <div class="lv-scene-workshop__look-meta">
               <span
-                v-if="showLibraryControls"
                 class="lv-scene-workshop__look-status"
-                :class="isLookLocked(lk) ? 'is-final' : 'is-draft'"
+                :class="entry.look.reference_asset_id ? 'is-ready' : 'is-pending'"
               >
                 {{
-                  isLookLocked(lk)
-                    ? $tt('video.longVideoAssetStatusFinal')
-                    : $tt('video.longVideoAssetStatusDraft')
+                  entry.look.reference_asset_id
+                    ? $tt('video.longVideoSceneRefReady')
+                    : $tt('video.longVideoSceneRefMissing')
                 }}
               </span>
-              <DqButton
-                v-if="!isLookLocked(lk)"
-                size="sm"
-                type="primary"
-                :loading="refGeneratingKey === refKey(selectedIndex, li)"
-                :disabled="batchGenerating || refGeneratingKey != null"
-                @click="emit('generate-ref', selectedIndex, li)"
+            </div>
+
+            <div class="lv-scene-workshop__look-body">
+              <label class="lv-scene-workshop__field">
+                <span class="lv-scene-workshop__field-label">{{ $tt('video.longVideoSceneVariantPh') }}</span>
+                <DqInput
+                  :model-value="entry.look.label"
+                  class="lv-scene-workshop__look-label"
+                  :placeholder="formatSceneLookOptionLabel(entry.look, uiLocale)"
+                  @update:model-value="onLookLabel(selectedIndex, entry.index, $event)"
+                />
+              </label>
+              <label class="lv-scene-workshop__field">
+                <span class="lv-scene-workshop__field-label">{{ $tt('video.longVideoSceneBodyLabel') }}</span>
+                <DqInput
+                  :model-value="entry.look.body"
+                  type="textarea"
+                  :rows="3"
+                  class="lv-scene-workshop__look-desc"
+                  :placeholder="$tt('video.longVideoSceneVariantBodyPh')"
+                  @update:model-value="onLookBody(selectedIndex, entry.index, $event)"
+                />
+              </label>
+              <label v-if="entry.look.environment_prompt" class="lv-scene-workshop__field">
+                <span class="lv-scene-workshop__field-label">{{ $tt('video.longVideoSceneEnvPromptLabel') }}</span>
+                <DqInput
+                  :model-value="entry.look.environment_prompt || ''"
+                  type="textarea"
+                  :rows="3"
+                  class="lv-scene-workshop__look-env"
+                  :placeholder="$tt('video.longVideoSceneEnvPromptLabel')"
+                  @update:model-value="onLookEnvironmentPrompt(selectedIndex, entry.index, $event)"
+                />
+              </label>
+              <label
+                v-if="entry.look.reference_asset_id || entry.look.vision_description"
+                class="lv-scene-workshop__field"
               >
-                {{ $tt('video.longVideoSceneRefGenerate') }}
-              </DqButton>
+                <span class="lv-scene-workshop__field-label">{{ $tt('video.longVideoSceneVisionDescriptionPh') }}</span>
+                <DqInput
+                  :model-value="entry.look.vision_description || ''"
+                  type="textarea"
+                  :rows="2"
+                  class="lv-scene-workshop__look-vision"
+                  :placeholder="$tt('video.longVideoSceneVisionDescriptionExamplePh')"
+                  @update:model-value="onLookVisionDescription(selectedIndex, entry.index, $event)"
+                />
+              </label>
+            </div>
+
+            <footer class="lv-scene-workshop__look-foot">
               <DqButton
-                v-if="!isLookLocked(lk) && !lk.reference_asset_id"
                 size="sm"
                 type="default"
-                :disabled="batchGenerating || refGeneratingKey != null"
-                @click="emit('pick-ref-gallery', selectedIndex, li)"
+                :loading="envExpandingKey === refKey(selectedIndex, entry.index)"
+                :disabled="
+                  batchGenerating
+                  || refGeneratingKey != null
+                  || Boolean(envExpandingKey)
+                  || !(entry.look.body || '').trim()
+                "
+                @click="emit('expand-env', selectedIndex, entry.index)"
               >
-                {{ $tt('video.longVideoSceneRefImport') }}
+                {{ $tt('video.longVideoSceneEnvExpand') }}
               </DqButton>
               <DqButton
-                v-if="!isLookLocked(lk) && lk.reference_asset_id"
+                size="sm"
+                type="primary"
+                :loading="refGeneratingKey === refKey(selectedIndex, entry.index)"
+                :disabled="batchGenerating || refGeneratingKey != null || !hasMasterRef"
+                @click="emit('generate-ref', selectedIndex, entry.index)"
+              >
+                {{ $tt('video.longVideoSceneVariantGenerateFromMaster') }}
+              </DqButton>
+              <DqButton
+                v-if="entry.look.reference_asset_id"
                 size="sm"
                 type="text"
-                :loading="visionBackfillKey === refKey(selectedIndex, li)"
-                @click="emit('vision-backfill', selectedIndex, li)"
+                :loading="visionBackfillKey === refKey(selectedIndex, entry.index)"
+                @click="emit('vision-backfill', selectedIndex, entry.index)"
               >
                 {{ $tt('video.longVideoSceneVisionBackfill') }}
               </DqButton>
               <DqButton
-                v-if="showLibraryControls && !isLookLocked(lk)"
-                size="sm"
-                type="default"
-                @click="emit('finalize-look', selectedScene.id, lk.id)"
-              >
-                {{ $tt('video.longVideoAssetFinalizeSceneLook') }}
-              </DqButton>
-              <DqButton
-                v-if="canPromoteLook(selectedScene.id, lk.id)"
+                v-if="canPromoteLook(selectedScene, entry.look.id)"
                 size="sm"
                 type="text"
-                @click="emit('promote-look-to-series', selectedScene.id, lk.id)"
+                @click="emit('promote-look-to-series', selectedScene.id, entry.look.id)"
               >
                 {{ $tt('video.longVideoPromoteLookToSeries') }}
               </DqButton>
               <DqIconButton
-                v-if="selectedScene.looks.length > 1 && !isLookLocked(lk)"
                 type="text"
                 size="sm"
                 class="lv-scene-workshop__look-remove"
                 :label="$tt('common.delete')"
-                @click="removeLook(selectedIndex, li)"
+                @click="removeLook(selectedIndex, entry.index)"
               >
                 <DqIcon :size="12"><Close /></DqIcon>
               </DqIconButton>
@@ -407,15 +516,22 @@
               v-if="projectId"
               :project-id="projectId"
               phase="scene_ref"
-              :match="{ scene_id: selectedScene.id, scene_look_id: lk.id }"
+              :match="{ scene_id: selectedScene.id, scene_look_id: entry.look.id }"
               :label="$tt('video.longVideoRelatedTasksSceneRef')"
               :refresh-token="refGeneratingKey"
+              @retry="emit('generate-ref', selectedIndex, entry.index)"
             />
           </article>
         </div>
+      <section v-if="selectedScene && (selectedSceneDesigns.length || relatedProps.length)" class="lv-director-designs">
+        <h3>{{ locale.startsWith('zh') ? '导演设计与相关道具 · 只读' : 'Director design & related props · read-only' }}</h3>
+        <details v-for="design in selectedSceneDesigns" :key="design.design_id"><summary>{{ design.design_id }}</summary>
+          <p v-if="design.layout">{{ design.layout }}</p><p v-if="design.atmosphere">{{ design.atmosphere }}</p><p v-if="design.base_lighting">{{ design.base_lighting }}</p>
+        </details>
+        <p v-if="relatedProps.length">{{ locale.startsWith('zh') ? '道具' : 'Props' }}: {{ relatedProps.map((row) => row.name).join(locale.startsWith('zh') ? '、' : ', ') }}</p>
+      </section>
       </div>
     </div>
-
   </section>
 </template>
 
@@ -425,195 +541,120 @@ import { useI18n } from 'vue-i18n';
 import { Close, Delete, Loading, PictureFilled, Plus } from '@danqing/dq-shell';
 import LongVideoEntityRelatedTasks from './LongVideoEntityRelatedTasks.vue';
 import { api } from '@/utils/api';
-import type { LibraryEntityVersion, LongVideoScene } from '@/types';
-import {
-  libraryVersionStatus,
-  sceneAssetStatus,
-  sceneLookStatus,
-} from '@/utils/longVideoLibrary';
-import type { LongVideoSceneLook } from '@/types';
+import type { EpisodeSceneSource, LongVideoScene, LongVideoSceneLook } from '@/types';
 import {
   createSceneEntry,
   createSceneLookEntry,
   formatSceneLookOptionLabel,
-  looksMissingSceneReference,
+  isSceneMasterLook,
+  sceneMasterLook,
+  sceneMasterRefAssetId,
+  projectReferencePixels,
 } from '@/utils/longVideoProject';
 
+type ScenePanelScene = LongVideoScene & {
+  source?: EpisodeSceneSource;
+  series_look_ids?: string[];
+};
+
 const props = defineProps<{
-  scenes: LongVideoScene[];
-  scriptParsed?: boolean;
+  scenes: ScenePanelScene[];
+  visualDesigns?: Array<Extract<NonNullable<import('@/types').ScriptPipeline['visual_designs']>, unknown[]>[number]>;
+  propsRegistry?: NonNullable<import('@/types').ScriptEntityRegistry['props']>;
   projectId?: string;
   refGeneratingKey?: string | null;
+  envExpandingKey?: string | null;
   visionBackfillKey?: string | null;
   batchGenerating?: boolean;
+  saving?: boolean;
   seriesLinked?: boolean;
-  canRestoreFromSeries?: boolean;
-  promotableSceneIds?: string[];
-  promotableLookIds?: Record<string, string[]>;
-  episodeOnlySceneIds?: string[];
-  showLibraryControls?: boolean;
-  libraryPublishing?: boolean;
-  librarySaving?: boolean;
-  librarySwitching?: boolean;
+  /** Project output_size — master / variant previews match storyboard ratio. */
+  outputSize?: string;
 }>();
+
+const projectAspectStyle = computed(() => {
+  const { width, height } = projectReferencePixels(props.outputSize);
+  return {
+    '--lv-project-aspect': `${width} / ${height}`,
+    '--lv-project-aspect-number': (width / height).toFixed(6),
+  };
+});
 
 const emit = defineEmits<{
   (e: 'update:scenes', value: LongVideoScene[]): void;
+  (e: 'save'): void;
   (e: 'restore-series-master', sceneId?: string): void;
   (e: 'promote-to-series', sceneId: string): void;
   (e: 'promote-look-to-series', sceneId: string, lookId: string): void;
-  (e: 'switch-library-version', sceneId: string, version: number): void;
-  (e: 'save-draft', sceneId: string): void;
-  (e: 'finalize-asset', sceneId: string): void;
-  (e: 'finalize-look', sceneId: string, lookId: string): void;
-  (e: 'fork-draft', sceneId: string): void;
   (e: 'generate-ref', sceneIndex: number, lookIndex: number): void;
+  (e: 'expand-env', sceneIndex: number, lookIndex: number): void;
   (e: 'pick-ref-gallery', sceneIndex: number, lookIndex: number): void;
   (e: 'clear-ref', sceneIndex: number, lookIndex: number): void;
   (e: 'vision-backfill', sceneIndex: number, lookIndex: number): void;
-  (e: 'batch-generate-refs'): void;
-  (e: 'go-to-script'): void;
 }>();
 
 const seriesLinked = computed(() => Boolean(props.seriesLinked));
-const showLibraryControls = computed(() => Boolean(props.showLibraryControls));
-const libraryPublishing = computed(() => Boolean(props.libraryPublishing));
-const librarySaving = computed(() => Boolean(props.librarySaving));
-const librarySwitching = computed(() => Boolean(props.librarySwitching));
-const libraryVersions = ref<LibraryEntityVersion[]>([]);
-const libraryVersionsLoading = ref(false);
 
 const { t: $tt, locale } = useI18n();
 const uiLocale = computed(() => (locale.value.startsWith('zh') ? 'zh' : 'en'));
 const selectedIndex = ref(0);
 
-const missingRefCount = computed(() => looksMissingSceneReference(props.scenes).length);
-const totalLookCount = computed(() =>
-  props.scenes.reduce((sum, sc) => sum + sc.looks.length, 0),
-);
-const readyRefCount = computed(() =>
-  props.scenes.reduce(
-    (sum, sc) => sum + sc.looks.filter((lk) => Boolean(lk.reference_asset_id)).length,
-    0,
-  ),
-);
 const selectedScene = computed(() => props.scenes[selectedIndex.value] ?? null);
+const selectedSceneDesigns = computed(() => (props.visualDesigns ?? []).filter((design) => design.entity_id === selectedScene.value?.id || selectedScene.value?.looks.some((look) => look.id === design.look_id)));
+const relatedProps = computed(() => (props.propsRegistry ?? []).filter((row) => row.scene_ids?.includes(selectedScene.value?.id ?? '')));
 
-const selectedAssetStatus = computed(() =>
-  selectedScene.value ? sceneAssetStatus(selectedScene.value) : 'draft',
-);
-
-const identityLocked = computed(
-  () => showLibraryControls.value && selectedAssetStatus.value === 'final',
-);
-
-function isLookLocked(look: LongVideoSceneLook): boolean {
-  if (!showLibraryControls.value) return false;
-  return sceneLookStatus(look) === 'final';
-}
-
-const isSelectedEpisodeOnly = computed(() => {
-  const id = selectedScene.value?.id;
-  if (!id) return false;
-  return (props.episodeOnlySceneIds ?? props.promotableSceneIds ?? []).includes(id);
+const masterLookEntry = computed((): { look: LongVideoSceneLook; index: number } | null => {
+  const sc = selectedScene.value;
+  if (!sc) return null;
+  const look = sceneMasterLook(sc);
+  if (!look) return null;
+  const index = sc.looks.findIndex((lk) => lk.id === look.id);
+  return index >= 0 ? { look, index } : null;
 });
 
-const identityReadOnly = computed(
-  () =>
-    seriesLinked.value
-    && Boolean(selectedScene.value)
-    && !isSelectedEpisodeOnly.value,
-);
+const variantLookEntries = computed((): Array<{ look: LongVideoSceneLook; index: number }> => {
+  const sc = selectedScene.value;
+  if (!sc) return [];
+  return sc.looks
+    .map((look, index) => ({ look, index }))
+    .filter((row) => !isSceneMasterLook(sc, row.look.id));
+});
 
-/** Bound project scene version on episode page (read-only badge). */
-function projectBoundVersion(sc: LongVideoScene | null | undefined): number | null {
-  if (!sc || !seriesLinked.value || showLibraryControls.value) return null;
-  if ((props.episodeOnlySceneIds ?? props.promotableSceneIds ?? []).includes(sc.id)) {
-    return null;
-  }
-  const v = sc.library_version;
-  return typeof v === 'number' && v > 0 ? v : null;
+const hasMasterRef = computed(() => Boolean(sceneMasterRefAssetId(selectedScene.value)));
+
+function sceneSource(sc: ScenePanelScene | null | undefined): EpisodeSceneSource {
+  return sc?.source === 'series' ? 'series' : 'episode';
 }
+
+function seriesLookIds(sc: ScenePanelScene | null | undefined): string[] {
+  return sc?.series_look_ids ?? [];
+}
+
+function isSeriesLook(sc: ScenePanelScene | null | undefined, lookId: string): boolean {
+  return seriesLookIds(sc).includes(lookId);
+}
+
+const isSelectedSeriesRef = computed(() => sceneSource(selectedScene.value) === 'series');
+const identityReadOnly = computed(() => seriesLinked.value && isSelectedSeriesRef.value);
 
 const canPromoteSelectedToSeries = computed(() => {
-  const id = selectedScene.value?.id;
-  if (!id || !seriesLinked.value) return false;
-  return (props.promotableSceneIds ?? []).includes(id);
+  if (!seriesLinked.value || !selectedScene.value) return false;
+  return sceneSource(selectedScene.value) === 'episode';
 });
 
-const canRestoreFromSeries = computed(
-  () =>
-    seriesLinked.value
-    && Boolean(props.canRestoreFromSeries)
-    && Boolean(selectedScene.value)
-    && !isSelectedEpisodeOnly.value,
-);
-
-function canPromoteLook(sceneId: string, lookId: string): boolean {
-  if (!seriesLinked.value) return false;
-  return (props.promotableLookIds?.[sceneId] ?? []).includes(lookId);
-}
-
-function libraryVersionOptionLabel(v: LibraryEntityVersion): string {
-  const status = libraryVersionStatus(v);
-  const statusLabel =
-    status === 'final'
-      ? $tt('video.longVideoAssetStatusFinal')
-      : $tt('video.longVideoAssetStatusDraft');
-  const current = selectedScene.value?.library_version;
-  if (current === v.version) {
-    return $tt('video.longVideoLibraryVersionOptionCurrent', {
-      v: v.version,
-      status: statusLabel,
-    });
-  }
-  return $tt('video.longVideoLibraryVersionOption', { v: v.version, status: statusLabel });
-}
-
-async function loadLibraryVersions(entityId: string | undefined) {
-  if (!showLibraryControls.value || !entityId) {
-    libraryVersions.value = [];
-    return;
-  }
-  libraryVersionsLoading.value = true;
-  try {
-    libraryVersions.value = await api.library.listSceneVersions(entityId);
-  } catch {
-    libraryVersions.value = [];
-  } finally {
-    libraryVersionsLoading.value = false;
-  }
-}
-
-function onLibraryVersionSelect(value: unknown) {
-  const sc = selectedScene.value;
-  const version = Number(value);
-  if (!sc?.library_entity_id || !Number.isFinite(version) || version <= 0) return;
-  if (version === sc.library_version) return;
-  emit('switch-library-version', sc.id, version);
-}
-
-watch(
-  () => [showLibraryControls.value, selectedScene.value?.library_entity_id, selectedScene.value?.library_version] as const,
-  ([enabled, entityId]) => {
-    if (!enabled) {
-      libraryVersions.value = [];
-      return;
-    }
-    void loadLibraryVersions(entityId);
-  },
-  { immediate: true },
-);
-
-const scriptSourceLabel = computed(() => {
-  if (!props.scriptParsed) return '';
-  const n = props.scenes.length;
-  const looks = totalLookCount.value;
-  if (n > 0) {
-    return $tt('video.longVideoSceneFromScript', { n, looks });
-  }
-  return $tt('video.longVideoSceneFromScriptEmpty');
+const canRestoreFromSeries = computed(() => {
+  if (!seriesLinked.value || !isSelectedSeriesRef.value || !selectedScene.value) return false;
+  return selectedScene.value.looks.some((lk) => !isSeriesLook(selectedScene.value, lk.id));
 });
+
+function canPromoteLook(sc: ScenePanelScene, lookId: string): boolean {
+  if (!seriesLinked.value || sceneSource(sc) !== 'series') return false;
+  return !isSeriesLook(sc, lookId);
+}
+
+function lookReadOnly(sc: ScenePanelScene | null | undefined, lookId: string): boolean {
+  return Boolean(seriesLinked.value && isSeriesLook(sc, lookId));
+}
 
 watch(
   () => props.scenes.length,
@@ -635,8 +676,7 @@ function sceneInitial(name: string) {
 }
 
 function primaryRefAsset(sc: LongVideoScene) {
-  const lk = sc.looks.find((l) => l.id === sc.default_look_id) || sc.looks[0];
-  return lk?.reference_asset_id;
+  return sceneMasterRefAssetId(sc);
 }
 
 function refCountForScene(sc: LongVideoScene) {
@@ -667,7 +707,9 @@ function removeScene(si: number) {
 }
 
 function onSceneName(si: number, name: string) {
-  patchScenes(props.scenes.map((sc, i) => (i === si ? { ...sc, name } : sc)));
+  const sc = props.scenes[si];
+  if (!sc || (seriesLinked.value && sceneSource(sc) === 'series')) return;
+  patchScenes(props.scenes.map((row, i) => (i === si ? { ...row, name } : row)));
 }
 
 function addLook(si: number) {
@@ -679,40 +721,65 @@ function addLook(si: number) {
 }
 
 function removeLook(si: number, li: number) {
+  const sc = props.scenes[si];
+  const lookId = sc?.looks[li]?.id ?? '';
+  if (!sc || isSceneMasterLook(sc, lookId) || lookReadOnly(sc, lookId)) return;
   patchScenes(
-    props.scenes.map((sc, i) => {
-      if (i !== si) return sc;
-      const looks = sc.looks.filter((_, j) => j !== li);
-      const default_look_id =
-        sc.default_look_id === sc.looks[li]?.id ? looks[0]?.id ?? '' : sc.default_look_id;
-      return { ...sc, looks, default_look_id };
+    props.scenes.map((row, i) => {
+      if (i !== si) return row;
+      return { ...row, looks: row.looks.filter((_, j) => j !== li) };
     }),
   );
 }
 
 function onLookLabel(si: number, li: number, label: string) {
+  const sc = props.scenes[si];
+  const lookId = sc?.looks[li]?.id ?? '';
+  if (!sc || lookReadOnly(sc, lookId)) return;
   patchScenes(
-    props.scenes.map((sc, i) =>
+    props.scenes.map((row, i) =>
       i !== si
-        ? sc
+        ? row
         : {
-            ...sc,
-            looks: sc.looks.map((lk, j) => (j === li ? { ...lk, label } : lk)),
+            ...row,
+            looks: row.looks.map((lk, j) => (j === li ? { ...lk, label } : lk)),
           },
     ),
   );
 }
 
 function onLookBody(si: number, li: number, body: string) {
+  const sc = props.scenes[si];
+  const lookId = sc?.looks[li]?.id ?? '';
+  if (!sc || lookReadOnly(sc, lookId)) return;
+  patchScenes(
+    props.scenes.map((row, i) =>
+      i !== si
+        ? row
+        : {
+            ...row,
+            looks: row.looks.map((lk, j) =>
+              j === li ? { ...lk, body, environment_prompt: undefined } : lk,
+            ),
+          },
+    ),
+  );
+}
+
+function onLookEnvironmentPrompt(si: number, li: number, environmentPrompt: string) {
+  const trimmed = environmentPrompt.trim();
   patchScenes(
     props.scenes.map((sc, i) =>
       i !== si
         ? sc
         : {
             ...sc,
-            looks: sc.looks.map((lk, j) =>
-              j === li ? { ...lk, body, environment_prompt: undefined } : lk,
-            ),
+            looks: sc.looks.map((lk, j) => {
+              if (j !== li) return lk;
+              const next = { ...lk, environment_prompt: trimmed || undefined };
+              if (!trimmed) delete next.environment_prompt;
+              return next;
+            }),
           },
     ),
   );
@@ -744,77 +811,8 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 16px 16px;
   width: 100%;
   box-sizing: border-box;
-}
-
-.lv-scene-workshop__source {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-bottom: 10px;
-  border-bottom: 0.5px solid var(--dq-border-subtle);
-}
-
-.lv-scene-workshop__source-text {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--dq-font-size-caption);
-  color: var(--dq-label-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lv-scene-workshop__source-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.lv-scene-workshop__progress {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 140px;
-}
-
-.lv-scene-workshop__progress-track {
-  width: 72px;
-  height: 5px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--dq-fill-control) 70%, transparent);
-}
-
-.lv-scene-workshop__progress-fill {
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--dq-accent) 85%, white),
-    var(--dq-accent)
-  );
-  transition: width 0.25s ease;
-}
-
-.lv-scene-workshop__stat {
-  font-size: var(--dq-font-size-caption);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  padding: 4px 10px;
-  border-radius: 999px;
-  color: var(--dq-label-secondary);
-  background: color-mix(in srgb, var(--dq-accent) 10%, transparent);
-  border: 0.5px solid color-mix(in srgb, var(--dq-accent) 22%, transparent);
-  white-space: nowrap;
 }
 
 .lv-scene-workshop__empty {
@@ -851,8 +849,9 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   min-height: 0;
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
-  gap: 12px;
+  gap: 18px;
   overflow: hidden;
+  font-family: var(--dq-font-sans);
 }
 
 .lv-scene-workshop__sidebar {
@@ -860,12 +859,11 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px;
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--dq-surface-elevated) 55%, transparent);
-  border: 0.5px solid var(--dq-glass-border, var(--dq-border-subtle));
-  box-shadow: inset 0 1px 0 color-mix(in srgb, white 4%, transparent);
+  gap: 4px;
+  padding: 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--dq-radius-group);
+  background: var(--panel);
 }
 
 .lv-scene-workshop__scene {
@@ -874,40 +872,25 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 9px 10px 9px 12px;
-  border: 0.5px solid transparent;
-  border-radius: 11px;
+  padding: 10px;
+  border: 0;
+  border-radius: 10px;
   background: transparent;
+  color: var(--ink);
   cursor: pointer;
   text-align: left;
-  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+  transition: background 0.15s, color 0.15s;
 }
 
-.lv-scene-workshop__scene::before {
-  content: '';
-  position: absolute;
-  left: 4px;
-  top: 10px;
-  bottom: 10px;
-  width: 3px;
-  border-radius: 999px;
-  background: transparent;
-  transition: background 0.15s;
-}
-
-.lv-scene-workshop__scene:hover {
-  background: color-mix(in srgb, var(--dq-fill-control) 65%, transparent);
-}
+.lv-scene-workshop__scene::before { display: none; }
+.lv-scene-workshop__scene:hover { background: var(--dq-fill-control-hover); }
 
 .lv-scene-workshop__scene--active {
-  background: color-mix(in srgb, var(--dq-accent) 11%, transparent);
-  border-color: color-mix(in srgb, var(--dq-accent) 32%, transparent);
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--dq-accent) 8%, transparent);
+  background: var(--dq-accent-tint-strong);
+  color: var(--accent);
 }
 
-.lv-scene-workshop__scene--active::before {
-  background: var(--dq-accent);
-}
+.lv-scene-workshop__scene--active .lv-scene-workshop__scene-name { color: var(--accent); }
 
 .lv-scene-workshop__scene--add {
   justify-content: center;
@@ -915,8 +898,9 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   color: var(--dq-label-tertiary);
   font-size: var(--dq-font-size-caption);
   font-weight: 500;
-  border-style: dashed;
-  border-color: var(--dq-border-subtle);
+  border-style: solid;
+  border-width: 1px;
+  border-color: var(--line);
   margin-top: 4px;
 }
 
@@ -930,9 +914,7 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   flex-shrink: 0;
   border-radius: 8px;
   overflow: hidden;
-  background: color-mix(in srgb, var(--dq-bg-base) 80%, #000);
-  border: 0.5px solid color-mix(in srgb, white 8%, var(--dq-border-subtle));
-  box-shadow: 0 2px 8px color-mix(in srgb, black 25%, transparent);
+  background: var(--film-inset);
 }
 
 .lv-scene-workshop__scene-thumb img {
@@ -979,9 +961,34 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
 }
 
 .lv-scene-workshop__scene-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
   font-size: var(--dq-font-size-caption);
   font-weight: 500;
   color: var(--dq-label-tertiary);
+}
+
+.lv-scene-workshop__source-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.lv-scene-workshop__source-badge.is-series,
+.lv-scene-workshop__detail-chip.is-series {
+  color: var(--dq-label-secondary);
+  background: color-mix(in srgb, var(--dq-fill-muted-control) 80%, var(--dq-border-subtle));
+}
+
+.lv-scene-workshop__source-badge.is-episode,
+.lv-scene-workshop__detail-chip.is-episode {
+  color: var(--dq-accent);
+  background: color-mix(in srgb, var(--dq-accent) 12%, transparent);
 }
 
 .lv-scene-workshop__scene-warn {
@@ -990,7 +997,6 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   flex-shrink: 0;
   border-radius: 50%;
   background: var(--dq-warning);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dq-warning) 28%, transparent);
 }
 
 .lv-scene-workshop__scene-add-icon {
@@ -1003,31 +1009,24 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 0;
+  gap: 20px;
+  padding: 24px;
   min-width: 0;
   width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--dq-radius-group);
+  background: var(--panel);
+  box-sizing: border-box;
 }
 
 .lv-scene-workshop__detail-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background:
-    linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--dq-accent) 9%, var(--dq-surface-elevated)) 0%,
-      color-mix(in srgb, var(--dq-surface-elevated) 55%, transparent) 52%
-    );
-  border: 0.5px solid color-mix(in srgb, var(--dq-accent) 18%, var(--dq-border-subtle));
-  box-shadow:
-    inset 3px 0 0 var(--dq-accent),
-    inset 0 1px 0 color-mix(in srgb, white 5%, transparent),
-    0 6px 20px color-mix(in srgb, black 10%, transparent);
+  gap: 16px;
+  padding: 0 0 20px;
+  border-bottom: 1px solid var(--line);
   flex-shrink: 0;
 }
 
@@ -1049,19 +1048,14 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   border-radius: 10px;
   overflow: hidden;
   font-size: var(--dq-font-size-title);
-  font-weight: 700;
-  color: var(--dq-accent);
-  background: color-mix(in srgb, var(--dq-accent) 14%, transparent);
-  border: 0.5px solid color-mix(in srgb, var(--dq-accent) 32%, transparent);
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--dq-accent) 12%, transparent),
-    0 4px 14px color-mix(in srgb, black 22%, transparent);
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--dq-accent-tint-strong);
 }
 
 .lv-scene-workshop__detail-avatar--photo {
   padding: 0;
-  background: var(--dq-color-black);
-  border-color: color-mix(in srgb, white 10%, var(--dq-border-subtle));
+  background: var(--film-inset);
 }
 
 .lv-scene-workshop__detail-avatar img {
@@ -1087,16 +1081,15 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
 .lv-scene-workshop__detail-name :deep(.dq-input) {
   width: 100%;
   padding: 0;
-  font-size: var(--dq-font-size-body);
-  font-weight: 650;
-  letter-spacing: var(--dq-tracking-tighter);
-  line-height: 1.25;
+  font-family: var(--font-prose);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.35;
   color: var(--dq-label-primary);
   background: transparent;
   border: none;
   box-shadow: none;
   border-radius: 8px;
-  transition: background 0.15s, box-shadow 0.15s;
 }
 
 .lv-scene-workshop__detail-name :deep(.dq-input::placeholder) {
@@ -1128,23 +1121,15 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   padding: 3px 9px;
   border-radius: 999px;
   font-size: var(--dq-font-size-caption);
-  font-weight: 600;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--dq-label-secondary);
-  background: color-mix(in srgb, var(--dq-fill-control) 55%, transparent);
-  border: 0.5px solid var(--dq-border-subtle);
-}
-
-.lv-scene-workshop__detail-chip.is-bound-version {
-  color: color-mix(in srgb, var(--dq-accent) 88%, white);
-  background: color-mix(in srgb, var(--dq-accent) 12%, transparent);
-  border-color: color-mix(in srgb, var(--dq-accent) 32%, transparent);
+  background: var(--dq-fill-muted-control);
 }
 
 .lv-scene-workshop__detail-chip.is-complete {
-  color: color-mix(in srgb, var(--dq-success) 85%, white);
-  background: color-mix(in srgb, var(--dq-success) 12%, transparent);
-  border-color: color-mix(in srgb, var(--dq-success) 35%, transparent);
+  color: var(--dq-success);
+  background: var(--dq-success-surface);
 }
 
 .lv-scene-workshop__detail-actions {
@@ -1153,82 +1138,6 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
-  padding-left: 12px;
-  border-left: 0.5px solid color-mix(in srgb, var(--dq-border-subtle) 80%, transparent);
-}
-
-.lv-scene-workshop__library-controls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.lv-scene-workshop__library-version {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.lv-scene-workshop__library-version-label {
-  font-size: 11px;
-  color: var(--dq-label-tertiary);
-  white-space: nowrap;
-}
-
-.lv-scene-workshop__library-version-select {
-  min-width: 112px;
-}
-
-.lv-scene-workshop__status-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-
-.lv-scene-workshop__status-badge.is-draft {
-  color: var(--dq-label-secondary);
-  background: color-mix(in srgb, var(--dq-fill-control) 70%, transparent);
-  border: 0.5px solid var(--dq-border-subtle);
-}
-
-.lv-scene-workshop__status-badge.is-final {
-  color: color-mix(in srgb, var(--dq-accent) 90%, white);
-  background: color-mix(in srgb, var(--dq-accent) 14%, transparent);
-  border: 0.5px solid color-mix(in srgb, var(--dq-accent) 35%, transparent);
-}
-
-.lv-scene-workshop__based-on {
-  font-size: 11px;
-  color: var(--dq-label-tertiary);
-  white-space: nowrap;
-}
-
-.lv-scene-workshop__look-status {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.lv-scene-workshop__look-status.is-draft {
-  color: var(--dq-label-secondary);
-  background: color-mix(in srgb, var(--dq-fill-control) 70%, transparent);
-  border: 0.5px solid var(--dq-border-subtle);
-}
-
-.lv-scene-workshop__look-status.is-final {
-  color: color-mix(in srgb, var(--dq-accent) 90%, white);
-  background: color-mix(in srgb, var(--dq-accent) 14%, transparent);
-  border: 0.5px solid color-mix(in srgb, var(--dq-accent) 35%, transparent);
 }
 
 .lv-scene-workshop__detail-delete {
@@ -1236,20 +1145,76 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   height: 34px;
   border-radius: 10px;
   color: var(--dq-label-tertiary);
-  background: color-mix(in srgb, var(--dq-fill-control) 40%, transparent);
-  border: 0.5px solid var(--dq-border-subtle);
 }
 
 .lv-scene-workshop__detail-delete:hover {
   color: var(--dq-danger);
-  background: color-mix(in srgb, var(--dq-danger) 10%, transparent);
-  border-color: color-mix(in srgb, var(--dq-danger) 35%, transparent);
+  background: color-mix(in srgb, var(--dq-danger) 7%, transparent);
+}
+
+.lv-scene-workshop__master {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.lv-scene-workshop__look-card--master {
+  max-width: 560px;
+}
+
+.lv-scene-workshop__look-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.lv-scene-workshop__look-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--dq-font-size-caption);
+  font-weight: 600;
+}
+
+.lv-scene-workshop__look-badge.is-master {
+  color: var(--accent);
+  background: var(--dq-accent-tint-strong);
+}
+
+.lv-scene-workshop__variants-empty {
+  margin: 0 0 8px;
+  font-size: var(--dq-font-size-caption);
+  color: var(--dq-label-tertiary);
+  line-height: 1.45;
+}
+
+.lv-scene-workshop__looks-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+
+.lv-scene-workshop__looks-title {
+  margin: 0;
+  font-size: var(--dq-font-size-body);
+  font-weight: 650;
+  color: var(--dq-label-primary);
+}
+
+.lv-scene-workshop__looks-hint {
+  margin: 0;
+  font-size: var(--dq-font-size-caption);
+  color: var(--dq-label-tertiary);
+  line-height: 1.4;
 }
 
 .lv-scene-workshop__looks {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
   align-content: start;
   width: 100%;
   max-width: 100%;
@@ -1259,35 +1224,23 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
 .lv-scene-workshop__look-card {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+  min-width: 0;
   overflow: hidden;
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--dq-surface-elevated) 42%, transparent);
-  border: 0.5px solid var(--dq-glass-border, var(--dq-border-subtle));
-  box-shadow:
-    0 1px 0 color-mix(in srgb, white 4%, transparent),
-    0 8px 24px color-mix(in srgb, black 12%, transparent);
-  transition: border-color 0.18s, box-shadow 0.18s, transform 0.18s;
-}
-
-.lv-scene-workshop__look-card:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--dq-accent) 28%, var(--dq-border-subtle));
-  box-shadow:
-    0 1px 0 color-mix(in srgb, white 5%, transparent),
-    0 12px 28px color-mix(in srgb, var(--dq-accent) 10%, transparent);
-}
-
-.lv-scene-workshop__look-card--ready {
-  border-color: color-mix(in srgb, var(--dq-success) 22%, var(--dq-border-subtle));
+  background: transparent;
+  border: 0;
 }
 
 .lv-scene-workshop__look-ref {
   position: relative;
-  aspect-ratio: 16 / 9;
-  max-height: 220px;
+  aspect-ratio: var(--lv-project-aspect, 16 / 9);
+  width: min(100%, calc(48vh * var(--lv-project-aspect-number, 1.777778)));
+  max-width: calc(480px * var(--lv-project-aspect-number, 1.777778));
+  height: auto;
+  margin-inline: auto;
   overflow: hidden;
-  background: #080808;
-  border-bottom: 0.5px solid var(--dq-border-subtle);
+  border-radius: 12px;
+  background: var(--film-inset);
 }
 
 .lv-scene-workshop__look-ref img {
@@ -1297,41 +1250,24 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   display: block;
 }
 
-.lv-scene-workshop__look-badges {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  right: 10px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  pointer-events: none;
-}
-
-.lv-scene-workshop__look-badge {
-  padding: 3px 8px;
-  border-radius: 999px;
+.lv-scene-workshop__look-status {
   font-size: var(--dq-font-size-caption);
-  font-weight: 650;
-  letter-spacing: 0.01em;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border: 0.5px solid rgba(255, 255, 255, 0.12);
+  font-weight: 500;
+  color: var(--dq-label-secondary);
+  line-height: 1.35;
 }
 
-.lv-scene-workshop__look-badge.is-pending {
-  color: #ffd89a;
-  background: color-mix(in srgb, var(--dq-warning) 55%, rgba(0, 0, 0, 0.5));
+.lv-scene-workshop__look-status.is-ready {
+  color: var(--dq-success);
 }
 
-.lv-scene-workshop__look-badge.is-ready {
-  color: #b8f5c8;
-  background: color-mix(in srgb, var(--dq-success) 45%, rgba(0, 0, 0, 0.5));
+.lv-scene-workshop__look-status.is-pending {
+  color: var(--dq-warning);
 }
 
 .lv-scene-workshop__look-ref-empty {
   height: 100%;
-  min-height: 120px;
+  min-height: 140px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1339,13 +1275,6 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   gap: 10px;
   color: var(--dq-label-tertiary);
   font-size: var(--dq-font-size-caption);
-  background: repeating-linear-gradient(
-    -45deg,
-    transparent,
-    transparent 8px,
-    color-mix(in srgb, var(--dq-label-tertiary) 5%, transparent) 8px,
-    color-mix(in srgb, var(--dq-label-tertiary) 5%, transparent) 9px
-  );
 }
 
 .lv-scene-workshop__look-loading {
@@ -1362,7 +1291,8 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   position: absolute;
   inset: 0;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
   gap: 8px;
@@ -1385,6 +1315,7 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   font-weight: 500;
   cursor: pointer;
   transition: background 0.15s;
+  white-space: nowrap;
 }
 
 .lv-scene-workshop__look-overlay-btn:hover {
@@ -1400,7 +1331,7 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 14px 14px 0;
+  padding: 0;
 }
 
 .lv-scene-workshop__field {
@@ -1424,13 +1355,17 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
 
 .lv-scene-workshop__look-foot {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 8px;
-  padding: 12px 14px 14px;
-  margin-top: auto;
-  border-top: 0.5px solid var(--dq-border-subtle);
-  background: color-mix(in srgb, var(--dq-bg-base) 35%, transparent);
+  gap: 6px;
+  padding: 0;
+  margin-top: 0;
+}
+
+.lv-scene-workshop__look-foot :deep(.dq-btn) {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
 }
 
 .lv-scene-workshop__look-remove {
@@ -1470,5 +1405,19 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   .lv-scene-workshop__looks {
     grid-template-columns: 1fr;
   }
+
+  .lv-scene-workshop__look-foot {
+    flex-wrap: wrap;
+  }
 }
+
+@media (min-width: 901px) and (max-width: 1200px) {
+  .lv-scene-workshop__looks {
+    grid-template-columns: 1fr;
+  }
+}
+.lv-director-designs { margin-top: 18px; padding: 16px; border: 1px solid var(--dq-border); border-radius: 10px; background: var(--dq-bg-container); }
+.lv-director-designs h3 { margin: 0 0 10px; font-size: 14px; }
+.lv-director-designs details + details { margin-top: 8px; }
+.lv-director-designs p { margin: 8px 0 0; white-space: pre-wrap; color: var(--dq-text-secondary); }
 </style>

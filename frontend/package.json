@@ -9,7 +9,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
-    "canvas-unit": "npx --yes tsx src/utils/canvasEdges.unit.ts && npx --yes tsx src/utils/canvasExtendPreview.unit.ts && npx --yes tsx src/utils/canvasStaging.unit.ts && npx --yes tsx src/utils/registryParamSchema.unit.ts && npx --yes tsx src/utils/genTaskLog.unit.ts && npx --yes tsx src/utils/longVideoCast.unit.ts && npx --yes tsx src/utils/longVideoLibrary.unit.ts && npx --yes tsx src/utils/longVideoSeries.unit.ts && npx --yes tsx src/utils/longVideoProject.unit.ts"
+    "canvas-unit": "npx --yes tsx src/utils/longVideoCast.unit.ts && npx --yes tsx src/utils/longVideoSeries.unit.ts && npx --yes tsx src/utils/longVideoProject.unit.ts && npx --yes tsx src/utils/longVideoEpisodeAttach.unit.ts && npx --yes tsx src/utils/longVideoTimeline.unit.ts && npx --yes tsx src/utils/longVideoTimelineEdit.unit.ts && npx --yes tsx src/utils/omniRequestCompile.unit.ts && npx --yes tsx src/utils/longVideoContinuity.unit.ts && npx --yes tsx src/utils/scriptPipeline.unit.ts && npx --yes tsx src/utils/longVideoWorkflow.unit.ts && npx --yes tsx src/utils/longVideoTaskCenter.unit.ts && npx --yes tsx src/utils/longVideoEpisodeCast.unit.ts && npx --yes tsx src/utils/longVideoEpisodeScenes.unit.ts"
   },
   "dependencies": {
     "@danqing/dq-shell": "file:../../dq-ui/packages/shell",
@@ -24,12 +24,14 @@
     "vue-router": "^4.3.2"
   },
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "@vitejs/plugin-vue": "^5.0.5",
     "typescript": "^5.4.5",
     "vite": "^5.2.12",
     "vue-tsc": "^2.0.19"
   },
   "overrides": {
-    "@tanstack/vue-virtual": "3.13.12"
+    "@tanstack/vue-virtual": "3.13.12",
+    "vue": "$vue"
   }
 }

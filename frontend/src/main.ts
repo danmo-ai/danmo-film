@@ -7,27 +7,22 @@ import { toast } from './utils/feedback';
 import App from './App.vue';
 import { installDanQingUi } from './plugins/dq-ui';
 import { installTauriMacosShell } from './utils/desktop';
-import { useThemeStore } from './stores/theme';
-import '@danqing/dq-tokens/dq-mac.css';
-import '@danqing/dq-tokens/dq-mac-light.css';
-import '@danqing/dq-tokens/dq-tokyo-night.css';
-import '@danqing/dq-tokens/dq-nord-dark.css';
+import { applyTheme } from './stores/theme';
 import '@danqing/dq-tokens/dq-minimal-light.css';
-import '@danqing/dq-tokens/dq-recipe-dark.css';
 import '@danqing/dq-tokens/dq-recipe-light.css';
-import '@danqing/dq-tokens/dq-glass.css';
-import '@danqing/dq-tokens/dq-agent.css';
 import '@danqing/dq-ui/style.css';
 import '@danqing/dq-shell/style.css';
-import './styles/theme.css';
+import './styles/film-workspace.css';
 import './styles/film-shell.css';
 import '@danqing/dq-tokens/dq-tauri-macos.css';
 
-document.documentElement.classList.add('dq-mac', 'dark');
+document.documentElement.classList.add('dq-minimal-light');
 installTauriMacosShell();
 
 const app = createApp(App);
-registerDqIcons(app);
+// Linked dq-ui declarations carry their own Vue type identity in the monorepo.
+// Runtime Vue is deduped by Vite; bridge only the registration boundary.
+registerDqIcons(app as unknown as Parameters<typeof registerDqIcons>[0]);
 app.config.globalProperties.$tt = $tt;
 app.config.globalProperties.$mn = $mn;
 app.config.globalProperties.$md = $md;
@@ -40,8 +35,7 @@ app.use(router);
 installDanQingUi(app);
 app.use(i18n);
 
-const themeStore = useThemeStore();
-themeStore.init();
+applyTheme();
 app.mount('#app');
 
 function notifyGlobalError(title: string, message: string) {

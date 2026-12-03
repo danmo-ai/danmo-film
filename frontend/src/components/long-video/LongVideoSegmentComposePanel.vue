@@ -18,7 +18,7 @@
       </DqSelect>
     </div>
 
-    <div class="lv-seg-compose__meta-row">
+    <div v-if="!omniMode" class="lv-seg-compose__meta-row">
       <span class="lv-seg-compose__meta-label">{{ $tt('video.longVideoSegmentChainMode') }}</span>
       <DqSelect
         :model-value="chainMode"
@@ -42,10 +42,10 @@
       </DqSelect>
     </div>
 
-    <p v-if="chainMode === 'last_frame' && !canUseLastFrame" class="lv-seg-compose__hint">
+    <p v-if="!omniMode && chainMode === 'last_frame' && !canUseLastFrame" class="lv-seg-compose__hint">
       {{ $tt('video.longVideoSegmentChainFirstEdgeHint') }}
     </p>
-    <p v-else-if="chainModeHint" class="lv-seg-compose__hint">{{ chainModeHint }}</p>
+    <p v-else-if="!omniMode && chainModeHint" class="lv-seg-compose__hint">{{ chainModeHint }}</p>
 
     <div class="lv-seg-compose__prompt-wrap">
       <DqInput
@@ -125,6 +125,8 @@ const props = defineProps<{
   durationSec: number;
   durationOptions: number[];
   chainMode: LongVideoChainMode;
+  /** v4 omni production: chain mode is server-owned (ShotGroup semantics). */
+  omniMode?: boolean;
   canUseLastFrame?: boolean;
   canUseReferenceR2v?: boolean;
   params: SegmentComposeParams;

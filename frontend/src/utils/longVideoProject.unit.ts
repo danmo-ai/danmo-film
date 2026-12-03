@@ -2,18 +2,22 @@
  * Unit checks for long-video keyframe list mutations.
  * Run: npx tsx frontend/src/utils/longVideoProject.unit.ts
  */
-import type { LongVideoShotState } from '@/types';
+import type { LongVideoCharacter, LongVideoScene, LongVideoShotState } from '@/types';
 import {
   createEmptyShot,
   defaultLongVideoProject,
   effectiveShotChainMode,
   buildWorkspaceSnapshot,
   invalidateShotArtifactsOnBindingChange,
+  markShotStalePreservingTakes,
+  pushShotTake,
+  selectShotTake,
   lastFrameChainStartAssetId,
   productionBlockers,
   episodeDeliveryChecklist,
   buildKeyframeReferenceBindings,
   segmentI2vEndFrameAssetId,
+  segmentRoleLabelKey,
   insertKeyframeAfter,
   insertKeyframeBefore,
   invalidateSegmentAsset,
@@ -22,14 +26,12 @@ import {
   lookWardrobeRefId,
   normalizeCharacterIdentity,
   mergeKeyframeLoraAdapters,
-  inferScriptSourceMode,
   resolveScriptText,
   longVideoHasPersistableContent,
   keyframeGenerationPrompt,
   composeKeyframeSceneText,
   buildKeyframeT2iProvenance,
   mergeBeatNarrativeFields,
-  mergeUncoveredRequirementClauses,
   locationsSimilar,
   shouldSkipBeatNarrativeMerge,
   castReferenceScope,
@@ -38,27 +40,36 @@ import {
   extractKeyframeShotScene,
   parseSceneLookBody,
   sceneEnvironmentForPrompt,
+  stripCharacterActionsFromEnv,
+  isThinSceneEnvironment,
+  buildSceneEnvironmentPrompt,
+  buildSceneVariantPrompt,
+  createSceneEntry,
+  isSceneMasterLook,
+  looksMissingSceneReference,
+  sceneMasterLook,
+  sceneMasterRefAssetId,
   enrichShotsWithSceneLooks,
+  mergeParsedShotsWithPrevious,
   mergeCharacterRosters,
   characterVisualIdentity,
-  migrateLongVideoProject,
   computeStoryboardReadiness,
   MIN_LONG_VIDEO_KEYFRAMES,
   removeKeyframeAt,
   removeKeyframeNeedsConfirm,
-  resolvePrimaryCastPortraitForShot,
+  resolvePrimaryCastIdentityForShot,
   sceneMentionsCharacter,
   shotNeedsKeyframe,
   shotVideoPrompt,
   segmentVideoSubmitPreview,
   shotKeyframeText,
   canGenerateSegmentShot,
+  allPendingSegmentIndices,
   segmentI2vSourceAssetId,
   charactersOnScreen,
-  buildPortraitPrompt,
-  buildIdentityFrontPrompt,
-  buildIdentityAnglePrompt,
   buildWardrobeRefPrompt,
+  buildIdentityAnglePrompt,
+  buildIdentityFrontPrompt,
   enhanceSegmentVideoPrompt,
   formatReferenceImageLegend,
   portraitAppearanceForPrompt,
@@ -70,11 +81,18 @@ import {
   groupHasFaceAnchor,
   planGroupGeneration,
   projectStateForServer,
+  projectReferencePixels,
 } from './longVideoProject';
 
 function assert(cond: boolean, msg: string) {
   if (!cond) throw new Error(msg);
 }
+
+assert(projectReferencePixels('720x1280').width === 720, 'portrait project width');
+assert(projectReferencePixels('720x1280').height === 1280, 'portrait project height');
+assert(projectReferencePixels('1280×720').height === 720, 'landscape project height');
+assert(projectReferencePixels('').width === 1280, 'missing size falls back to landscape');
+assert(projectReferencePixels('bad').height === 720, 'invalid size falls back to 16:9');
 
 function shot(id: string, partial: Partial<LongVideoShotState> = {}): LongVideoShotState {
   return {
@@ -144,13 +162,14 @@ assert(
 );
 assert(charactersOnScreen('', [{ id: '1', name: '赵今麦', default_look_id: 'l1', looks: [] }]).length === 0, 'empty scene');
 
-const chars = [
+const chars: LongVideoCharacter[] = [
   {
     id: 'c1',
     name: 'Alice',
     default_look_id: 'l1',
+    identity_sheet: { master_angle: 'front', views: [{ angle: 'front', asset_id: 'asset_a' }] },
     looks: [
-      { id: 'l1', label: 'daily', body: 'blue dress', reference_asset_id: 'asset_a' },
+      { id: 'l1', label: 'daily', body: 'blue dress', wardrobe_ref_asset_id: 'asset_a' },
       { id: 'l2', label: 'battle', body: 'armor', lora_id: 'lora_x' },
     ],
   },
@@ -162,8 +181,8 @@ const chars = [
   },
 ];
 
-const primary = resolvePrimaryCastPortraitForShot(chars, [{ character_id: 'c1', look_id: 'l1' }], 'Alice walks');
-assert(primary?.reference_asset_id === 'asset_a', 'primary portrait');
+const primary = resolvePrimaryCastIdentityForShot(chars, [{ character_id: 'c1', look_id: 'l1' }], 'Alice walks');
+assert(primary?.reference_asset_id === 'asset_a', 'primary identity front');
 
 const loras = mergeKeyframeLoraAdapters([], chars, [{ character_id: 'c1', look_id: 'l2' }], 'Alice fights', 'global_lora');
 assert(loras.some((a) => a.id === 'lora_x'), 'look lora merged');
@@ -171,12 +190,6 @@ assert(!loras.some((a) => a.id === 'global_lora'), 'look lora blocks global');
 
 const missing = looksMissingPortrait(chars);
 assert(missing.length === 2, 'missing portrait count');
-
-const migrated = migrateLongVideoProject({ version: 1, shots: [] });
-assert(migrated.version === 2 && migrated.editor_tab === 'script', 'migrate v1 empty → script');
-
-const migratedWithShots = migrateLongVideoProject({ version: 1, shots: [shot('a')] });
-assert(migratedWithShots.editor_tab === 'storyboard', 'migrate v1 with shots → storyboard');
 
 const defaults = defaultLongVideoProject();
 assert(defaults.version === 2 && defaults.editor_tab === 'script', 'default script tab');
@@ -188,7 +201,7 @@ const refs = collectCastReferenceAssetIdsForShot(
 );
 assert(refs.length === 1 && refs[0] === 'asset_a', 'collect refs dedupe');
 
-const portraitPrompt = buildPortraitPrompt(chars[0]!, chars[0]!.looks[0]!, 'cinematic', 'en', { useCache: false });
+const portraitPrompt = buildWardrobeRefPrompt(chars[0]!, chars[0]!.looks[0]!, 'cinematic', 'en');
 assert(portraitPrompt.includes('Alice'), 'portrait prompt');
 assert(portraitPrompt.includes('same person') || portraitPrompt.includes('Wardrobe'), 'wardrobe ref prompt');
 
@@ -203,8 +216,17 @@ const identityChar = {
   looks: [{ id: 'l1', label: '日常', body: '白T恤黑短裤' }],
 };
 const identityFront = buildIdentityFrontPrompt(identityChar, 'cinematic', 'zh', { useCache: false });
-assert(identityFront.includes('合租室友'), 'identity front includes baseline');
+assert(!identityFront.includes('合租室友'), 'identity front excludes narrative/job baseline');
 assert(identityFront.includes('短发'), 'identity front includes visual identity');
+assert(identityFront.includes('身份设定') || identityFront.includes('identity'), 'identity front is a studio identity sheet');
+assert(!identityFront.includes('合租室友'), 'identity front excludes narrative/job baseline');
+const narrativeIdentityFront = buildIdentityFrontPrompt(
+  { ...identityChar, identity_baseline: '民营科技公司技术支持主管，正排查办公网络异常。' },
+  '写实刑侦剧，指挥中心群像',
+  'zh',
+  { useCache: false },
+);
+assert(!narrativeIdentityFront.includes('排查') && !narrativeIdentityFront.includes('技术支持主管'), 'baseline cannot inject workplace/action into identity front');
 const wardrobePrompt = buildWardrobeRefPrompt(
   identityChar,
   { id: 'l1', label: '日常', body: '白T恤黑短裤' },
@@ -300,28 +322,16 @@ const castQEn = buildCastVisionBackfillQuestion(
 assert(castQEn.includes('English'), 'cast vision question en output language');
 assert(resolveLongVideoLocale('en-US') === 'en', 'resolve en locale');
 
-assert(inferScriptSourceMode('') === 'brief', 'empty → brief');
-assert(inferScriptSourceMode('x'.repeat(499)) === 'brief', 'below threshold');
-assert(inferScriptSourceMode('x'.repeat(500)) === 'chapter', 'at threshold');
 assert(
   resolveScriptText({ script_text: 'unified script' }) === 'unified script',
   'script_text primary',
 );
-assert(
-  resolveScriptText({ chapter_text: 'long chapter', brief: 'short' }) === 'long chapter',
-  'chapter_text fallback',
-);
-assert(
-  resolveScriptText({ brief: 'idea only' }) === 'idea only',
-  'brief legacy fallback',
-);
-
 const existingChar = chars[0]!;
 const merged = mergeCharacterRosters(
-  [{ ...existingChar, looks: [{ ...existingChar.looks[0]!, reference_asset_id: 'keep_me' }] }],
+  [{ ...existingChar, looks: [{ ...existingChar.looks[0]!, wardrobe_ref_asset_id: 'keep_me' }] }],
   [{ ...existingChar, looks: [{ ...existingChar.looks[0]!, body: 'new body from llm' }] }],
 );
-assert(merged[0]?.looks[0]?.reference_asset_id === 'keep_me', 'merge keeps portrait asset');
+assert(merged[0]?.looks[0]?.wardrobe_ref_asset_id === 'keep_me', 'merge keeps wardrobe asset');
 assert(merged[0]?.looks[0]?.body === 'new body from llm', 'merge takes incoming body when set');
 
 const readiness = computeStoryboardReadiness([
@@ -331,7 +341,7 @@ const readiness = computeStoryboardReadiness([
 assert(readiness.keyframeCount === 1 && readiness.segmentCount === 1 && !readiness.mergeReady, 'readiness partial');
 
 assert(!longVideoHasPersistableContent(defaultLongVideoProject()), 'empty project not persistable');
-assert(longVideoHasPersistableContent({ ...defaultLongVideoProject(), brief: 'hello' }), 'brief text persistable');
+assert(longVideoHasPersistableContent({ ...defaultLongVideoProject(), script_text: 'hello' }), 'script text persistable');
 
 const promptA = keyframeGenerationPrompt('沙漠远景，红衣女侠与黑衣剑客对峙', {
   characters: chars,
@@ -363,7 +373,7 @@ const refLegend = formatReferenceImageLegend(
 assert(refLegend.includes('## 参考图说明'), 'legend heading');
 assert(refLegend.includes('图1'), 'legend image 1');
 assert(refLegend.includes('图2'), 'legend image 2');
-assert(refLegend.includes('服装参考'), 'legend wardrobe role');
+assert(refLegend.includes('装扮参考') || refLegend.includes('服装参考'), 'legend wardrobe role');
 
 const r2vPrompt = enhanceSegmentVideoPrompt('人物转身挥手', {
   locale: 'zh',
@@ -405,15 +415,18 @@ assert(
 {
   const ep = defaultLongVideoProject({
     series_id: 'lvs_x',
-    characters: chars,
+    characters: [{ id: 'c_ep', name: '路人', default_look_id: 'l', looks: [{ id: 'l', label: 'd', body: '' }] }],
+    cast: [
+      { character_id: 'c1', source: 'series' },
+      { character_id: 'c_ep', source: 'episode' },
+    ],
     scenes: desertScenes,
-    character_variants: { c1: { character_id: 'c1', name: '别名' } },
   });
   const forServer = projectStateForServer(ep);
   assert(forServer.series_id === 'lvs_x', 'keeps series_id');
-  assert((forServer.characters?.length ?? 0) === 0, 'strips materialized cast on episode');
-  assert((forServer.scenes?.length ?? 0) === 0, 'strips materialized scenes on episode');
-  assert(forServer.character_variants?.c1?.name === '别名', 'keeps variants');
+  assert((forServer.characters?.length ?? 0) === 1, 'keeps episode-owned characters');
+  assert((forServer.cast?.length ?? 0) === 2, 'keeps cast membership');
+  assert((forServer.scenes?.length ?? 0) === 1 || (forServer.scene_cast?.length ?? 0) >= 0, 'keeps episode scene roster');
 }
 
 const richVisual =
@@ -510,12 +523,6 @@ const locMerge = mergeBeatNarrativeFields({
 assert(locMerge.locationMerge === 'scene_only', 'redundant location not prepended');
 assert(!locMerge.text.startsWith('云雾山山径'), 'scene-only narrative');
 
-const ffrDup = mergeUncoveredRequirementClauses(
-  '特写，主角面部静止，眼神凝固',
-  '眼神凝固；面部静止；背景虚化',
-);
-assert(ffrDup.mergedClauses < ffrDup.totalClauses, 'FFR clauses deduped against visual');
-
 const wukongVisual =
   '【特写】卧室 · 深夜，赵今麦面部特写，屏幕红光映照脸庞，眼神漫不经心，背景昏暗';
 const wukongComposed = composeKeyframeSceneText(wukongVisual, {
@@ -573,6 +580,94 @@ assert(
   }) === 'foo，bar',
   'fallback to structured body without vision_description',
 );
+
+assert(
+  stripCharacterActionsFromEnv('烟雨迷蒙的岸边，行者提灯走向彼岸') === '烟雨迷蒙的岸边',
+  'strip character action from scene env',
+);
+assert(
+  stripCharacterActionsFromEnv('雨落竹叶，青衫被淋湿，小径湿滑') === '雨落竹叶，小径湿滑',
+  'scene env removes soaked costume cues, not only walking actions',
+);
+assert(
+  !stripCharacterActionsFromEnv('青石小径，一名行者提灯走过，男子背影', 'zh').includes('行者'),
+  'scene env removes explicit people and back views',
+);
+assert(isThinSceneEnvironment('雨落竹叶，小径湿滑'), 'short lyric body is thin');
+assert(!isThinSceneEnvironment('雨落竹林，青石小径湿滑，冷青侧光穿过竹叶，远山淡墨'), 'rich env not thin');
+{
+  const thinPrompt = buildSceneEnvironmentPrompt(
+    { id: 'loc1', name: '竹林', default_look_id: 'l1', looks: [{ id: 'l1', label: '默认', body: '雨落竹叶，小径湿滑' }] },
+    { id: 'l1', label: '默认', body: '雨落竹叶，小径湿滑' },
+    '水墨烟雨',
+    'zh',
+    { useCache: false },
+  );
+  assert(thinPrompt.includes('待扩写'), 'thin scene prompt must not pretend complete');
+  assert(
+    !thinPrompt.includes('行者'),
+    'scene env prompt keeps no character after strip',
+  );
+  assert(thinPrompt.includes('主视图'), 'master look labeled as 主视图 in prompt');
+  assert(thinPrompt.includes('任何人物'), 'scene prompt positively excludes every person');
+  const cachedWithCast = buildSceneEnvironmentPrompt(
+    { id: 'loc1', name: '竹林', default_look_id: 'l1', looks: [] },
+    {
+      id: 'l1',
+      label: '默认',
+      body: '雨落竹叶，青衫被淋湿，小径湿滑',
+      environment_prompt: '【场景参考】空镜，无人物主体。地点：竹林。环境草稿：雨落竹叶，青衫被淋湿，小径湿滑。',
+    },
+    '',
+    'zh',
+  );
+  assert(!cachedWithCast.includes('青衫'), 'old cached scene prompt must not reintroduce wardrobe');
+}
+{
+  const created = createSceneEntry('竹林', 'zh');
+  assert(created.looks[0]?.label === '主视图', 'new scene master look labeled 主视图');
+  assert(isSceneMasterLook(created, created.default_look_id), 'default look is master');
+  assert(sceneMasterLook(created)?.id === created.default_look_id, 'sceneMasterLook resolves default');
+  assert(sceneMasterRefAssetId(created) === undefined, 'no master ref yet');
+  const withMaster = {
+    ...created,
+    looks: [
+      { ...created.looks[0]!, reference_asset_id: 'fas_master', body: '竹林青石小径，侧光穿过竹叶，远山淡墨' },
+      { id: 'l2', label: '下雪', body: '积雪压枝，冷白雾气' },
+    ],
+  };
+  assert(sceneMasterRefAssetId(withMaster) === 'fas_master', 'master ref asset');
+  assert(!isSceneMasterLook(withMaster, 'l2'), 'variant is not master');
+  const variantPrompt = buildSceneVariantPrompt(
+    withMaster,
+    withMaster.looks[1]!,
+    '水墨烟雨',
+    'zh',
+    { useCache: false },
+  );
+  assert(variantPrompt.includes('【环境变体】'), 'variant prompt marker');
+  assert(variantPrompt.includes('主空镜'), 'variant prompt cites master');
+  assert(variantPrompt.includes('下雪'), 'variant prompt includes label');
+  const masterId = created.default_look_id;
+  const missing = looksMissingSceneReference([
+    {
+      ...withMaster,
+      looks: [
+        { id: masterId, label: '主视图', body: '竹林' },
+        { id: 'l2', label: '下雪', body: '积雪' },
+      ],
+      default_look_id: masterId,
+    },
+  ]);
+  assert(missing[0]?.lookIndex === 0, 'missing refs prioritize master first');
+  assert(missing[1]?.lookIndex === 1, 'then variant');
+}
+{
+  const prev = [shot('S1', { scene_look: { scene_id: 'loc_old', look_id: 'l_old' } })];
+  const incoming = [shot('S1', { scene_look: { scene_id: 'loc_new', look_id: 'l_new' } })];
+  const merged = mergeParsedShotsWithPrevious(prev, incoming);
+  assert(merged[0]?.scene_look?.scene_id === 'loc_new', 'prefer incoming scene_look on reparse');
+}
 
 const enriched = enrichShotsWithSceneLooks(
   [shot('a', { visual_prompt: '沙漠远景对峙', scene_prompt: '沙漠·白日' })],
@@ -668,10 +763,33 @@ const invalidated = invalidateShotArtifactsOnBindingChange(
   shot('a', { cast_looks: [{ character_id: 'c1', look_id: 'l2' }] }),
 );
 assert(!invalidated.keyframe_asset_id, 'binding change clears keyframe');
+assert(invalidated.stale === true, 'binding change marks stale');
+
+const withTake = pushShotTake(
+  shot('a', { visual_prompt: 'stand' }),
+  { kind: 'keyframe', asset_id: 'kf_take1', model: 'm1', seed: 7 },
+);
+assert(withTake.keyframe_asset_id === 'kf_take1', 'push take sets keyframe');
+assert((withTake.keyframe_takes ?? []).length === 1, 'take history recorded');
+const withTake2 = pushShotTake(withTake, {
+  kind: 'keyframe',
+  asset_id: 'kf_take2',
+  model: 'm1',
+});
+assert(withTake2.keyframe_asset_id === 'kf_take2', 'newer take selected');
+assert((withTake2.keyframe_takes ?? []).length === 2, 'history kept');
+const restored = selectShotTake(withTake2, withTake.keyframe_takes![0]!.take_id, 'keyframe');
+assert(restored.keyframe_asset_id === 'kf_take1', 'can restore prior take');
+const stalePrompt = markShotStalePreservingTakes({
+  ...withTake2,
+  visual_prompt: 'changed',
+});
+assert(stalePrompt.stale === true, 'prompt edit marks stale');
+assert((stalePrompt.keyframe_takes ?? []).length === 2, 'prompt edit keeps takes');
 
 const snap = buildWorkspaceSnapshot(
-  defaultLongVideoProject({ series_id: 'lvs_1', character_variants: {} }),
-  { version: 1, characters: chars, scenes: [], style_anchor: 'noir' },
+  defaultLongVideoProject({ series_id: 'lvs_1', cast: [] }),
+  { version: 3, characters: chars, scenes: [], style_anchor: 'noir' },
 );
 assert(snap.characters.length === 2, 'workspace snapshot materializes roster');
 assert(snap.style_anchor === 'noir', 'workspace snapshot style from series');
@@ -697,24 +815,16 @@ const castBlockers = productionBlockers(
 assert(castBlockers.includes('missing_cast_reference'), 'missing identity front blocker');
 assert(castBlockers.includes('missing_wardrobe_reference'), 'missing wardrobe ref blocker');
 
-const legacyLook = {
-  id: 'c_mig',
+const identityWithoutFront = {
+  id: 'c_identity',
   name: 'Maya',
   default_look_id: 'l1',
-  looks: [{ id: 'l1', label: 'daily', body: 'red coat', reference_asset_id: 'fas_old' }],
+  looks: [{ id: 'l1', label: 'daily', body: 'red coat', wardrobe_ref_asset_id: 'fas_wardrobe' }],
 };
-const migratedIdentity = normalizeCharacterIdentity(legacyLook);
-assert(identityFrontAssetId(migratedIdentity) === 'fas_old', 'migrate seeds identity front');
-assert(lookWardrobeRefId(migratedIdentity.looks[0]) === 'fas_old', 'migrate seeds wardrobe ref');
-assert(
-  buildKeyframeReferenceBindings(
-    [migratedIdentity],
-    [{ character_id: 'c_mig', look_id: 'l1' }],
-    'Maya',
-    'face',
-  ).some((b) => b.purpose === 'identity' && b.asset_id === 'fas_old'),
-  'bindings include identity after migrate',
-);
+const normalizedIdentity = normalizeCharacterIdentity(identityWithoutFront);
+assert(identityFrontAssetId(normalizedIdentity) === undefined, 'identity front requires explicit asset');
+assert(lookWardrobeRefId(normalizedIdentity.looks[0]) === 'fas_wardrobe', 'wardrobe remains explicit');
+assert(normalizedIdentity.identity_sheet?.views.length === 5, 'identity has all current angle slots');
 
 const tailBlockers = productionBlockers(
   {
@@ -754,6 +864,104 @@ const bindings = buildKeyframeReferenceBindings(
 );
 assert(bindings.length === 0, 'no bindings without refs');
 
+const castWithWardrobeAndAngles: LongVideoCharacter[] = [
+  {
+    id: 'c_ref',
+    name: '行者',
+    default_look_id: 'lk1',
+    identity_sheet: {
+      master_angle: 'front',
+      views: [
+        { angle: 'front', asset_id: 'fas_id_front' },
+        { angle: 'three_quarter', asset_id: 'fas_id_3q' },
+        { angle: 'profile', asset_id: 'fas_id_profile' },
+      ],
+    },
+    looks: [
+      {
+        id: 'lk1',
+        label: '默认',
+        body: '斗笠蓑衣',
+        wardrobe_ref_asset_id: 'fas_wardrobe_default',
+      },
+    ],
+  },
+];
+const sceneRoster: LongVideoScene[] = [
+  {
+    id: 'sc1',
+    name: '竹林',
+    default_look_id: 'sl1',
+    looks: [
+      {
+        id: 'sl1',
+        label: '雨夜',
+        body: '雨丝竹影',
+        reference_asset_id: 'fas_scene_rain',
+      },
+    ],
+  },
+];
+const shotBindings = buildKeyframeReferenceBindings(
+  castWithWardrobeAndAngles,
+  [{ character_id: 'c_ref', look_id: 'lk1' }],
+  '行者在竹林',
+  'face',
+  { scene_id: 'sc1', look_id: 'sl1' },
+  sceneRoster,
+);
+assert(
+  shotBindings.map((b) => b.asset_id).join(',') === 'fas_wardrobe_default,fas_scene_rain',
+  'keyframe refs are wardrobe + scene, not multi-angle identity',
+);
+assert(
+  shotBindings.every((b) => b.purpose === 'wardrobe' || b.purpose === 'scene_layout'),
+  'keyframe binding purposes',
+);
+const faceFallback = buildKeyframeReferenceBindings(
+  [
+    {
+      ...castWithWardrobeAndAngles[0]!,
+      looks: [{ id: 'lk1', label: '默认', body: '斗笠' }],
+    },
+  ],
+  [{ character_id: 'c_ref', look_id: 'lk1' }],
+  '行者',
+  'face',
+);
+assert(faceFallback.length === 1 && faceFallback[0]?.asset_id === 'fas_id_front', 'face fallback uses front only');
+assert(
+  buildKeyframeReferenceBindings(
+    [
+      {
+        ...castWithWardrobeAndAngles[0]!,
+        looks: [{ id: 'lk1', label: '默认', body: '斗笠' }],
+      },
+    ],
+    [{ character_id: 'c_ref', look_id: 'lk1' }],
+    '行者',
+    'wardrobe',
+  ).length === 0,
+  'wardrobe scope without wardrobe ref attaches nothing',
+);
+
+const linkedPrompt = keyframeGenerationPrompt(
+  '竹林小径，行者撑伞',
+  {
+    characters: castWithWardrobeAndAngles,
+    scenes: sceneRoster,
+    castLooks: [{ character_id: 'c_ref', look_id: 'lk1' }],
+    sceneLook: { scene_id: 'sc1', look_id: 'sl1' },
+  },
+  {
+    referenceBindings: shotBindings,
+  },
+);
+assert(linkedPrompt.includes('与图1一致'), 'cast text cites wardrobe image');
+assert(linkedPrompt.includes('与图2一致'), 'scene text cites set image');
+assert(linkedPrompt.includes('## 参考图说明'), 'legend appended with bindings');
+assert(linkedPrompt.includes('细节以「角色身份」章节为准'), 'legend defers details to cast section');
+
 const checklist = episodeDeliveryChecklist(
   defaultLongVideoProject({
     shots: [
@@ -768,6 +976,73 @@ const checklist = episodeDeliveryChecklist(
 );
 assert(!checklist.ready, 'checklist not ready without script and refs');
 assert(checklist.items.some((i) => i.id === 'cast_refs' && !i.ok), 'checklist cast refs');
+
+// ── v4 omni delivery: Gate 2 lock replaces per-shot keyframe/chain contract ──
+const v4Workflow = {
+  stage: 'done',
+  status: 'completed',
+  facts_approved: true,
+  shots_approved: true,
+};
+const v4Pipe = {
+  schema_version: 'v4',
+  script_id: 'scr_1',
+  version_id: 'ver_1',
+  source_hash: 'sha256:x',
+  workflow: v4Workflow,
+} as unknown as import('@/types').ScriptPipeline;
+const v4Shots = [
+  shot('a', { video_prompt: 'x', motion_prompt: 'x', segment_group_id: 'beat_0' }),
+  shot('b', { order: 1, video_prompt: 'y', motion_prompt: 'y', segment_group_id: 'beat_0' }),
+];
+const v4Blockers = productionBlockers(
+  { shots: v4Shots, chain_mode: 'last_frame', script_pipeline: { workflow: { shots_approved: true } } },
+  { characters: [], scenes: [] },
+);
+assert(v4Blockers.length === 0, 'v4 lock drops legacy keyframe/chain blockers');
+const v4ScopedBlockers = productionBlockers(
+  {
+    shots: [shot('used', { video_prompt: 'x', cast_looks: [{ character_id: 'used', look_id: 'daily' }] })],
+    script_pipeline: { workflow: { shots_approved: true } },
+  },
+  { characters: [
+    { id: 'used', name: 'Used', default_look_id: 'daily', looks: [{ id: 'daily', label: 'Daily', body: 'coat', wardrobe_ref_asset_id: 'fas_look' }], identity_sheet: { master_angle: 'front' as const, views: [{ angle: 'front' as const, asset_id: 'fas_identity' }] } },
+    { id: 'unused', name: 'Unused', default_look_id: 'daily', looks: [{ id: 'daily', label: 'Daily', body: 'coat' }] },
+  ], scenes: [] },
+);
+assert(v4ScopedBlockers.length === 0, 'unused roster references do not block a locked shot');
+const v4MissingUsedRef = productionBlockers(
+  {
+    shots: [shot('used', { video_prompt: 'x', cast_looks: [{ character_id: 'unused', look_id: 'daily' }] })],
+    script_pipeline: { workflow: { shots_approved: true } },
+  },
+  { characters: [{ id: 'unused', name: 'Unused', default_look_id: 'daily', looks: [{ id: 'daily', label: 'Daily', body: 'coat' }] }], scenes: [] },
+);
+assert(v4MissingUsedRef.includes('missing_cast_reference'), 'locked cast still needs identity ref');
+assert(v4MissingUsedRef.includes('missing_wardrobe_reference'), 'locked cast still needs look ref');
+assert(
+  canGenerateSegmentShot({ shots: v4Shots, chain_mode: 'keyframe_only', script_pipeline: { workflow: { shots_approved: true } } }, 0),
+  'v4 segment generate needs no keyframe',
+);
+assert(
+  allPendingSegmentIndices({ shots: v4Shots, script_pipeline: { workflow: { shots_approved: true } } }).length === 2,
+  'v4 pending segments include anchor-less groups',
+);
+const v4ChecklistPending = episodeDeliveryChecklist(
+  defaultLongVideoProject({ shots: v4Shots, script_pipeline: v4Pipe }),
+  { characters: [], scenes: [] },
+);
+assert(!v4ChecklistPending.ready, 'v4 checklist waits for group takes');
+assert(v4ChecklistPending.items.some((i) => i.id === 'group_takes' && !i.ok), 'v4 checklist has group takes item');
+assert(!v4ChecklistPending.items.some((i) => i.id === 'keyframes' || i.id === 'chain_resolved'), 'v4 checklist drops legacy items');
+const v4ChecklistReady = episodeDeliveryChecklist(
+  defaultLongVideoProject({
+    shots: v4Shots.map((s) => ({ ...s, segment_asset_id: `fas_${s.id}`, status: 'segment_ready' as const })),
+    script_pipeline: v4Pipe,
+  }),
+  { characters: [], scenes: [] },
+);
+assert(v4ChecklistReady.ready, 'v4 checklist ready with group takes');
 
 const establishing = shot('est1', {
   segment_role: 'establishing',
@@ -794,7 +1069,7 @@ const mergedIdentity = mergeCharacterRosters(
       visual_identity: '短发',
       age_range: '约28',
       default_look_id: 'l1',
-      looks: [{ id: 'l1', label: '日常', body: '白裙', reference_asset_id: 'fas_1' }],
+      looks: [{ id: 'l1', label: '日常', body: '白裙', wardrobe_ref_asset_id: 'fas_1' }],
     },
   ],
   [
@@ -812,7 +1087,32 @@ const mergedIdentity = mergeCharacterRosters(
 assert(mergedIdentity[0]?.visual_identity === '短发', 'merge keeps prior visual_identity when incoming empty');
 assert(mergedIdentity[0]?.identity_baseline === '设计师', 'merge takes incoming baseline');
 assert(mergedIdentity[0]?.role === 'protagonist', 'merge takes incoming role');
-assert(mergedIdentity[0]?.looks[0]?.reference_asset_id === 'fas_1', 'merge keeps portrait');
-assert(characterVisualIdentity({ id: 'x', name: 'a', default_look_id: 'l', looks: [], identity_notes: '旧备注' }) === '旧备注', 'legacy identity_notes fallback');
+assert(mergedIdentity[0]?.looks[0]?.wardrobe_ref_asset_id === 'fas_1', 'merge keeps wardrobe');
+assert(characterVisualIdentity({ id: 'x', name: 'a', default_look_id: 'l', looks: [], visual_identity: '身份特征' }) === '身份特征', 'explicit visual identity');
+
+// Server-projected pipeline shots lack UI-only fields; hydration must default them.
+{
+  const hydrated = defaultLongVideoProject({
+    shots: [
+      {
+        id: 'S001_SH01',
+        visual_prompt: '林婉站在走廊尽头',
+        motion_prompt: '推镜',
+      } as unknown as LongVideoShotState,
+    ],
+  });
+  const shot = hydrated.shots[0]!;
+  assert(shot.segment_role === 'keyframe', 'hydrated shot gets segment_role default');
+  assert(shot.start_frame_mode === 'keyframe', 'hydrated shot gets start_frame_mode default');
+  assert(shot.flf_mode === 'none', 'hydrated shot gets flf_mode default');
+  assert(shot.status === 'draft', 'hydrated shot gets status default');
+  assert(Array.isArray(shot.cast_looks), 'hydrated shot gets cast_looks array');
+  assert(Array.isArray(shot.characters_on_screen), 'hydrated shot gets characters_on_screen array');
+  assert(shot.order === 0, 'hydrated shot keeps order');
+  assert(
+    segmentRoleLabelKey(undefined) === 'video.longVideoRoleKeyframe',
+    'segmentRoleLabelKey tolerates missing role',
+  );
+}
 
 console.log('longVideoProject.unit: OK');

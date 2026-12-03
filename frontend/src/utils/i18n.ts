@@ -115,12 +115,4 @@ export function sendShortcutHintText(): string {
   return isApple ? $tt('studio.sendShortcutHintMac') : $tt('studio.sendShortcutHintWin');
 }
 
-/* Theme API — re-exported from stores/theme for existing imports */
-export {
-  applyTheme,
-  migrateThemeId,
-  VALID_THEME_IDS,
-  PRODUCTIVITY_THEME_IDS,
-  THEME_OPTIONS,
-  type ThemeId,
-} from '@/stores/theme';
+export { applyTheme } from '@/stores/theme';

@@ -18,17 +18,22 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/LongVideoSeriesView.vue'),
       },
       {
+        path: 'novel/:seriesId',
+        name: 'long_video_novel_adaptation',
+        component: () => import('@/views/LongVideoNovelAdaptationView.vue'),
+      },
+      {
         path: 'episode/:projectId',
         name: 'long_video_create',
         component: () => import('@/views/LongVideoCreateView.vue'),
       },
     ],
   },
-  /** Legacy paths */
-  { path: '/projects', redirect: '/workspace' },
-  { path: '/series/:seriesId', redirect: (to) => `/workspace/project/${to.params.seriesId}` },
-  { path: '/episode/:projectId', redirect: (to) => `/workspace/episode/${to.params.projectId}` },
-  { path: '/long_video_create', redirect: '/workspace' },
+  {
+    path: '/model-logs',
+    name: 'model_logs',
+    component: () => import('@/views/ModelLogsView.vue'),
+  },
   {
     path: '/settings',
     name: 'settings',

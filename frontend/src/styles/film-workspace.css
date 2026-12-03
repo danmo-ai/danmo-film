@@ -1,0 +1,230 @@
+/**
+ * Film visual foundation — Danmo Novel palette, DanQing UI components.
+ * Keep product CSS to layout. Control appearance belongs to @danqing/dq-ui.
+ */
+html.film-studio.dq-minimal-light {
+  --ink: #14231f;
+  --ink-soft: #3d524b;
+  --paper: #f3f6f4;
+  --paper-deep: #e7eee9;
+  --panel: rgba(255, 255, 255, 0.78);
+  --accent: #0f6b5c;
+  --accent-2: #c45c26;
+  --line: rgba(20, 35, 31, 0.1);
+  --shadow: 0 18px 50px rgba(20, 35, 31, 0.08);
+  --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  --font-prose: 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif;
+
+  --film-accent: var(--accent);
+  --film-canvas: var(--paper);
+  --film-panel: #ffffff;
+  --film-sidebar: var(--paper);
+  --film-hover: #e7eee9;
+  --film-inset: #f7faf8;
+  --film-line: var(--line);
+  --film-line-strong: rgba(20, 35, 31, 0.16);
+  --film-radius-sm: 10px;
+  --film-radius-md: 14px;
+  --film-radius-lg: 18px;
+  --film-text: 14px;
+  --film-text-sm: 13px;
+
+  --dq-font-sans: var(--font-ui);
+  --dq-font-serif: var(--font-prose);
+  --dq-accent: var(--accent);
+  --dq-on-accent: #ffffff;
+  --dq-accent-hover: #0c5a4d;
+  --dq-accent-muted: #488b7e;
+  --dq-accent-tint: rgba(15, 107, 92, 0.06);
+  --dq-accent-tint-strong: rgba(15, 107, 92, 0.1);
+  --dq-bg-page: var(--paper);
+  --dq-bg-base: #ffffff;
+  --dq-bg-elevated: #ffffff;
+  --dq-surface-elevated: #ffffff;
+  --dq-surface-grouped: #f7faf8;
+  --dq-surface-inset: #f3f6f4;
+  --dq-surface-inset-hover: #edf2ef;
+  --dq-surface-inset-pressed: #e7eee9;
+  --dq-surface-list-selected: rgba(15, 107, 92, 0.1);
+  --dq-surface-list-selected-strong: rgba(15, 107, 92, 0.14);
+  --dq-fill-control: rgba(255, 255, 255, 0.85);
+  --dq-fill-secondary: #f3f6f4;
+  --dq-fill-tertiary: #e7eee9;
+  --dq-fill-quaternary: #dce6e0;
+  --dq-fill-control-hover: rgba(15, 107, 92, 0.045);
+  --dq-fill-control-selected: rgba(15, 107, 92, 0.1);
+  --dq-fill-muted-surface: rgba(20, 35, 31, 0.035);
+  --dq-fill-muted-control: rgba(20, 35, 31, 0.05);
+  --dq-fill-muted-control-hover: rgba(20, 35, 31, 0.08);
+  --dq-fill-muted-control-active: rgba(20, 35, 31, 0.1);
+  --dq-fill-faint: rgba(20, 35, 31, 0.025);
+  --dq-fill-faint-hover: rgba(20, 35, 31, 0.045);
+  --dq-label-primary: var(--ink);
+  --dq-label-secondary: var(--ink-soft);
+  --dq-label-tertiary: #586a63;
+  --dq-label-quaternary: #74847d;
+  --dq-label-footnote: #62746c;
+  --dq-label-desc: var(--ink-soft);
+  --dq-label-block-title: var(--ink-soft);
+  --dq-label-muted-strong: #4d625a;
+  --dq-border: var(--line);
+  --dq-border-subtle: rgba(20, 35, 31, 0.1);
+  --dq-border-strong: rgba(20, 35, 31, 0.18);
+  --dq-border-hairline: rgba(20, 35, 31, 0.06);
+  --dq-separator: var(--line);
+  --dq-separator-strong: rgba(20, 35, 31, 0.16);
+  --dq-separator-light: rgba(20, 35, 31, 0.06);
+  --dq-glass-border: var(--line);
+  --dq-glass-control-border: var(--line);
+  /* Opaque paper controls (novel desk) — theme default is transparent glass. */
+  --dq-glass-control-bg: #ffffff;
+  --dq-glass-control-bg-hover: #ffffff;
+  --dq-glass-control-bg-focus: #ffffff;
+  --dq-glass-control-bg-solid: #ffffff;
+  --dq-glass-control-border-hover: rgba(15, 107, 92, 0.4);
+  --dq-glass-control-border-focus: rgba(15, 107, 92, 0.45);
+  --dq-glass-control-focus-ring: 0 0 0 3px rgba(15, 107, 92, 0.1);
+  --dq-fill-on-glass-subtle: rgba(20, 35, 31, 0.05);
+  --dq-fill-on-glass-pressed: #ffffff;
+  --dq-radius-group: 18px;
+  --dq-radius-control: 10px;
+  --dq-radius-control-sm: 8px;
+  --dq-radius-button: 10px;
+  --dq-radius-input: 10px;
+  --dq-radius-menu: 12px;
+  --dq-radius-glass: 14px;
+  --dq-shadow-sm: 0 1px 2px rgba(20, 35, 31, 0.04);
+  --dq-shadow-md: 0 4px 16px rgba(20, 35, 31, 0.06);
+  --dq-shadow-lg: var(--shadow);
+  --dq-success: #1f7a4d;
+  --dq-warning: #a15c12;
+  --dq-danger: #a33b32;
+  --dq-danger-hover: #8d3028;
+  --dq-info: var(--accent);
+  --dq-tag-neutral-bg: rgba(20, 35, 31, 0.06);
+  --dq-selection-bg: rgba(15, 107, 92, 0.18);
+  --dq-selection-color: var(--ink);
+  --dq-scrollbar-thumb: rgba(20, 35, 31, 0.16);
+  --dq-scrollbar-thumb-hover: rgba(20, 35, 31, 0.28);
+  --dq-focus-ring: 0 0 0 3px rgba(15, 107, 92, 0.1);
+}
+
+html.film-studio,
+html.film-studio body {
+  background-color: var(--paper);
+  background-image:
+    radial-gradient(1200px 600px at 10% -10%, rgba(15, 107, 92, 0.12), transparent 55%),
+    radial-gradient(900px 500px at 100% 0%, rgba(196, 92, 38, 0.08), transparent 50%),
+    linear-gradient(180deg, #f7faf8 0%, #f3f6f4 40%, #eef3f0 100%);
+  background-attachment: fixed;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* rem tokens and control metrics assume a 16px root. Keep density on body. */
+html.film-studio {
+  font-size: 100%;
+}
+
+html.film-studio body {
+  font-size: var(--dq-font-size-body);
+  line-height: var(--dq-line-height-normal);
+}
+
+/* Inherit family only — never reset size (that breaks .dq-input--sm / .dq-btn--sm). */
+html.film-studio :where(button, input, select, textarea) {
+  font-family: inherit;
+}
+
+html.film-studio ::selection {
+  background: rgba(15, 107, 92, 0.18);
+  color: var(--ink);
+}
+
+html.film-studio :where(button, [role='button'], a, [tabindex], summary):focus-visible {
+  outline: 2px solid rgba(15, 107, 92, 0.45);
+  outline-offset: 2px;
+}
+
+html.film-studio .film-shell,
+html.film-studio .film-main,
+html.film-studio .long-video-page {
+  background: transparent;
+}
+
+html.film-studio .film-topbar {
+  border-bottom: 1px solid rgba(20, 35, 31, 0.06);
+  background: rgba(247, 250, 248, 0.7);
+}
+
+/* Shared primitives only change layout; their appearance stays in dq-ui. */
+.film-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #ffffff;
+  color: var(--ink);
+  font: 500 13px/1.4 var(--font-ui);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.film-button:hover:not(:disabled) {
+  border-color: rgba(15, 107, 92, 0.4);
+  background: rgba(15, 107, 92, 0.045);
+  color: var(--accent);
+}
+
+.film-button:active:not(:disabled) { transform: translateY(1px); }
+.film-button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.film-button--primary,
+.film-button--primary:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.film-button--primary:hover:not(:disabled) { background: #0c5a4d; }
+.film-button--danger { color: var(--dq-danger); }
+.film-button--text { border-color: transparent; background: transparent; color: var(--ink-soft); }
+
+.film-eyebrow {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.film-create-dialog__form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.film-create-dialog__form > p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.film-create-dialog__form label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.film-create-dialog__error { color: var(--dq-danger) !important; overflow-wrap: anywhere; }
+.film-create-dialog__actions { display: flex; justify-content: flex-end; gap: 8px; }

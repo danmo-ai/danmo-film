@@ -10,6 +10,7 @@
       {{ $tt('video.longVideoBatchGenerateGroup') }}
     </DqButton>
     <DqButton
+      v-if="!omniMode"
       type="default"
       size="sm"
       :loading="generating"
@@ -26,6 +27,15 @@
       @click="$emit('generate-all-segments')"
     >
       {{ $tt('video.longVideoBatchGenerateSegments', { n: pendingSegmentCount }) }}
+    </DqButton>
+    <DqButton
+      v-if="failedCount"
+      type="danger"
+      size="sm"
+      :disabled="generating"
+      @click="$emit('retry-failed')"
+    >
+      {{ $tt('video.longVideoBatchRetryFailed', { n: failedCount }) }}
     </DqButton>
   </div>
 </template>
@@ -48,28 +58,39 @@ const props = defineProps<{
   chainMode?: import('@/types').LongVideoChainMode;
   generating?: boolean;
   batchBlocked?: boolean;
+  failedCount?: number;
+  /** v4 omni production: group generation only, no per-shot keyframes/anchors. */
+  omniMode?: boolean;
 }>();
 
 defineEmits<{
   (e: 'generate-group'): void;
   (e: 'generate-all-anchors'): void;
   (e: 'generate-all-segments'): void;
+  (e: 'retry-failed'): void;
 }>();
 
 const { t: $tt } = useI18n();
 
-const pendingAnchorCount = computed(() => allPendingAnchorKeyframeIndices(props.shots).length);
+const pipelineRef = computed(() =>
+  props.omniMode ? { workflow: { shots_approved: true } } : undefined,
+);
+
+const pendingAnchorCount = computed(() =>
+  props.omniMode ? 0 : allPendingAnchorKeyframeIndices(props.shots).length,
+);
 
 const pendingSegmentCount = computed(() =>
-  allPendingSegmentIndices({ shots: props.shots, chain_mode: props.chainMode }).length,
+  allPendingSegmentIndices({ shots: props.shots, chain_mode: props.chainMode, script_pipeline: pipelineRef.value }).length,
 );
 
 const canGenerateGroup = computed(() => {
   const groupId = selectedBeatGroupId(props.shots, props.selection);
   if (!groupId) return false;
+  if (props.omniMode) return true;
   const group = groupShotsByBeat(props.shots).find((g) => g.groupId === groupId);
   if (!group) return false;
-  const plan = planGroupGeneration({ shots: props.shots, chain_mode: props.chainMode }, group);
+  const plan = planGroupGeneration({ shots: props.shots, chain_mode: props.chainMode, script_pipeline: pipelineRef.value }, group);
   return plan.keyframeIndices.length > 0 || plan.segmentIndices.length > 0;
 });
 </script>

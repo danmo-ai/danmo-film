@@ -11,7 +11,6 @@ export type ContinuityIssueCode =
   | 'relation_missing_endpoint'
   | 'prop_missing_reference'
   | 'character_not_in_series'
-  | 'library_version_drift'
   | 'episode_missing_prev_summary';
 
 export interface ContinuityIssue {
@@ -53,9 +52,9 @@ export function continuityIssues(
     | 'project_id'
     | 'episode_number'
     | 'characters'
+    | 'cast'
     | 'scenes'
-    | 'character_variants'
-    | 'scene_variants'
+    | 'scene_cast'
     | 'series_id'
     | 'opening_from_prev'
     | 'shots'
@@ -97,26 +96,8 @@ export function continuityIssues(
     }
   }
 
-  for (const ch of series.characters ?? []) {
-    if (!ch.library_entity_id || typeof ch.library_version !== 'number') continue;
-    for (const [epId, patch] of Object.entries(episodeSummaries)) {
-      if (epId === currentEpisode.project_id) continue;
-      void patch;
-    }
-    const variant = currentEpisode.character_variants?.[ch.id];
-    if (variant?.base_version != null && variant.base_version < ch.library_version) {
-      issues.push({
-        code: 'library_version_drift',
-        messageKey: 'video.continuityLibraryVersionDrift',
-        detail: ch.name || ch.id,
-      });
-    }
-  }
-
   const epNum = currentEpisode.episode_number ?? 1;
   if (epNum > 1 && currentEpisode.project_id) {
-    const prevKey = Object.keys(episodeSummaries).find(() => false);
-    void prevKey;
     const cont = series.episode_continuity?.[currentEpisode.project_id];
     if (!cont?.prev_summary?.trim() && !currentEpisode.opening_from_prev?.trim()) {
       issues.push({
@@ -134,7 +115,7 @@ export function crossEpisodeConsistencyReport(
   episodeStates: Array<
     Pick<
       LongVideoProjectState,
-      'project_id' | 'character_variants' | 'scene_variants' | 'style_anchor' | 'series_id'
+      'project_id' | 'cast' | 'characters' | 'scene_cast' | 'scenes' | 'style_anchor' | 'series_id'
     >
   >,
 ): CrossEpisodeConsistencyReport {
@@ -147,10 +128,10 @@ export function crossEpisodeConsistencyReport(
     const id = ep.project_id || 'unknown';
     const roster = effectiveEpisodeRoster(
       {
-        characters: [],
-        scenes: [],
-        character_variants: ep.character_variants,
-        scene_variants: ep.scene_variants,
+        characters: ep.characters ?? [],
+        cast: ep.cast,
+        scenes: ep.scenes ?? [],
+        scene_cast: ep.scene_cast,
         series_id: ep.series_id,
       },
       series,
@@ -158,11 +139,11 @@ export function crossEpisodeConsistencyReport(
     perEpChars[id] = new Set(roster.characters.map((c) => c.id));
     styleAnchors[id] = (ep.style_anchor ?? series.style_anchor ?? '').trim();
 
-    for (const [charId, variant] of Object.entries(ep.character_variants ?? {})) {
-      if (!variant?.looks?.length) continue;
-      const set = variantChars.get(charId) ?? new Set<string>();
+    for (const m of ep.cast ?? []) {
+      if (m.source !== 'series' || !(m.episode_looks?.length)) continue;
+      const set = variantChars.get(m.character_id) ?? new Set<string>();
       set.add(id);
-      variantChars.set(charId, set);
+      variantChars.set(m.character_id, set);
     }
   }
 

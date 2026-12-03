@@ -124,7 +124,7 @@ function mapCloudRows(
         provider_id: pid,
       };
     })
-    .filter((x): x is CloudVideoModel => Boolean(x));
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
 }
 
 function profileLabelMap(
@@ -240,7 +240,7 @@ export function useLongVideoRegistry() {
       ...cloudImageModels.value.map((m) => [m.ref, m] as const),
     ]);
     return ids.map((id) => {
-      const cloud = cloudByRef.get(id);
+      const cloud = cloudByRef.get(id) ?? cloudByRef.get(bareModelId(id));
       if (cloud) {
         return {
           label: cloud.label,
@@ -293,7 +293,10 @@ export function useLongVideoRegistry() {
   }
 
   function resolutionOptionsForModel(modelId: string): ResolutionSizeOption[] {
-    return buildResolutionSizeOptions(modelParameters(modelId));
+    const bare = bareModelId(modelId);
+    return buildResolutionSizeOptions(
+      modelParameters(modelId) ?? modelParameters(bare) ?? registryStore.registry?.models?.[bare]?.parameters as Record<string, unknown> | undefined,
+    );
   }
 
   function pickOutputSizeForModel(modelId: string, saved?: string | null): string | null {

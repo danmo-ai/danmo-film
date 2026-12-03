@@ -58,7 +58,20 @@ const seriesChars: LongVideoCharacter[] = [
     { id: 'b', name: '青衫剑客', default_look_id: 'l', looks: [{ id: 'l', label: 'b', body: '' }] },
   ];
   const r = resolveCharacterLink({ id: 'tmp', name: '青衫' }, ambiguousSeries);
-  assert(!r.matched && r.ambiguous, 'ambiguous soft match stays episode_only');
+  assert(!r.matched && r.ambiguous, 'ambiguous soft match stays episode-owned');
+  assert((r.candidateIds ?? []).length === 2, 'ambiguous candidates listed');
+  const attachedAmb = attachParseRosterToEpisode({
+    incomingCharacters: [{ id: 'tmp', name: '青衫', default_look_id: 'l', looks: [{ id: 'l', label: 'd', body: '' }] }],
+    incomingScenes: [],
+    seriesCharacters: ambiguousSeries,
+    seriesScenes: [],
+  });
+  assert(attachedAmb.ambiguities.length === 1, 'attach reports ambiguity');
+  assert(attachedAmb.ambiguities[0]!.kind === 'character', 'ambiguity kind character');
+  assert(
+    attachedAmb.cast.some((m) => m.source === 'episode' && m.character_id === 'tmp'),
+    'ambiguous stays episode-owned cast member',
+  );
 }
 
 // Look scoring
@@ -96,17 +109,40 @@ const seriesChars: LongVideoCharacter[] = [
     seriesScenes: [],
   });
   assert(JSON.stringify(seriesChars) === JSON.stringify(seriesCopy), 'attach does not mutate series');
-  assert(attached.characterLinks['林婉'.toLowerCase()] === 'c_lin' || attached.characterLinks['林婉'] === 'c_lin'
-    || Object.values(attached.characterLinks).includes('c_lin'), 'link map points to series id');
+  assert(
+    attached.characterLinks['林婉'.toLowerCase()] === 'c_lin'
+      || attached.characterLinks['林婉'] === 'c_lin'
+      || Object.values(attached.characterLinks).includes('c_lin'),
+    'link map points to series id',
+  );
   assert(attached.reusedNames.includes('林婉'), 'reused name listed');
   assert(attached.newEpisodeNames.some((n) => n.includes('路人')), 'new episode name listed');
-  assert(attached.characterVariants.parse_x?.episode_only || attached.characterVariants[
-    Object.keys(attached.characterVariants).find((id) => attached.characterVariants[id].episode_only)!
-  ]?.episode_only, 'new char is episode_only');
-  const epOnlyId = Object.keys(attached.characterVariants).find(
-    (id) => attached.characterVariants[id].episode_only,
+  const seriesMember = attached.cast.find((m) => m.character_id === 'c_lin');
+  assert(seriesMember?.source === 'series', 'matched char is series ref');
+  assert(
+    (seriesMember?.episode_looks?.length ?? 0) >= 1
+      || seriesMember?.default_look_id === 'lk_red'
+      || Boolean(seriesMember?.default_look_id),
+    'series ref gets look selection or episode look',
   );
-  assert(epOnlyId && attached.characterVariants[epOnlyId].name === '路人甲', 'episode_only name preserved');
+  const epMember = attached.cast.find((m) => m.source === 'episode');
+  assert(epMember, 'new char is episode-owned cast member');
+  const epBody = attached.characters.find((c) => c.id === epMember!.character_id);
+  assert(epBody?.name === '路人甲', 'episode-owned name preserved');
+}
+
+// decision=create with same series name still links (episode_only is the hard opt-out)
+{
+  const link = resolveCharacterLink(
+    { id: 'parse_new', name: '林婉', decision: 'create', scope: 'episode' },
+    seriesChars,
+  );
+  assert(link.matched && link.characterId === 'c_lin', 'create+same name still matches series');
+  const blocked = resolveCharacterLink(
+    { id: 'parse_new2', name: '林婉', episode_only: true, decision: 'create' },
+    seriesChars,
+  );
+  assert(!blocked.matched, 'episode_only blocks series match');
 }
 
 // Shot remap through links
@@ -120,6 +156,8 @@ const seriesChars: LongVideoCharacter[] = [
       motion_prompt: '',
       duration_sec: 5,
       status: 'draft',
+      segment_role: 'keyframe',
+      start_frame_mode: 'keyframe',
       characters_on_screen: ['行者'],
       cast_looks: [{ character_id: '行者', look_id: '' }],
     },

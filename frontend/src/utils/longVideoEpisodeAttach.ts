@@ -4,14 +4,12 @@
  */
 
 import type {
+  EpisodeCastMember,
+  EpisodeSceneMember,
   LongVideoCharacter,
   LongVideoCharacterLook,
-  LongVideoCharacterLookVariant,
-  LongVideoCharacterVariant,
   LongVideoScene,
   LongVideoSceneLook,
-  LongVideoSceneLookVariant,
-  LongVideoSceneVariant,
   LongVideoShotCastLook,
   LongVideoShotState,
 } from '@/types';
@@ -26,6 +24,9 @@ export type CharacterLinkResult = {
   linkKey: string;
   matched: boolean;
   ambiguous: boolean;
+  /** Soft/exact multi-hit candidates awaiting human confirm. */
+  candidateIds?: string[];
+  candidateNames?: string[];
   seriesCharacter?: LongVideoCharacter;
 };
 
@@ -34,7 +35,17 @@ export type SceneLinkResult = {
   linkKey: string;
   matched: boolean;
   ambiguous: boolean;
+  candidateIds?: string[];
+  candidateNames?: string[];
   seriesScene?: LongVideoScene;
+};
+
+export type EntityAmbiguity = {
+  kind: 'character' | 'scene';
+  incoming_id: string;
+  incoming_name: string;
+  candidate_ids: string[];
+  candidate_names: string[];
 };
 
 export type LookSelectResult = {
@@ -51,8 +62,14 @@ export type SceneLookSelectResult = {
 };
 
 export type AttachParseRosterResult = {
-  characterVariants: Record<string, LongVideoCharacterVariant>;
-  sceneVariants: Record<string, LongVideoSceneVariant>;
+  /** Ordered cast after attach (series refs + episode-owned). */
+  cast: EpisodeCastMember[];
+  /** Episode-owned character bodies only. */
+  characters: LongVideoCharacter[];
+  /** Ordered scene roster after attach. */
+  scene_cast: EpisodeSceneMember[];
+  /** Episode-owned scene bodies only. */
+  scenes: LongVideoScene[];
   characterLinks: CharacterLinkMap;
   sceneLinks: SceneLinkMap;
   /** Effective default look id per character after rules select. */
@@ -60,6 +77,8 @@ export type AttachParseRosterResult = {
   sceneDefaultLooks: Record<string, string>;
   reusedNames: string[];
   newEpisodeNames: string[];
+  /** Soft multi-matches that stayed episode-owned pending Gate1 confirm. */
+  ambiguities: EntityAmbiguity[];
 };
 
 function normKey(s: string): string {
@@ -107,18 +126,10 @@ export function resolveCharacterLink(
   const nameKey = normKey(incoming.name || '');
   const linkKey = nameKey || incoming.id || newStableId('chk_');
 
-  // LLM / export marked episode-only create — do not soft-match series names.
-  if (incoming.episode_only || incoming.decision === 'create' || incoming.scope === 'episode') {
-    const byId = seriesChars.find((c) => c.id === incoming.id);
-    if (byId && incoming.decision === 'reuse') {
-      return {
-        characterId: byId.id,
-        linkKey,
-        matched: true,
-        ambiguous: false,
-        seriesCharacter: byId,
-      };
-    }
+  // Explicit episode-only flag — do not soft-match series names.
+  // decision=create alone is not enough: models often create despite a series hit;
+  // name/id matching below still links to project masters.
+  if (incoming.episode_only) {
     return {
       characterId: incoming.id || newStableId('cep_'),
       linkKey,
@@ -185,6 +196,8 @@ export function resolveCharacterLink(
       linkKey,
       matched: false,
       ambiguous: true,
+      candidateIds: exactHits.map((h) => h.id),
+      candidateNames: exactHits.map((h) => h.name),
     };
   }
 
@@ -207,6 +220,8 @@ export function resolveCharacterLink(
       linkKey,
       matched: false,
       ambiguous: true,
+      candidateIds: softHits.map((h) => h.id),
+      candidateNames: softHits.map((h) => h.name),
     };
   }
 
@@ -226,17 +241,7 @@ export function resolveSceneLink(
   const nameKey = normKey(incoming.name || '');
   const linkKey = nameKey || incoming.id || newStableId('ssk_');
 
-  if (incoming.episode_only || incoming.decision === 'create' || incoming.scope === 'episode') {
-    const byId = seriesScenes.find((s) => s.id === incoming.id);
-    if (byId && incoming.decision === 'reuse') {
-      return {
-        sceneId: byId.id,
-        linkKey,
-        matched: true,
-        ambiguous: false,
-        seriesScene: byId,
-      };
-    }
+  if (incoming.episode_only) {
     return {
       sceneId: incoming.id || newStableId('sep_'),
       linkKey,
@@ -280,6 +285,8 @@ export function resolveSceneLink(
       linkKey,
       matched: false,
       ambiguous: true,
+      candidateIds: exact.map((h) => h.id),
+      candidateNames: exact.map((h) => h.name),
     };
   }
 
@@ -301,6 +308,8 @@ export function resolveSceneLink(
       linkKey,
       matched: false,
       ambiguous: true,
+      candidateIds: soft.map((h) => h.id),
+      candidateNames: soft.map((h) => h.name),
     };
   }
 
@@ -409,41 +418,16 @@ function sceneCueFromIncoming(sc: LongVideoScene): string {
   return parts.join('；');
 }
 
-function lookToEpisodeVariant(
-  look: LongVideoCharacterLook,
-  baseLookId?: string,
-): LongVideoCharacterLookVariant {
-  return {
-    look_id: look.id,
-    episode_only: true,
-    base_look_id: baseLookId,
-    label: look.label,
-    body: look.body,
-    vision_description: look.vision_description ?? null,
-    reference_asset_id: look.reference_asset_id ?? null,
-    lora_id: look.lora_id ?? null,
-    portrait_prompt: look.portrait_prompt ?? null,
-  };
+function cloneLook(look: LongVideoCharacterLook): LongVideoCharacterLook {
+  return { ...look, id: look.id || newStableId('elk_') };
 }
 
-function sceneLookToEpisodeVariant(
-  look: LongVideoSceneLook,
-  baseLookId?: string,
-): LongVideoSceneLookVariant {
-  return {
-    look_id: look.id,
-    episode_only: true,
-    base_look_id: baseLookId,
-    label: look.label,
-    body: look.body,
-    vision_description: look.vision_description ?? null,
-    reference_asset_id: look.reference_asset_id ?? null,
-    environment_prompt: look.environment_prompt ?? null,
-  };
+function cloneSceneLook(look: LongVideoSceneLook): LongVideoSceneLook {
+  return { ...look, id: look.id || newStableId('esk_') };
 }
 
 /**
- * Attach parse roster to episode: link to series masters or create episode_only.
+ * Attach parse roster to episode: link to series masters or create episode-owned.
  * Does not mutate series state.
  */
 export function attachParseRosterToEpisode(opts: {
@@ -453,33 +437,73 @@ export function attachParseRosterToEpisode(opts: {
   seriesScenes: LongVideoScene[];
   priorCharacterLinks?: CharacterLinkMap;
   priorSceneLinks?: SceneLinkMap;
-  priorCharacterVariants?: Record<string, LongVideoCharacterVariant>;
-  priorSceneVariants?: Record<string, LongVideoSceneVariant>;
+  priorCast?: EpisodeCastMember[];
+  priorEpisodeCharacters?: LongVideoCharacter[];
+  priorSceneCast?: EpisodeSceneMember[];
+  priorEpisodeScenes?: LongVideoScene[];
 }): AttachParseRosterResult {
   const characterLinks: CharacterLinkMap = { ...(opts.priorCharacterLinks ?? {}) };
   const sceneLinks: SceneLinkMap = { ...(opts.priorSceneLinks ?? {}) };
-  const characterVariants: Record<string, LongVideoCharacterVariant> = {
-    ...(opts.priorCharacterVariants ?? {}),
-  };
-  const sceneVariants: Record<string, LongVideoSceneVariant> = {
-    ...(opts.priorSceneVariants ?? {}),
-  };
+  const castById = new Map((opts.priorCast ?? []).map((m) => [m.character_id, { ...m }]));
+  const episodeCharsById = new Map(
+    (opts.priorEpisodeCharacters ?? []).map((c) => [c.id, { ...c, looks: c.looks.map((lk) => ({ ...lk })) }]),
+  );
+  const sceneCastById = new Map((opts.priorSceneCast ?? []).map((m) => [m.scene_id, { ...m }]));
+  const episodeScenesById = new Map(
+    (opts.priorEpisodeScenes ?? []).map((s) => [s.id, { ...s, looks: s.looks.map((lk) => ({ ...lk })) }]),
+  );
   const characterDefaultLooks: Record<string, string> = {};
   const sceneDefaultLooks: Record<string, string> = {};
   const reusedNames: string[] = [];
   const newEpisodeNames: string[] = [];
+  const ambiguities: EntityAmbiguity[] = [];
+  const castOrder: string[] = [];
+  const sceneOrder: string[] = [];
+
+  const touchCastOrder = (id: string) => {
+    if (!castOrder.includes(id)) castOrder.push(id);
+  };
+  const touchSceneOrder = (id: string) => {
+    if (!sceneOrder.includes(id)) sceneOrder.push(id);
+  };
+
+  const upsertSeriesRef = (
+    characterId: string,
+    patch: { episodeLooks?: LongVideoCharacterLook[]; defaultLookId?: string },
+  ) => {
+    const prev = castById.get(characterId);
+    const episodeLooks = [...(prev?.episode_looks ?? [])];
+    for (const lk of patch.episodeLooks ?? []) {
+      if (!episodeLooks.some((x) => x.id === lk.id)) episodeLooks.push(cloneLook(lk));
+    }
+    castById.set(characterId, {
+      character_id: characterId,
+      source: 'series',
+      episode_looks: episodeLooks.length ? episodeLooks : undefined,
+      default_look_id: patch.defaultLookId || prev?.default_look_id,
+    });
+    episodeCharsById.delete(characterId);
+    touchCastOrder(characterId);
+  };
 
   for (const inc of opts.incomingCharacters) {
     const link = resolveCharacterLink(inc, opts.seriesCharacters, characterLinks);
     characterLinks[link.linkKey] = link.characterId;
     if (inc.id) characterLinks[inc.id] = link.characterId;
     if (normKey(inc.name)) characterLinks[normKey(inc.name)] = link.characterId;
+    if (link.ambiguous) {
+      ambiguities.push({
+        kind: 'character',
+        incoming_id: inc.id || link.characterId,
+        incoming_name: inc.name || link.linkKey,
+        candidate_ids: link.candidateIds ?? [],
+        candidate_names: link.candidateNames ?? [],
+      });
+    }
 
     if (link.matched && link.seriesCharacter) {
       reusedNames.push(link.seriesCharacter.name);
-      const bindVersion = link.seriesCharacter.library_version;
       const seriesLookIds = new Set(link.seriesCharacter.looks.map((l) => l.id));
-      // Prefer LLM-bound look id when it already exists on the series master.
       const preferredReuseLookId =
         inc.default_look_id && seriesLookIds.has(inc.default_look_id) ? inc.default_look_id : '';
       const episodeLookCreates = (inc.looks ?? []).filter((lk) => {
@@ -495,23 +519,10 @@ export function attachParseRosterToEpisode(opts: {
           || episodeLookCreates[0]?.id
           || link.seriesCharacter.default_look_id;
         characterDefaultLooks[link.characterId] = defaultLook;
-        const prev = characterVariants[link.characterId] ?? {
-          character_id: link.characterId,
-          scope: 'episode' as const,
-        };
-        const looks = [...(prev.looks ?? [])];
-        for (const lk of episodeLookCreates) {
-          if (!looks.some((x) => x.look_id === lk.id)) {
-            looks.push(lookToEpisodeVariant(lk, link.seriesCharacter.default_look_id));
-          }
-        }
-        characterVariants[link.characterId] = {
-          ...prev,
-          character_id: link.characterId,
-          base_version: bindVersion,
-          default_look_id: defaultLook,
-          looks: looks.length ? looks : prev.looks,
-        };
+        upsertSeriesRef(link.characterId, {
+          episodeLooks: episodeLookCreates.map(cloneLook),
+          defaultLookId: defaultLook,
+        });
         continue;
       }
 
@@ -520,74 +531,87 @@ export function attachParseRosterToEpisode(opts: {
       characterDefaultLooks[link.characterId] = sel.lookId || link.seriesCharacter.default_look_id;
 
       if (sel.createdStub && sel.episodeLookStub) {
-        const prev = characterVariants[link.characterId] ?? {
-          character_id: link.characterId,
-          scope: 'episode' as const,
-        };
-        const looks = [...(prev.looks ?? [])];
-        looks.push(lookToEpisodeVariant(sel.episodeLookStub, link.seriesCharacter.default_look_id));
-        characterVariants[link.characterId] = {
-          ...prev,
-          character_id: link.characterId,
-          base_version: bindVersion,
-          default_look_id: sel.lookId,
-          looks,
-        };
-      } else if (sel.lookId && sel.lookId !== link.seriesCharacter.default_look_id) {
-        const prev = characterVariants[link.characterId] ?? {
-          character_id: link.characterId,
-          scope: 'episode' as const,
-        };
-        characterVariants[link.characterId] = {
-          ...prev,
-          character_id: link.characterId,
-          base_version: bindVersion,
-          default_look_id: sel.lookId,
-        };
+        upsertSeriesRef(link.characterId, {
+          episodeLooks: [cloneLook(sel.episodeLookStub)],
+          defaultLookId: sel.lookId,
+        });
+      } else {
+        upsertSeriesRef(link.characterId, {
+          defaultLookId:
+            sel.lookId && sel.lookId !== link.seriesCharacter.default_look_id
+              ? sel.lookId
+              : undefined,
+        });
       }
       continue;
     }
 
-    // New / ambiguous → episode_only
+    // New / ambiguous → episode-owned
     newEpisodeNames.push(inc.name || link.characterId);
     const looks =
       inc.looks.length > 0
-        ? inc.looks.map((lk) => ({ ...lk, id: lk.id || newStableId('elk_') }))
-        : [
-            {
-              id: newStableId('elk_'),
-              label: '默认',
-              body: '',
-            },
-          ];
+        ? inc.looks.map((lk) => cloneLook(lk))
+        : [{ id: newStableId('elk_'), label: '默认', body: '' }];
     const defaultLookId = looks.find((l) => l.id === inc.default_look_id)?.id ?? looks[0].id;
     characterDefaultLooks[link.characterId] = defaultLookId;
-    characterVariants[link.characterId] = {
-      character_id: link.characterId,
-      episode_only: true,
-      scope: 'episode',
+    episodeCharsById.set(link.characterId, {
+      id: link.characterId,
       name: inc.name,
-      role: inc.role ?? null,
-      aliases: inc.aliases ?? null,
-      age_range: inc.age_range ?? null,
-      gender_presentation: inc.gender_presentation ?? null,
-      identity_baseline: inc.identity_baseline ?? null,
-      visual_identity: inc.visual_identity ?? null,
-      voice_manner: inc.voice_manner ?? null,
-      performance_notes: inc.performance_notes ?? null,
+      role: inc.role,
+      aliases: inc.aliases,
+      age_range: inc.age_range,
+      gender_presentation: inc.gender_presentation,
+      identity_baseline: inc.identity_baseline,
+      visual_identity: inc.visual_identity,
+      voice_manner: inc.voice_manner,
+      performance_notes: inc.performance_notes,
+      identity_sheet: inc.identity_sheet,
       default_look_id: defaultLookId,
-      looks: looks.map((lk) => lookToEpisodeVariant(lk)),
-    };
+      looks,
+    });
+    castById.set(link.characterId, {
+      character_id: link.characterId,
+      source: 'episode',
+      default_look_id: defaultLookId,
+    });
+    touchCastOrder(link.characterId);
   }
+
+  const upsertSeriesSceneRef = (
+    sceneId: string,
+    patch: { episodeLooks?: LongVideoSceneLook[]; defaultLookId?: string },
+  ) => {
+    const prev = sceneCastById.get(sceneId);
+    const episodeLooks = [...(prev?.episode_looks ?? [])];
+    for (const lk of patch.episodeLooks ?? []) {
+      if (!episodeLooks.some((x) => x.id === lk.id)) episodeLooks.push(cloneSceneLook(lk));
+    }
+    sceneCastById.set(sceneId, {
+      scene_id: sceneId,
+      source: 'series',
+      episode_looks: episodeLooks.length ? episodeLooks : undefined,
+      default_look_id: patch.defaultLookId || prev?.default_look_id,
+    });
+    episodeScenesById.delete(sceneId);
+    touchSceneOrder(sceneId);
+  };
 
   for (const inc of opts.incomingScenes) {
     const link = resolveSceneLink(inc, opts.seriesScenes, sceneLinks);
     sceneLinks[link.linkKey] = link.sceneId;
     if (inc.id) sceneLinks[inc.id] = link.sceneId;
     if (normKey(inc.name)) sceneLinks[normKey(inc.name)] = link.sceneId;
+    if (link.ambiguous) {
+      ambiguities.push({
+        kind: 'scene',
+        incoming_id: inc.id || link.sceneId,
+        incoming_name: inc.name || link.linkKey,
+        candidate_ids: link.candidateIds ?? [],
+        candidate_names: link.candidateNames ?? [],
+      });
+    }
 
     if (link.matched && link.seriesScene) {
-      const bindVersion = link.seriesScene.library_version;
       const seriesLookIds = new Set(link.seriesScene.looks.map((l) => l.id));
       const preferredReuseLookId =
         inc.default_look_id && seriesLookIds.has(inc.default_look_id) ? inc.default_look_id : '';
@@ -604,23 +628,10 @@ export function attachParseRosterToEpisode(opts: {
           || episodeLookCreates[0]?.id
           || link.seriesScene.default_look_id;
         sceneDefaultLooks[link.sceneId] = defaultLook;
-        const prev = sceneVariants[link.sceneId] ?? {
-          scene_id: link.sceneId,
-          scope: 'episode' as const,
-        };
-        const looks = [...(prev.looks ?? [])];
-        for (const lk of episodeLookCreates) {
-          if (!looks.some((x) => x.look_id === lk.id)) {
-            looks.push(sceneLookToEpisodeVariant(lk, link.seriesScene.default_look_id));
-          }
-        }
-        sceneVariants[link.sceneId] = {
-          ...prev,
-          scene_id: link.sceneId,
-          base_version: bindVersion,
-          default_look_id: defaultLook,
-          looks: looks.length ? looks : prev.looks,
-        };
+        upsertSeriesSceneRef(link.sceneId, {
+          episodeLooks: episodeLookCreates.map(cloneSceneLook),
+          defaultLookId: defaultLook,
+        });
         continue;
       }
 
@@ -629,60 +640,135 @@ export function attachParseRosterToEpisode(opts: {
       sceneDefaultLooks[link.sceneId] = sel.lookId || link.seriesScene.default_look_id;
 
       if (sel.createdStub && sel.episodeLookStub) {
-        const prev = sceneVariants[link.sceneId] ?? {
-          scene_id: link.sceneId,
-          scope: 'episode' as const,
-        };
-        const looks = [...(prev.looks ?? [])];
-        looks.push(sceneLookToEpisodeVariant(sel.episodeLookStub, link.seriesScene.default_look_id));
-        sceneVariants[link.sceneId] = {
-          ...prev,
-          scene_id: link.sceneId,
-          base_version: bindVersion,
-          default_look_id: sel.lookId,
-          looks,
-        };
-      } else if (sel.lookId && sel.lookId !== link.seriesScene.default_look_id) {
-        const prev = sceneVariants[link.sceneId] ?? {
-          scene_id: link.sceneId,
-          scope: 'episode' as const,
-        };
-        sceneVariants[link.sceneId] = {
-          ...prev,
-          scene_id: link.sceneId,
-          base_version: bindVersion,
-          default_look_id: sel.lookId,
-        };
+        upsertSeriesSceneRef(link.sceneId, {
+          episodeLooks: [cloneSceneLook(sel.episodeLookStub)],
+          defaultLookId: sel.lookId,
+        });
+      } else {
+        upsertSeriesSceneRef(link.sceneId, {
+          defaultLookId:
+            sel.lookId && sel.lookId !== link.seriesScene.default_look_id
+              ? sel.lookId
+              : undefined,
+        });
       }
       continue;
     }
 
     const looks =
       inc.looks.length > 0
-        ? inc.looks.map((lk) => ({ ...lk, id: lk.id || newStableId('esk_') }))
+        ? inc.looks.map((lk) => cloneSceneLook(lk))
         : [{ id: newStableId('esk_'), label: 'default', body: '' }];
     const defaultLookId = looks.find((l) => l.id === inc.default_look_id)?.id ?? looks[0].id;
     sceneDefaultLooks[link.sceneId] = defaultLookId;
-    sceneVariants[link.sceneId] = {
-      scene_id: link.sceneId,
-      episode_only: true,
-      scope: 'episode',
+    episodeScenesById.set(link.sceneId, {
+      id: link.sceneId,
       name: inc.name,
       default_look_id: defaultLookId,
-      looks: looks.map((lk) => sceneLookToEpisodeVariant(lk)),
-    };
+      looks,
+      spatial_layout_json: inc.spatial_layout_json,
+      grounding_panorama_asset_id: inc.grounding_panorama_asset_id,
+      grounding_depth_asset_id: inc.grounding_depth_asset_id,
+      time_of_day: inc.time_of_day,
+      weather: inc.weather,
+    });
+    sceneCastById.set(link.sceneId, {
+      scene_id: link.sceneId,
+      source: 'episode',
+      default_look_id: defaultLookId,
+    });
+    touchSceneOrder(link.sceneId);
   }
 
+  for (const id of castById.keys()) {
+    if (!castOrder.includes(id)) castOrder.push(id);
+  }
+  const cast: EpisodeCastMember[] = [];
+  for (const id of castOrder) {
+    const m = castById.get(id);
+    if (m) cast.push(m);
+  }
+  const characters = cast
+    .filter((m) => m.source === 'episode')
+    .map((m) => episodeCharsById.get(m.character_id))
+    .filter((c): c is LongVideoCharacter => Boolean(c));
+
+  for (const id of sceneCastById.keys()) {
+    if (!sceneOrder.includes(id)) sceneOrder.push(id);
+  }
+  const scene_cast: EpisodeSceneMember[] = [];
+  for (const id of sceneOrder) {
+    const m = sceneCastById.get(id);
+    if (m) scene_cast.push(m);
+  }
+  const scenes = scene_cast
+    .filter((m) => m.source === 'episode')
+    .map((m) => episodeScenesById.get(m.scene_id))
+    .filter((s): s is LongVideoScene => Boolean(s));
+
   return {
-    characterVariants,
-    sceneVariants,
+    cast,
+    characters,
+    scene_cast,
+    scenes,
     characterLinks,
     sceneLinks,
     characterDefaultLooks,
     sceneDefaultLooks,
     reusedNames: [...new Set(reusedNames)],
     newEpisodeNames: [...new Set(newEpisodeNames)],
+    ambiguities,
   };
+}
+
+/**
+ * Confirm an ambiguous parse entity by linking to a chosen series master,
+ * then remap shot cast/scene bindings through the updated link map.
+ */
+export function confirmEntityLink(opts: {
+  ambiguity: EntityAmbiguity;
+  chosenId: string;
+  characterLinks: CharacterLinkMap;
+  sceneLinks: SceneLinkMap;
+  shots: LongVideoShotState[];
+  characters: LongVideoCharacter[];
+  defaultLooks?: Record<string, string>;
+}): {
+  characterLinks: CharacterLinkMap;
+  sceneLinks: SceneLinkMap;
+  shots: LongVideoShotState[];
+} {
+  const characterLinks = { ...opts.characterLinks };
+  const sceneLinks = { ...opts.sceneLinks };
+  const key = normKey(opts.ambiguity.incoming_name) || opts.ambiguity.incoming_id;
+  if (opts.ambiguity.kind === 'character') {
+    characterLinks[key] = opts.chosenId;
+    characterLinks[opts.ambiguity.incoming_id] = opts.chosenId;
+    return {
+      characterLinks,
+      sceneLinks,
+      shots: remapShotsThroughCharacterLinks(
+        opts.shots,
+        characterLinks,
+        opts.characters,
+        opts.defaultLooks,
+      ),
+    };
+  }
+  sceneLinks[key] = opts.chosenId;
+  sceneLinks[opts.ambiguity.incoming_id] = opts.chosenId;
+  const shots = opts.shots.map((s) => {
+    if (!s.scene_look) return s;
+    const sid = s.scene_look.scene_id;
+    if (sid === opts.ambiguity.incoming_id || normKey(sid) === key) {
+      return {
+        ...s,
+        scene_look: { ...s.scene_look, scene_id: opts.chosenId },
+      };
+    }
+    return s;
+  });
+  return { characterLinks, sceneLinks, shots };
 }
 
 /** Remap shot cast bindings through character link map (parse name → stable id). */

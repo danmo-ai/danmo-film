@@ -42,7 +42,13 @@ export function useLongVideoAutoSave(options: {
         const lv = options.project.value;
         if (!canAutoSave(lv)) return;
         status.value = 'saving';
-        const ok = await options.save({ silent: true });
+        let ok = await options.save({ silent: true });
+        // One quiet retry for transient API blips (e.g. backend restart).
+        if (!ok) {
+          await new Promise((r) => setTimeout(r, 600));
+          if (!canAutoSave(options.project.value)) return;
+          ok = await options.save({ silent: true });
+        }
         status.value = ok ? 'saved' : 'error';
       });
     }, DEBOUNCE_MS);

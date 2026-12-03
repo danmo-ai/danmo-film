@@ -193,14 +193,14 @@ export function formatResolutionOptionLabel(opt: ResolutionSizeOption): string {
   return `${px} (${opt.label})`;
 }
 
-function orderResolutionOptions(options: ResolutionSizeOption[], preferred?: string | null): ResolutionSizeOption[] {
+function orderResolutionOptions<T extends ResolutionSizeOption>(options: T[], preferred?: string | null): T[] {
   if (!preferred) return options;
   const idx = options.findIndex((o) => o.value === preferred);
   if (idx <= 0) return options;
   return [options[idx]!, ...options.slice(0, idx), ...options.slice(idx + 1)];
 }
 
-function mainstream16x9Options(preferred?: string | null): ResolutionSizeOption[] {
+function mainstream16x9Options(preferred?: string | null): Array<ResolutionSizeOption & { pixelLabel: string; isDefault: boolean }> {
   const defaultValue = preferred && parseSizeValue(preferred) ? preferred : DEFAULT_OUTPUT_SIZE;
   const options = MAINSTREAM_16_9_RESOLUTIONS.map(([w, h]) => {
     const value = formatSizeValue(w, h);
@@ -213,7 +213,8 @@ function mainstream16x9Options(preferred?: string | null): ResolutionSizeOption[
   });
   // Keep a saved non-standard size selectable (e.g. legacy 1280x704).
   if (preferred && parseSizeValue(preferred) && !options.some((o) => o.value === preferred)) {
-    options.unshift(toResolutionSizeOption(preferred));
+    const fallback = toResolutionSizeOption(preferred);
+    options.unshift({ ...fallback, pixelLabel: fallback.pixelLabel ?? preferred.replace(/x/i, '×'), isDefault: true });
   }
   return orderResolutionOptions(options, defaultValue);
 }

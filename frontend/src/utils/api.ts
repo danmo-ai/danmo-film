@@ -4,14 +4,9 @@ import type {
   CanvasSessionDetail,
   CanvasSessionState,
   CanvasSessionSummary,
-  CharacterVisibility,
-  FirstFrameStrategy,
   GalleryGroup,
   GalleryItem,
-  LibraryEntityVersion,
   ModelConfig,
-  LongVideoChainMode,
-  LongVideoFlfMode,
   LongVideoProjectDetail,
   LongVideoProjectState,
   LongVideoProjectSummary,
@@ -19,10 +14,26 @@ import type {
   LongVideoSeriesEpisodeSummary,
   LongVideoSeriesState,
   LongVideoSeriesSummary,
-  LongVideoSegmentRole,
-  LongVideoShotCastLook,
-  LongVideoShotSceneLook,
-  LongVideoStartFrameMode,
+  LongVideoShotState,
+  NovelAuditResult,
+  NovelBibleResult,
+  NovelCandidateResult,
+  NovelChapterBoundary,
+  NovelImportResult,
+  NovelLockResult,
+  NovelPlanConfig,
+  NovelPlanResult,
+  NovelSelectionEntry,
+  NovelWriteEpisode,
+  ProductionRunOptions,
+  ProductionSnapshot,
+  ProductionReferenceBinding,
+  ShotProductionEditPayload,
+  ArtifactRef,
+  type ArtifactInventoryInput,
+  type ProductionReviewPacket,
+  V4Aggregate,
+  ScriptDialogueLine,
   QueueState,
   RegistryData,
   SettingsData,
@@ -31,6 +42,9 @@ import type {
 } from '@/types';
 import { DQ_STORAGE, getItem } from '@/utils/storage';
 import { ScriptParseError, type ScriptParseQualityIssue } from '@/utils/scriptParseError';
+import type { MediaGroupView, MediaGroupPreview, GroupMediaBoard, EdlTimeline, OmniGenerationSemantic } from '@/utils/omniRequestCompile';
+
+export type { ProductionRunOptions, ArtifactInventoryInput, ProductionReviewPacket } from '@/types';
 
 export type FilmGenModel = {
   id: string;
@@ -48,16 +62,6 @@ export type FilmGenProfile = {
   api_key?: string;
   enabled?: boolean;
   models: FilmGenModel[];
-};
-
-export type FilmProviderBlock = {
-  protocol?: string;
-  provider?: string;
-  base_url?: string;
-  api_key?: string;
-  model?: string;
-  enabled?: boolean;
-  models?: FilmGenModel[];
 };
 
 export type FilmLlmModel = {
@@ -79,14 +83,25 @@ export type FilmLlmModelParams = {
 };
 
 /** Per-model video capability (providers.video_model_params), keyed by bare model id. */
+/** Verified v4 omni capability catalog entry (providers.video_model_params).
+ * Mirrors Go config.OmniCapabilityRow — capabilities are config-owned facts. */
 export type FilmVideoModelParams = {
-  modes?: string[];
-  protocol?: string;
-  /** Vendor media type for v2v: reference_video | first_clip */
-  v2v_slot?: string;
-  max_reference_images?: number;
-  max_reference_videos?: number;
-  max_duration_sec?: number;
+  omni_multishot?: boolean;
+  reference_group?: boolean;
+  audio_driven?: boolean;
+  native_audio?: boolean;
+  reference_image?: boolean;
+  reference_video?: boolean;
+  reference_audio?: boolean;
+  keyframed_shot?: boolean;
+  first_frame?: boolean;
+  last_frame?: boolean;
+  video_extend?: boolean;
+  max_group_duration?: number;
+  min_group_duration?: number;
+  max_references?: number;
+  supported_resolutions?: string[];
+  fps?: number[];
 };
 
 /** Per-model image capability (providers.image_model_params). */
@@ -147,7 +162,6 @@ export type FilmLlmPreset = {
 
 export type FilmSettingsPayload = {
   providers: {
-    llm?: FilmProviderBlock;
     llm_profiles?: FilmLlmProfile[];
     llm_default_model?: string;
     llm_default_context_window?: number;
@@ -160,8 +174,6 @@ export type FilmSettingsPayload = {
     video_model_params?: Record<string, FilmVideoModelParams>;
     /** Image capability catalog by bare model id. */
     image_model_params?: Record<string, FilmImageModelParams>;
-    generation: FilmProviderBlock;
-    /** Video provider instances (multi-profile, same vendor allowed). */
     generation_profiles?: FilmGenProfile[];
     /** Create-page default: profile_id/model_id */
     generation_default_model?: string;
@@ -169,24 +181,11 @@ export type FilmSettingsPayload = {
     image_profiles?: FilmGenProfile[];
     /** Keyframe / image create default: profile_id/model_id */
     image_default_model?: string;
-    /** @deprecated legacy fixed vendor blocks — migrated into generation_profiles on load */
-    'danmo-make'?: FilmProviderBlock;
-    volcengine?: FilmProviderBlock;
-    dashscope?: FilmProviderBlock;
-    minimax?: FilmProviderBlock;
   };
 };
 
 export type FilmSettingsResponse = FilmSettingsPayload & {
   paths?: Record<string, string>;
-  catalog?: Array<{
-    id: string;
-    kind: string;
-    label: string;
-    protocol?: string;
-    base_url?: string;
-    models?: Array<{ id: string; label?: string; enabled?: boolean }>;
-  }>;
 };
 
 const API_BASE = '';
@@ -214,113 +213,61 @@ export function completionText(res: ChatCompletionResult): string {
   return (res.choices?.[0]?.message?.content ?? '').trim();
 }
 
-export type LongVideoChapterAnalyzeShot = {
+export type LongVideoChapterAnalyzeShot = Partial<LongVideoShotState> & {
   id?: string;
   order?: number;
-  visual_prompt?: string;
-  motion_prompt?: string;
-  video_prompt?: string;
-  start_visual_prompt?: string;
-  end_visual_prompt?: string;
-  anchor_visual_prompt?: string;
-  segment_role?: LongVideoSegmentRole;
-  start_frame_mode?: LongVideoStartFrameMode;
-  segment_group_id?: string;
-  segment_group_index?: number;
-  face_anchor_shot_id?: string;
-  flf_mode?: LongVideoFlfMode;
-  end_frame_sync_anchor?: boolean;
-  chain_mode?: LongVideoChainMode;
-  scene_prompt?: string;
-  cast_looks?: LongVideoShotCastLook[];
-  scene_look?: LongVideoShotSceneLook;
   duration_sec?: number;
-  first_frame_visibility?: CharacterVisibility;
-  end_visibility?: CharacterVisibility;
-  characters_on_screen?: string[];
-  clip_start_state?: string;
-  clip_end_state?: string;
-  first_frame_requirement?: string;
-  camera_zone_id?: string;
-  first_frame_strategy?: FirstFrameStrategy;
-  location?: string;
-  narrative_beat_index?: number;
-  shot_size?: string;
+  dialogue_lines?: ScriptDialogueLine[];
 };
 
-export type ScriptParseDecomposeResult = {
-  chapter_title: string;
-  synopsis: string;
-  mood?: string;
-  character_anchor: string;
-  style_anchor?: string;
-  characters?: Array<{
+export type ScriptParsePipelineCharacter = {
+  id: string;
+  name: string;
+  default_look_id: string;
+  looks: Array<{
     id: string;
-    name: string;
-    default_look_id: string;
-    looks: Array<{
-      id: string;
-      label: string;
-      body: string;
-      decision?: string;
-      scope?: string;
-      episode_only?: boolean;
-    }>;
+    label: string;
+    body: string;
     decision?: string;
     scope?: string;
     episode_only?: boolean;
-    visual_identity?: string;
-    identity_baseline?: string;
-    role?: string;
-    aliases?: string[];
-    age_range?: string;
-    gender_presentation?: string;
-    voice_manner?: string;
-    performance_notes?: string;
   }>;
-  scenes?: Array<{
+  decision?: string;
+  scope?: string;
+  episode_only?: boolean;
+  visual_identity?: string;
+  identity_baseline?: string;
+  role?: string;
+  aliases?: string[];
+  age_range?: string;
+  gender_presentation?: string;
+  voice_manner?: string;
+  performance_notes?: string;
+};
+
+export type ScriptParsePipelineScene = {
+  id: string;
+  name: string;
+  default_look_id: string;
+  looks: Array<{
     id: string;
-    name: string;
-    default_look_id: string;
-    looks: Array<{
-      id: string;
-      label: string;
-      body: string;
-      decision?: string;
-      scope?: string;
-      episode_only?: boolean;
-    }>;
+    label: string;
+    body: string;
     decision?: string;
     scope?: string;
     episode_only?: boolean;
-    spatial_layout_json?: Record<string, unknown>;
   }>;
-  scene_beats: Array<{ order: number; title?: string; beat: string }>;
-  scene_count: number;
-  script_artifact: Record<string, unknown>;
-  parse_phases?: Array<{ phase: string; message?: string }>;
-  llm_calls: number;
-  parse_run_id?: string;
-  long_video_project_id?: string;
-};
-
-export type ScriptParseExpandResult = ScriptParseDecomposeResult & {
-  shots?: LongVideoChapterAnalyzeShot[];
-  quality_warnings?: string[];
-  quality_issues?: Array<{
-    code: string;
-    message: string;
-    severity?: 'warning' | 'critical';
-    shot_index?: number | null;
-    beat_index?: number | null;
-  }>;
+  decision?: string;
+  scope?: string;
+  episode_only?: boolean;
+  spatial_layout_json?: Record<string, unknown>;
 };
 
 export type ScriptParsePipelineResult = {
   script_pipeline: ScriptPipeline;
-  characters?: ScriptParseDecomposeResult['characters'];
-  scenes?: ScriptParseDecomposeResult['scenes'];
-  scene_beats?: ScriptParseDecomposeResult['scene_beats'];
+  characters?: ScriptParsePipelineCharacter[];
+  scenes?: ScriptParsePipelineScene[];
+  scene_beats?: Array<{ order: number; title?: string; beat: string }>;
   shots?: LongVideoChapterAnalyzeShot[];
   synopsis?: string;
   mood?: string;
@@ -328,10 +275,9 @@ export type ScriptParsePipelineResult = {
   llm_calls?: number;
   parse_run_id?: string;
   project_id?: string;
+  /** Server-persisted episode state; use it instead of a racing client merge. */
+  project_state?: LongVideoProjectState;
 };
-
-/** @deprecated use ScriptParseExpandResult */
-export type LongVideoChapterAnalyzeResult = ScriptParseExpandResult;
 
 export type LongVideoProjectActivityItem = {
   id: string;
@@ -358,6 +304,26 @@ export type LongVideoParseRunDetail = {
   detail?: Record<string, unknown>;
   phases?: Array<{ phase?: string; message?: string; at?: string }>;
   events?: LongVideoProjectActivityItem[];
+};
+
+export type ModelCallLog = {
+  id: string;
+  kind: 'llm' | 'image' | 'video' | string;
+  operation: string;
+  provider: string;
+  model: string;
+  project_id?: string;
+  project_title?: string;
+  task_id?: string;
+  status: string;
+  duration_ms: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  error?: string;
+  request?: Record<string, unknown>;
+  response?: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
 };
 
 const client = axios.create({
@@ -515,6 +481,8 @@ async function parseScriptParseStream<T>(
   const decoder = new TextDecoder();
   let buffer = '';
   let finalResult: T | null = null;
+  let latestCheckpoint: T | null = null;
+  let lastStage = '';
 
   while (true) {
     const { done, value } = await reader.read();
@@ -545,9 +513,11 @@ async function parseScriptParseStream<T>(
       if (ev === 'progress') {
         const phase = payload.stage || payload.phase || 'progress';
         const msg = payload.message ?? phase;
+        lastStage = payload.stage || lastStage;
         onProgress?.(phase, payload.scene_id ? `${payload.scene_id}: ${msg}` : msg);
       } else if (ev === 'checkpoint') {
-        onCheckpoint?.((payload.data ?? payload) as T);
+        latestCheckpoint = (payload.data ?? payload) as T;
+        onCheckpoint?.(latestCheckpoint);
       } else if (ev === 'review_retry') {
         onProgress?.('review_retry', payload.pass ?? payload.message ?? 'review_retry');
       } else if (ev === 'result') {
@@ -565,7 +535,14 @@ async function parseScriptParseStream<T>(
     }
   }
   if (!finalResult) {
-    throw new Error('script parse stream ended without result');
+    throw new ScriptParseError(
+      `script parse stream ended without result${lastStage ? ` at ${lastStage}` : ''}`,
+      [],
+      {
+        stage: lastStage || undefined,
+        scriptPipeline: (latestCheckpoint as { script_pipeline?: import('@/types').ScriptPipeline } | null)?.script_pipeline,
+      },
+    );
   }
   return finalResult;
 }
@@ -860,6 +837,7 @@ export const api = {
     async listLlmPresets(): Promise<{
       items: FilmLlmPreset[];
       reasoning_dialects: Array<{ id: string; label: string }>;
+      protocols: Array<{ value: string; label: string }>;
     }> {
       const response = await client.get('/api/settings/llm/presets');
       return response.data;
@@ -1285,62 +1263,18 @@ export const api = {
       return response.data;
     },
 
-    async scriptParseDecomposeStream(
-      body: {
-        script_text: string;
-        title?: string;
-        locale?: string;
-        long_video_project_id?: string;
-        model?: string;
-      },
-      onProgress?: (phase: string, message: string) => void,
-    ): Promise<ScriptParseDecomposeResult> {
-      return parseScriptParseStream<ScriptParseDecomposeResult>(
-        '/api/script-parse/decompose/stream',
-        body,
-        onProgress,
-      );
-    },
-
-    async scriptParseExpandStream(
-      body: {
-        script_artifact: Record<string, unknown>;
-        locale?: string;
-        target_duration_sec?: number;
-        segment_duration_sec?: number;
-        max_clip_sec?: number;
-        long_video_project_id?: string;
-        model?: string;
-        beat_indices?: number[];
-      },
-      onProgress?: (phase: string, message: string) => void,
-    ): Promise<ScriptParseExpandResult> {
-      return parseScriptParseStream<ScriptParseExpandResult>(
-        '/api/script-parse/expand/stream',
-        body,
-        onProgress,
-      );
-    },
-
-    async scriptParseExpandBeatStream(
-      body: {
-        script_artifact: Record<string, unknown>;
-        beat_index: number;
-        existing_shots?: Array<Record<string, unknown>>;
-        locale?: string;
-        target_duration_sec?: number;
-        segment_duration_sec?: number;
-        max_clip_sec?: number;
-        long_video_project_id?: string;
-        model?: string;
-      },
-      onProgress?: (phase: string, message: string) => void,
-    ): Promise<ScriptParseExpandResult> {
-      return parseScriptParseStream<ScriptParseExpandResult>(
-        '/api/script-parse/expand/beat/stream',
-        body,
-        onProgress,
-      );
+    async scriptParsePreview(body: {
+      script_text: string;
+      title?: string;
+      locale?: string;
+      existing_pipeline?: ScriptPipeline;
+      existing_roster?: import('@/utils/longVideoParseRoster').ExistingParseRoster;
+      until_shots?: boolean;
+      stop_at?: string;
+      rerun_stage?: string;
+    }): Promise<import('@/types').ScriptRunPreview> {
+      const res = await client.post('/api/script-parse/preview', body);
+      return res.data as import('@/types').ScriptRunPreview;
     },
 
     async scriptParseProcessStream(
@@ -1352,12 +1286,16 @@ export const api = {
         long_video_project_id?: string;
         existing_pipeline?: ScriptPipeline;
         existing_roster?: import('@/utils/longVideoParseRoster').ExistingParseRoster;
+        continuity_bridge?: import('@/types').EpisodeContinuityBridge;
         stop_at?: string;
         until_shots?: boolean;
+        rerun_stage?: string;
         target_duration_sec?: number;
         segment_duration_sec?: number;
         max_clip_sec?: number;
         only_scene_ids?: string[];
+        only_shot_ids?: string[];
+        instruction?: string;
       },
       onProgress?: (phase: string, message: string) => void,
       onCheckpoint?: (data: ScriptParsePipelineResult) => void,
@@ -1370,18 +1308,37 @@ export const api = {
       );
     },
 
-    async scriptParseApproveFacts(pipeline: ScriptPipeline): Promise<ScriptParsePipelineResult> {
-      const res = await client.post('/api/script-parse/approve/facts', { pipeline });
+    async scriptParseRepairRequestPreview(body: {
+      project_id: string;
+      finding_ids: string[];
+      user_note?: string;
+    }): Promise<import('@/types').ScriptRunPreview> {
+      const res = await client.post('/api/script-parse/repair-request-preview', body);
+      return res.data as import('@/types').ScriptRunPreview;
+    },
+
+    async scriptParseGetPipeline(project_id: string): Promise<ScriptParsePipelineResult> {
+      const res = await client.get('/api/script-parse/pipeline', { params: { project_id } });
       return res.data as ScriptParsePipelineResult;
     },
 
-    async scriptParseApproveShots(pipeline: ScriptPipeline): Promise<ScriptParsePipelineResult> {
-      const res = await client.post('/api/script-parse/approve/shots', { pipeline });
+    async scriptParseStageRenderPlan(project_id: string, shot_id: string, phase: 'keyframe' | 'segment', render_plan: import('@/types').ScriptRenderPlan): Promise<ScriptParsePipelineResult> {
+      const res = await client.post('/api/script-parse/stage-render-plan', { project_id, shot_id, phase, render_plan });
+      return res.data as ScriptParsePipelineResult;
+    },
+
+    async scriptParseRejectFacts(project_id: string): Promise<ScriptParsePipelineResult> {
+      const res = await client.post('/api/script-parse/reject/facts', { project_id });
+      return res.data as ScriptParsePipelineResult;
+    },
+
+    async scriptParseRejectShots(project_id: string): Promise<ScriptParsePipelineResult> {
+      const res = await client.post('/api/script-parse/reject/shots', { project_id });
       return res.data as ScriptParsePipelineResult;
     },
 
     async scriptParseRepairPreview(body: {
-      pipeline: ScriptPipeline;
+      project_id: string;
       finding_ids: string[];
       user_note?: string;
       model?: string;
@@ -1393,63 +1350,33 @@ export const api = {
       };
     },
 
-    async scriptParseApplyPatches(pipeline: ScriptPipeline): Promise<ScriptParsePipelineResult> {
-      const res = await client.post('/api/script-parse/apply-patches', { pipeline });
+    async scriptParseApplyPatches(project_id: string, repair_run_id: string): Promise<ScriptParsePipelineResult> {
+      const res = await client.post('/api/script-parse/apply-patches', { project_id, repair_run_id });
+      return res.data as ScriptParsePipelineResult;
+    },
+
+    async scriptParseEditShot(project_id: string, shot_id: string, edit: import('@/types').ShotProductionEditPayload): Promise<ScriptParsePipelineResult> {
+      const res = await client.post(`/api/script-parse/shots/${encodeURIComponent(shot_id)}/edit`, { project_id, edit });
       return res.data as ScriptParsePipelineResult;
     },
 
     async scriptParseRerun(
       stage: string,
       body: {
-        existing_pipeline: ScriptPipeline;
+        continuity_bridge?: import('@/types').EpisodeContinuityBridge;
         model?: string;
         locale?: string;
         long_video_project_id?: string;
         only_scene_ids?: string[];
+        only_shot_ids?: string[];
         target_duration_sec?: number;
         segment_duration_sec?: number;
         max_clip_sec?: number;
+        instruction?: string;
       },
     ): Promise<ScriptParsePipelineResult> {
       const res = await client.post(`/api/script-parse/rerun/${encodeURIComponent(stage)}`, body);
       return res.data as ScriptParsePipelineResult;
-    },
-
-    async longVideoChapterAnalyzeStream(
-      body: {
-        chapter_text: string;
-        chapter_title?: string;
-        locale?: string;
-        target_duration_sec?: number;
-        segment_duration_sec?: number;
-        max_clip_sec?: number;
-        long_video_project_id?: string;
-        model?: string;
-      },
-      onProgress?: (phase: string, message: string) => void,
-    ): Promise<LongVideoChapterAnalyzeResult> {
-      const decomposed = await this.scriptParseDecomposeStream(
-        {
-          script_text: body.chapter_text,
-          title: body.chapter_title,
-          locale: body.locale,
-          long_video_project_id: body.long_video_project_id,
-          model: body.model,
-        },
-        onProgress,
-      );
-      return this.scriptParseExpandStream(
-        {
-          script_artifact: decomposed.script_artifact,
-          locale: body.locale,
-          target_duration_sec: body.target_duration_sec,
-          segment_duration_sec: body.segment_duration_sec,
-          max_clip_sec: body.max_clip_sec,
-          long_video_project_id: body.long_video_project_id,
-          model: body.model,
-        },
-        onProgress,
-      );
     },
 
     async getLlmModelInfo(): Promise<{
@@ -1670,6 +1597,7 @@ export const api = {
       seriesId: string,
       body?: {
         title?: string;
+        season_number?: number;
         episode_number?: number;
         state?: Partial<LongVideoProjectState>;
       },
@@ -1736,6 +1664,17 @@ export const api = {
     }): Promise<{ depth_asset_id: string; panorama_asset_id: string }> {
       const response = await client.post('/api/long-video/scene-grounding/depth-from-asset', body);
       return response.data as { depth_asset_id: string; panorama_asset_id: string };
+    },
+  },
+
+  modelLogs: {
+    async list(params?: { limit?: number; kind?: string; model?: string; status?: string }): Promise<ModelCallLog[]> {
+      const response = await client.get('/api/model-logs', { params: { limit: 300, ...params } });
+      return (response.data?.items ?? []) as ModelCallLog[];
+    },
+    async get(id: string): Promise<ModelCallLog> {
+      const response = await client.get(`/api/model-logs/${encodeURIComponent(id)}`);
+      return response.data as ModelCallLog;
     },
   },
 
@@ -1940,77 +1879,6 @@ export const api = {
     },
   },
 
-  library: {
-    async listCharacters(limit = 100): Promise<LibraryEntityVersion[]> {
-      const response = await client.get('/api/library/characters', { params: { limit } });
-      return (response.data?.items || []) as LibraryEntityVersion[];
-    },
-    async getCharacter(entityId: string, version = 0): Promise<LibraryEntityVersion> {
-      const response = await client.get(
-        `/api/library/characters/${encodeURIComponent(entityId)}`,
-        { params: version > 0 ? { version } : undefined },
-      );
-      return response.data as LibraryEntityVersion;
-    },
-    async createCharacter(definition: Record<string, unknown>): Promise<LibraryEntityVersion> {
-      const response = await client.post('/api/library/characters', { definition });
-      return response.data as LibraryEntityVersion;
-    },
-    async newCharacterVersion(
-      entityId: string,
-      definition: Record<string, unknown>,
-    ): Promise<LibraryEntityVersion> {
-      const response = await client.post(
-        `/api/library/characters/${encodeURIComponent(entityId)}/versions`,
-        { definition },
-      );
-      return response.data as LibraryEntityVersion;
-    },
-    async listCharacterVersions(entityId: string): Promise<LibraryEntityVersion[]> {
-      const response = await client.get(
-        `/api/library/characters/${encodeURIComponent(entityId)}/versions`,
-      );
-      return (response.data?.items || []) as LibraryEntityVersion[];
-    },
-    async deleteCharacter(entityId: string): Promise<void> {
-      await client.delete(`/api/library/characters/${encodeURIComponent(entityId)}`);
-    },
-    async listScenes(limit = 100): Promise<LibraryEntityVersion[]> {
-      const response = await client.get('/api/library/scenes', { params: { limit } });
-      return (response.data?.items || []) as LibraryEntityVersion[];
-    },
-    async getScene(entityId: string, version = 0): Promise<LibraryEntityVersion> {
-      const response = await client.get(
-        `/api/library/scenes/${encodeURIComponent(entityId)}`,
-        { params: version > 0 ? { version } : undefined },
-      );
-      return response.data as LibraryEntityVersion;
-    },
-    async createScene(definition: Record<string, unknown>): Promise<LibraryEntityVersion> {
-      const response = await client.post('/api/library/scenes', { definition });
-      return response.data as LibraryEntityVersion;
-    },
-    async newSceneVersion(
-      entityId: string,
-      definition: Record<string, unknown>,
-    ): Promise<LibraryEntityVersion> {
-      const response = await client.post(
-        `/api/library/scenes/${encodeURIComponent(entityId)}/versions`,
-        { definition },
-      );
-      return response.data as LibraryEntityVersion;
-    },
-    async listSceneVersions(entityId: string): Promise<LibraryEntityVersion[]> {
-      const response = await client.get(
-        `/api/library/scenes/${encodeURIComponent(entityId)}/versions`,
-      );
-      return (response.data?.items || []) as LibraryEntityVersion[];
-    },
-    async deleteScene(entityId: string): Promise<void> {
-      await client.delete(`/api/library/scenes/${encodeURIComponent(entityId)}`);
-    },
-  },
-
   audios: {
     async listGenerations(): Promise<unknown> {
       const response = await client.get('/api/audios/generations');
@@ -2030,6 +1898,339 @@ export const api = {
     async createDub(body: Record<string, unknown> = {}): Promise<unknown> {
       const response = await client.post('/api/audios/dubs', body);
       return response.data;
+    },
+  },
+
+  novel: {
+    async importSource(body: {
+      series_id: string;
+      title?: string;
+      text: string;
+      import_kind?: 'paste' | 'txt' | 'md';
+      locale?: string;
+      chapters?: NovelChapterBoundary[];
+    }): Promise<NovelImportResult> {
+      const response = await client.post('/api/novel-adaptations/import', body);
+      return response.data as NovelImportResult;
+    },
+
+    async listSources(seriesId: string): Promise<V4Aggregate[]> {
+      const response = await client.get(
+        `/api/novel-adaptations/series/${encodeURIComponent(seriesId)}/sources`,
+      );
+      return (response.data?.items || []) as V4Aggregate[];
+    },
+
+    async extractBible(body: {
+      series_id: string;
+      source_id: string;
+      model?: string;
+    }): Promise<NovelBibleResult> {
+      const response = await client.post('/api/novel-adaptations/bible', body);
+      return response.data as NovelBibleResult;
+    },
+
+    async buildPlan(body: {
+      series_id: string;
+      bible_id: string;
+      model?: string;
+      config: NovelPlanConfig;
+    }): Promise<NovelPlanResult> {
+      const response = await client.post('/api/novel-adaptations/plan', body);
+      return response.data as NovelPlanResult;
+    },
+
+    async approvePlan(body: {
+      series_id: string;
+      plan_id: string;
+      version?: string;
+      hash?: string;
+      approved_by?: string;
+      note?: string;
+    }): Promise<unknown> {
+      const response = await client.post('/api/novel-adaptations/plan/approve', body);
+      return response.data;
+    },
+
+    async generateCandidate(body: {
+      series_id: string;
+      plan_id: string;
+      episode_number: number;
+      model?: string;
+      route?: string;
+    }): Promise<NovelCandidateResult> {
+      const response = await client.post('/api/novel-adaptations/candidate', body);
+      return response.data as NovelCandidateResult;
+    },
+
+    async candidateScript(candidateId: string): Promise<string> {
+      const response = await client.get(
+        `/api/novel-adaptations/candidates/${encodeURIComponent(candidateId)}/script`,
+      );
+      return String(response.data?.script_md || '');
+    },
+
+    async auditCandidate(body: {
+      series_id: string;
+      candidate_id: string;
+      model?: string;
+    }): Promise<NovelAuditResult> {
+      const response = await client.post('/api/novel-adaptations/candidate/audit', body);
+      return response.data as NovelAuditResult;
+    },
+
+    async crossAudit(body: {
+      series_id: string;
+      plan_id: string;
+      model?: string;
+    }): Promise<NovelAuditResult> {
+      const response = await client.post('/api/novel-adaptations/cross-audit', body);
+      return response.data as NovelAuditResult;
+    },
+
+    async repairCandidate(body: {
+      series_id: string;
+      candidate_id: string;
+      model?: string;
+      base_revision: number;
+      audit_run_id: string;
+      finding_ids?: string[];
+      user_note?: string;
+    }): Promise<NovelCandidateResult> {
+      const response = await client.post('/api/novel-adaptations/candidate/repair', body);
+      return response.data as NovelCandidateResult;
+    },
+
+    async selectAndLock(body: {
+      series_id: string;
+      plan_id: string;
+      entries: NovelSelectionEntry[];
+      locked_by?: string;
+    }): Promise<{ locks: NovelLockResult[] }> {
+      const response = await client.post('/api/novel-adaptations/lock', body);
+      return response.data as { locks: NovelLockResult[] };
+    },
+
+    async writeSeason(body: {
+      series_id: string;
+      season_number: number;
+      writes: NovelWriteEpisode[];
+      confirm_replace?: boolean;
+    }): Promise<{ episodes: LongVideoSeriesEpisodeSummary[] }> {
+      const response = await client.post('/api/novel-adaptations/write-season', body);
+      return response.data as { episodes: LongVideoSeriesEpisodeSummary[] };
+    },
+
+    async listAggregates(
+      seriesId: string,
+      kind: string,
+      episodeId?: string,
+    ): Promise<V4Aggregate[]> {
+      const response = await client.get(
+        `/api/novel-adaptations/series/${encodeURIComponent(seriesId)}/aggregates/${encodeURIComponent(kind)}`,
+        { params: episodeId ? { episode_id: episodeId } : {} },
+      );
+      return (response.data?.items || []) as V4Aggregate[];
+    },
+  },
+
+  production: {
+    async start(episodeId: string): Promise<ProductionSnapshot> {
+      const response = await client.post('/api/productions/start', { episode_id: episodeId });
+      return response.data as ProductionSnapshot;
+    },
+
+    async get(episodeId: string): Promise<ProductionSnapshot> {
+      const response = await client.get(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}`,
+      );
+      return response.data as ProductionSnapshot;
+    },
+
+    async runBlueprint(episodeId: string, options: ProductionRunOptions = {}): Promise<ProductionSnapshot> {
+      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/blueprint/run`, options);
+      return response.data as ProductionSnapshot;
+    },
+
+    async blueprintReview(episodeId: string): Promise<ProductionReviewPacket> {
+      const response = await client.get(`/api/productions/episode/${encodeURIComponent(episodeId)}/blueprint/review`);
+      return response.data as ProductionReviewPacket;
+    },
+
+    async approveBlueprint(episodeId: string, body: { version?: string; hash?: string; approved_by?: string; note?: string } = {}): Promise<ProductionSnapshot> {
+      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/blueprint/approve`, body);
+      return response.data as ProductionSnapshot;
+    },
+
+    async generatePreviewFrame(episodeId: string, body: { shot_id: string; model_profile: string; size?: string; count?: number; reference_asset_ids?: string[] }): Promise<{ id?: string; status?: string }> {
+      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/preview-frames/generate`, body);
+      return response.data as { id?: string; status?: string };
+    },
+
+    async bindPreviewFrame(episodeId: string, body: { shot_id: string; asset_id: string; as_first_frame?: boolean }): Promise<ProductionSnapshot> {
+      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/preview-frames/bind`, body);
+      return response.data as ProductionSnapshot;
+    },
+
+    async renderAnimatic(episodeId: string): Promise<{ asset_id: string; file_url: string; timeline_hash: string; status: string }> {
+      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/animatic/render`, {});
+      return response.data as { asset_id: string; file_url: string; timeline_hash: string; status: string };
+    },
+
+    async editShot(episodeId: string, shotId: string, edit: ShotProductionEditPayload): Promise<ProductionSnapshot> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/shots/${encodeURIComponent(shotId)}/edit`,
+        edit,
+      );
+      return response.data as ProductionSnapshot;
+    },
+
+    async bindReference(episodeId: string, binding: ProductionReferenceBinding): Promise<{ reference: ArtifactRef }> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/references`,
+        binding,
+      );
+      return response.data as { reference: ArtifactRef };
+    },
+
+    async artifactInventory(episodeId: string): Promise<ArtifactInventoryInput> {
+      const response = await client.get(`/api/productions/episode/${encodeURIComponent(episodeId)}/artifact-inventory`);
+      return response.data as ArtifactInventoryInput;
+    },
+
+    async loadArtifact(ref: ArtifactRef): Promise<Record<string, unknown>> {
+      const response = await client.get('/api/productions/artifacts', {
+        params: {
+          kind: ref.kind,
+          series_id: ref.series_id,
+          artifact_id: ref.artifact_id,
+          version: ref.version,
+          hash: ref.hash,
+        },
+      });
+      return response.data as Record<string, unknown>;
+    },
+
+    async impactReport(episodeId: string): Promise<{ impact_ref?: ArtifactRef; impact: Record<string, unknown> }> {
+      const response = await client.get(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/impact-report`,
+      );
+      return response.data as { impact_ref?: ArtifactRef; impact: Record<string, unknown> };
+    },
+
+    // ---- v4 media phase: ShotGroup compile → submit → ingest → accept → EDL → render ----
+
+    async mediaCompile(episodeId: string, body: {
+      model_profile: string;
+      generation_semantic?: OmniGenerationSemantic | '';
+      audio_tracks?: Record<string, { asset_ref: string; duration_sec: number }>;
+    }): Promise<{ groups: MediaGroupView[] }> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/media/compile`,
+        body,
+      );
+      return response.data as { groups: MediaGroupView[] };
+    },
+
+    async mediaPreview(episodeId: string, body: {
+      model_profile: string;
+      generation_semantic?: OmniGenerationSemantic | '';
+      audio_tracks?: Record<string, { asset_ref: string; duration_sec: number }>;
+    }): Promise<{ groups: MediaGroupPreview[] }> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/media/preview`,
+        body,
+      );
+      return response.data as { groups: MediaGroupPreview[] };
+    },
+
+    async mediaSubmitGroup(episodeId: string, groupId: string, body: {
+      model_profile: string;
+      generation_semantic?: OmniGenerationSemantic | '';
+      audio_tracks?: Record<string, { asset_ref: string; duration_sec: number }>;
+    }): Promise<{ id?: string; status?: string; error?: string }> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/media/groups/${encodeURIComponent(groupId)}/submit`,
+        body,
+      );
+      return response.data as { id?: string; status?: string; error?: string };
+    },
+
+    async mediaIngestGroup(episodeId: string, groupId: string): Promise<{
+      id?: string; status?: string; error?: string; asset_ids?: string[];
+    }> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/media/groups/${encodeURIComponent(groupId)}/ingest`,
+        {},
+      );
+      return response.data as { id?: string; status?: string; error?: string; asset_ids?: string[] };
+    },
+
+    async mediaCandidates(episodeId: string): Promise<{ groups: GroupMediaBoard[]; candidates: GroupMediaBoard[] }> {
+      const response = await client.get(`/api/productions/episode/${encodeURIComponent(episodeId)}/media/candidates`);
+      return response.data as { groups: GroupMediaBoard[]; candidates: GroupMediaBoard[] };
+    },
+
+    async mediaAcceptGroup(episodeId: string, groupId: string, body: { take_id: string; approved_by?: string; note?: string }): Promise<{ status: string }> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/media/groups/${encodeURIComponent(groupId)}/accept`,
+        body,
+      );
+      return response.data as { status: string };
+    },
+
+    async compileEdl(episodeId: string, options: {
+      fps?: number;
+      width?: number;
+      height?: number;
+      audio_beds?: Array<{ asset_ref: string; kind: string; loop_to_end?: boolean; gain?: number }>;
+      replace_confirmed?: boolean;
+    } = {}): Promise<EdlTimeline> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/edl/compile`,
+        options,
+      );
+      return response.data as EdlTimeline;
+    },
+
+    async getEdl(episodeId: string): Promise<(EdlTimeline & Record<string, unknown>) | null> {
+      try {
+        const response = await client.get(`/api/productions/episode/${encodeURIComponent(episodeId)}/edl`);
+        return response.data as EdlTimeline & Record<string, unknown>;
+      } catch (error: unknown) {
+        if (axios.isAxiosError(error) && error.response?.status === 404) return null;
+        throw error;
+      }
+    },
+
+    async saveEdl(episodeId: string, body: { timeline: EdlTimeline; base_hash: string; base_ref?: ArtifactRef; note?: string }): Promise<Record<string, unknown>> {
+      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/edl/save`, body);
+      return response.data as Record<string, unknown>;
+    },
+    async getEdlStatus(episodeId: string): Promise<Record<string, unknown> | null> {
+      try {
+        const response = await client.get(`/api/productions/episode/${encodeURIComponent(episodeId)}/edl/status`);
+        return response.data as Record<string, unknown>;
+      } catch (error: unknown) {
+        if (axios.isAxiosError(error) && error.response?.status === 404) return null;
+        throw error;
+      }
+    },
+
+    async renderEpisode(episodeId: string): Promise<Record<string, unknown>> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/edl/render`,
+        {},
+      );
+      return response.data as Record<string, unknown>;
+    },
+
+    async finalReview(episodeId: string, body: { approved_by?: string; note?: string } = {}): Promise<ProductionSnapshot> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/edl/review`,
+        body,
+      );
+      return response.data as ProductionSnapshot;
     },
   },
 };

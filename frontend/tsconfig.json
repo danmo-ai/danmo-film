@@ -22,7 +22,7 @@
       "@danqing/dq-shell": ["../../dq-ui/packages/shell/src/index.ts"],
       "@danqing/dq-tokens/*": ["../../dq-ui/packages/tokens/src/*"]
     },
-    "types": ["vite/client"]
+    "types": ["vite/client", "node"]
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue"],
   "references": [{ "path": "./tsconfig.node.json" }]

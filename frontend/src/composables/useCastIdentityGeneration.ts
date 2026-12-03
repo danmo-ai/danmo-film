@@ -13,7 +13,7 @@ import { appendImageInferenceFields } from '@/composables/useStructuralGuide';
 import {
   PORTRAIT_NEGATIVE_PROMPT_EN,
   PORTRAIT_NEGATIVE_PROMPT_ZH,
-  PORTRAIT_REFERENCE_SIZE,
+  projectReferencePixels,
   buildIdentityAnglePrompt,
   buildIdentityFrontPrompt,
   buildWardrobeRefPrompt,
@@ -35,6 +35,8 @@ export function useCastIdentityGeneration(opts: {
   /** Called after a successful image apply (e.g. quiet series persist). */
   afterSuccess?: () => Promise<void> | void;
   composeParams?: () => { steps?: unknown; guidance?: unknown };
+  /** Project output_size — identity / wardrobe refs match storyboard resolution. */
+  getOutputSize?: () => string;
 }) {
   const registryStore = useRegistryStore();
   const tasksStore = useTasksStore();
@@ -86,7 +88,7 @@ export function useCastIdentityGeneration(opts: {
     const modelParameters = (registryStore.registry?.models?.[model] as Record<string, unknown> | undefined)
       ?.parameters as Record<string, unknown> | undefined;
     const compose = opts.composeParams?.() ?? {};
-    const { width, height } = PORTRAIT_REFERENCE_SIZE;
+    const { width, height } = projectReferencePixels(opts.getOutputSize?.());
     portraitGeneratingKey.value = optsSubmit.key;
     if (opts.ensureSaved) await opts.ensureSaved();
     const genBody: Record<string, unknown> = {
@@ -243,8 +245,6 @@ export function useCastIdentityGeneration(opts: {
                 ? {
                     ...lk,
                     wardrobe_ref_asset_id: assetId,
-                    reference_asset_id: assetId,
-                    portrait_prompt: prompt,
                   }
                 : lk,
             ),
@@ -271,8 +271,6 @@ export function useCastIdentityGeneration(opts: {
             if (j !== li) return lk;
             const next = { ...lk };
             delete next.wardrobe_ref_asset_id;
-            delete next.reference_asset_id;
-            delete next.portrait_prompt;
             delete next.vision_description;
             return next;
           }),

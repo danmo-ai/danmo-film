@@ -16,9 +16,11 @@ import type {
   LongVideoSegmentRole,
   LongVideoSelection,
   LongVideoSeriesState,
+  LongVideoGenerationTake,
   LongVideoShotCastLook,
   LongVideoShotSceneLook,
   LongVideoShotState,
+  ScriptShotListItem,
 } from '@/types';
 import { effectiveEpisodeRoster, workspaceRosterRevisions } from '@/utils/longVideoSeries';
 import { parseCharacterLookBody, parseSceneBeat } from '@/utils/longVideoSceneBeat';
@@ -54,13 +56,15 @@ export function buildSceneVisionBackfillQuestion(
 ): string {
   if (locale === 'zh') {
     return (
-      `只描述图片中的环境布景：空间结构、光线、氛围、关键道具与色调，不要描述人物。` +
+      `只描述环境布景：空间结构、光线、天气、非人物陈设与色调。` +
+      `若画面有人，完全忽略人物及其服装、随身物品、动作，不要用「人物」「角色」「衣服」等词复述；只写无人空镜可见的环境。` +
       `用 2-4 句简体中文回答。地点：${sc.name}（${look.label}）`
     );
   }
   return (
-    `Describe ONLY the environment/set: spatial layout, lighting, mood, key props, and palette. ` +
-    `No people. Answer in 2-4 sentences in English. Location: ${sc.name} (${look.label})`
+    `Describe ONLY the environment/set: spatial layout, lighting, weather, fixed props, and palette. ` +
+    `If any person appears, completely omit them and their clothes, handheld props, and actions. Do not restate people or clothing in a negative sentence; describe only the empty set. ` +
+    `Answer in 2-4 sentences in English. Location: ${sc.name} (${look.label})`
   );
 }
 
@@ -77,8 +81,14 @@ export function buildKeyframeConsistencyQuestion(locale: 'zh' | 'en'): string {
   );
 }
 
-/** Vertical reference size for cast portraits (avoid landscape group-shot bias). */
-export const PORTRAIT_REFERENCE_SIZE = { width: 768, height: 1024 } as const;
+/** Project-driven cast / scene image size (`output_size`). */
+export function projectReferencePixels(outputSize?: string | null): { width: number; height: number } {
+  const m = /(\d+)\s*[x×]\s*(\d+)/i.exec((outputSize || '').trim());
+  const width = Number(m?.[1]);
+  const height = Number(m?.[2]);
+  if (width > 0 && height > 0) return { width, height };
+  return { width: 1280, height: 720 };
+}
 
 /** All identity-sheet angles (front is master). */
 export const CHARACTER_IDENTITY_ANGLES: CharacterIdentityAngle[] = [
@@ -105,7 +115,7 @@ export function emptyIdentitySheet(): CharacterIdentitySheet {
 
 export function lookWardrobeRefId(lk: LongVideoCharacterLook | undefined | null): string | undefined {
   if (!lk) return undefined;
-  const id = (lk.wardrobe_ref_asset_id ?? lk.reference_asset_id)?.trim();
+  const id = lk.wardrobe_ref_asset_id?.trim();
   return id || undefined;
 }
 
@@ -144,50 +154,33 @@ export function collectIdentityAssetIds(
   return out;
 }
 
-function seedFrontFromLooks(ch: LongVideoCharacter): string | undefined {
-  const def = ch.looks.find((lk) => lk.id === ch.default_look_id);
-  const fromDef = lookWardrobeRefId(def) ?? def?.reference_asset_id?.trim();
-  if (fromDef) return fromDef;
-  for (const lk of ch.looks) {
-    const id = lookWardrobeRefId(lk) ?? lk.reference_asset_id?.trim();
-    if (id) return id;
-  }
-  return undefined;
-}
-
-/** Migrate legacy look.reference_asset_id → identity front + wardrobe_ref; ensure angle slots. */
+/** Normalize identity angle slots without changing authored asset bindings. */
 export function normalizeCharacterIdentity(ch: LongVideoCharacter): LongVideoCharacter {
-  const looks = ch.looks.map((lk) => {
-    const wardrobe = lk.wardrobe_ref_asset_id?.trim() || lk.reference_asset_id?.trim() || undefined;
-    if (wardrobe === lk.wardrobe_ref_asset_id && lk.reference_asset_id === undefined) return lk;
-    return {
-      ...lk,
-      wardrobe_ref_asset_id: wardrobe,
-      // Keep legacy field populated for one release so older UI paths still resolve.
-      reference_asset_id: lk.reference_asset_id?.trim() || wardrobe,
-    };
-  });
-
-  const existing = ch.identity_sheet;
   const byAngle = new Map<CharacterIdentityAngle, CharacterIdentityView>();
-  for (const v of existing?.views ?? []) {
-    byAngle.set(v.angle, { ...v, asset_id: v.asset_id?.trim() || undefined });
+  for (const v of ch.identity_sheet?.views ?? []) {
+    byAngle.set(v.angle, { ...v });
   }
-  let front = byAngle.get('front');
-  if (!front?.asset_id) {
-    const seeded = seedFrontFromLooks({ ...ch, looks });
-    if (seeded) {
-      front = { angle: 'front', asset_id: seeded, prompt: front?.prompt };
-      byAngle.set('front', front);
-    }
+  const looks: LongVideoCharacterLook[] = [];
+  const seenLookIds = new Set<string>();
+  for (const lk of ch.looks ?? []) {
+    if (!lk?.id || seenLookIds.has(lk.id)) continue;
+    seenLookIds.add(lk.id);
+    looks.push(lk);
   }
-  const views = CHARACTER_IDENTITY_ANGLES.map((angle) => byAngle.get(angle) ?? { angle });
-  const identity_sheet: CharacterIdentitySheet = {
-    master_angle: 'front',
-    views,
+  const default_look_id =
+    (ch.default_look_id && looks.some((lk) => lk.id === ch.default_look_id) && ch.default_look_id)
+    || looks[0]?.id
+    || ch.default_look_id
+    || '';
+  return {
+    ...ch,
+    looks,
+    default_look_id,
+    identity_sheet: {
+      master_angle: 'front',
+      views: CHARACTER_IDENTITY_ANGLES.map((angle) => byAngle.get(angle) ?? { angle }),
+    },
   };
-
-  return { ...ch, looks, identity_sheet };
 }
 
 export function normalizeCharacterRoster(characters: LongVideoCharacter[]): LongVideoCharacter[] {
@@ -200,7 +193,12 @@ export function patchIdentityView(
   patch: { asset_id?: string | null; prompt?: string | null },
 ): LongVideoCharacter {
   const base = normalizeCharacterIdentity(ch);
+  const frontChanged = angle === 'front' && 'asset_id' in patch
+    && (patch.asset_id ?? '') !== (identityViewOf(base.identity_sheet, 'front')?.asset_id ?? '');
   const views = base.identity_sheet!.views.map((v) => {
+    // Descendant views and wardrobe refs inherit pixels from the front master.
+    // Never leave those stale references marked ready after replacing/clearing it.
+    if (frontChanged && v.angle !== 'front') return { angle: v.angle };
     if (v.angle !== angle) return v;
     const next: CharacterIdentityView = { ...v };
     if (patch.asset_id === null) delete next.asset_id;
@@ -209,21 +207,45 @@ export function patchIdentityView(
     else if (patch.prompt !== undefined) next.prompt = patch.prompt;
     return next;
   });
-  return { ...base, identity_sheet: { master_angle: 'front', views } };
+  const looks = frontChanged
+    ? base.looks.map((lk) => {
+        const next = { ...lk };
+        delete next.wardrobe_ref_asset_id;
+        delete next.vision_description;
+        return next;
+      })
+    : base.looks;
+  return { ...base, looks, identity_sheet: { master_angle: 'front', views } };
 }
 
-/** Landscape reference size for scene / set-piece images. */
-export const SCENE_REFERENCE_SIZE = { width: 1280, height: 704 } as const;
-
 export const SCENE_ENV_NEGATIVE_ZH =
-  '人物特写, 肖像, 大头照, 文字, 水印, 畸形, 低质量';
+  '人物, 任何人, 人脸, 人体, 人影, 背影, 剪影, 肖像, 大头照, 服装模特, 手持道具, 文字, 水印, 畸形, 低质量';
 export const SCENE_ENV_NEGATIVE_EN =
-  'portrait, headshot, close-up face, text, watermark, deformed, low quality';
+  'people, person, human, face, human body, human silhouette, back view of a person, portrait, headshot, clothing model, handheld props, text, watermark, deformed, low quality';
+
+/** Strong positive exclusion for scene refs; storyboard cast prompts remain separate. */
+function emptyScenePromptDirective(locale: 'zh' | 'en'): string {
+  return locale === 'zh'
+    ? '纯无人空镜，画面中绝对不要出现任何人物、人脸、人体、人影、背影或人物穿着的服饰；服装、手持物仅可作为无人陈设展示。'
+    : 'Completely unpopulated environment only. Absolutely no people, faces, bodies, human silhouettes, back views, or clothing worn by a person. Clothing and handheld items may appear only as unowned set dressing.';
+}
 
 export const PORTRAIT_NEGATIVE_PROMPT_ZH =
-  '多人，群像，合影，两个，三个，背景人物，路人，分身，重复角色';
+  '剧情场景，环境叙事，额外人物，额外角色，多余人物，背景人物，与人物设定无关的环境、陈设、道具、标识和可读内容';
 export const PORTRAIT_NEGATIVE_PROMPT_EN =
-  'multiple people, group photo, crowd, duo, trio, background people, duplicate character';
+  'narrative scene, environmental storytelling, extra people, background people, environment, set dressing, props, insignia or readable content unrelated to this character reference';
+
+/** Artifact-type constraints, not content blacklists. The story registry owns the subject. */
+function portraitStudioPromptDirective(locale: 'zh' | 'en', scope: 'identity' | 'wardrobe'): string {
+  if (locale === 'zh') {
+    return scope === 'identity'
+      ? '这是跨场景复用的人物身份设定，不是剧情画面。只呈现一名人物的稳定外观，采用无叙事信息的纯净背景；不承载任何场景、动作、剧情状态或临时装扮信息。'
+      : '这是指定装扮的人物设定，不是剧情画面。采用无叙事信息的纯净背景，只呈现该人物与结构化装扮字段明确描述的外观，不补充场景、动作、剧情状态或无关陈设。';
+  }
+  return scope === 'identity'
+    ? 'This is a reusable character identity sheet, not a narrative frame. Show one person with stable appearance against a clean non-narrative background; no scene, action, story state or temporary-look information.'
+    : 'This is a specified-look character sheet, not a narrative frame. Use a clean non-narrative background and show only the person and appearance explicitly described by the structured look fields; no added scene, action, story state or unrelated set dressing.';
+}
 
 /** Minimum keyframes required to form at least one I2V segment. */
 export const MIN_LONG_VIDEO_KEYFRAMES = 2;
@@ -353,6 +375,7 @@ export function groupShotsByBeat(shots: LongVideoShotState[]): LongVideoBeatGrou
           typeof shot.narrative_beat_index === 'number' && shot.narrative_beat_index >= 0
             ? shot.narrative_beat_index
             : order.length,
+        displayIndex: order.length,
         title: (shot.scene_prompt || shot.visual_prompt || '').trim().slice(0, 40) || groupId,
         shotIndices: [],
       };
@@ -392,15 +415,16 @@ export interface GroupGenerationPlan {
 
 /** DAG plan for one beat group: keyframes first, then segments in timeline order. */
 export function planGroupGeneration(
-  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: import('@/types').LongVideoCharacter[] },
+  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: import('@/types').LongVideoCharacter[]; script_pipeline?: { workflow?: { shots_approved?: boolean } } },
   group: LongVideoBeatGroup,
 ): GroupGenerationPlan {
   const keyframeIndices: number[] = [];
   const segmentIndices: number[] = [];
+  const omni = Boolean(lv.script_pipeline?.workflow?.shots_approved);
   for (const idx of group.shotIndices) {
     const shot = lv.shots[idx];
     if (!shot) continue;
-    if (shotNeedsKeyframe(shot) && !shot.keyframe_asset_id) {
+    if (!omni && shotNeedsKeyframe(shot) && !shot.keyframe_asset_id) {
       keyframeIndices.push(idx);
     }
   }
@@ -419,13 +443,14 @@ export function allPendingAnchorKeyframeIndices(shots: LongVideoShotState[]): nu
 }
 
 export function allPendingSegmentIndices(
-  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: LongVideoCharacter[] },
+  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: LongVideoCharacter[]; script_pipeline?: { workflow?: { shots_approved?: boolean } } },
 ): number[] {
   const groups = groupShotsByBeat(lv.shots);
+  const omni = Boolean(lv.script_pipeline?.workflow?.shots_approved);
   const out: number[] = [];
   for (const group of groups) {
     const st = beatGroupProgress(lv.shots, group);
-    if (st === 'needs_anchor') continue;
+    if (!omni && st === 'needs_anchor') continue;
     for (const idx of group.shotIndices) {
       const shot = lv.shots[idx];
       if (!shot || !shotVideoPrompt(shot) || shot.segment_asset_id) continue;
@@ -613,9 +638,10 @@ export function selectedBeatGroupId(
   return null;
 }
 
-export function segmentRoleLabelKey(role: LongVideoSegmentRole): string {
-  return `video.longVideoRole${role
+export function segmentRoleLabelKey(role: LongVideoSegmentRole | null | undefined): string {
+  return `video.longVideoRole${String(role || 'keyframe')
     .split('_')
+    .filter(Boolean)
     .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
     .join('')}`;
 }
@@ -765,11 +791,14 @@ export function segmentI2vEndFrameAssetId(
 }
 
 export function canGenerateSegmentShot(
-  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: LongVideoCharacter[] },
+  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: LongVideoCharacter[]; script_pipeline?: { workflow?: { shots_approved?: boolean } } },
   index: number,
 ): boolean {
   const shot = lv.shots[index];
   if (!shot || !shotVideoPrompt(shot)) return false;
+  // v4 omni groups: no per-shot keyframe / chain prerequisites. The locked
+  // direction + group references are the only inputs; the server recompiles.
+  if (lv.script_pipeline?.workflow?.shots_approved) return true;
   const chainMode = effectiveShotChainMode(shot, lv.chain_mode ?? 'keyframe_only');
   if (chainMode === 'last_frame' && index > 0) {
     const prev = lv.shots[index - 1];
@@ -806,12 +835,31 @@ export type ProductionBlockerCode =
   | 'reference_r2v_missing_refs';
 
 export function productionBlockers(
-  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: LongVideoCharacter[]; scenes?: LongVideoScene[] },
+  lv: { shots: LongVideoShotState[]; chain_mode?: LongVideoChainMode; characters?: LongVideoCharacter[]; scenes?: LongVideoScene[]; script_pipeline?: { workflow?: { shots_approved?: boolean } } },
   roster: { characters: LongVideoCharacter[]; scenes: LongVideoScene[] },
 ): ProductionBlockerCode[] {
   const codes = new Set<ProductionBlockerCode>();
-  const chars = normalizeCharacterRoster(roster.characters);
-  const scenes = roster.scenes;
+  let chars = normalizeCharacterRoster(roster.characters);
+  let scenes = roster.scenes;
+
+  // v4 omni production: only looks bound into the locked shots are generation
+  // inputs. Unused episode/series roster entries must not block this episode.
+  if (lv.script_pipeline?.workflow?.shots_approved) {
+    const castKeys = new Set(lv.shots.flatMap((shot) =>
+      (shot.cast_looks ?? []).map((look) => `${look.character_id}:${look.look_id}`),
+    ));
+    const sceneKeys = new Set(lv.shots.flatMap((shot) =>
+      shot.scene_look?.scene_id ? [`${shot.scene_look.scene_id}:${shot.scene_look.look_id}`] : [],
+    ));
+    chars = chars.filter((ch) => [...castKeys].some((key) => key.startsWith(`${ch.id}:`))).map((ch) => ({
+      ...ch,
+      looks: ch.looks.filter((look) => castKeys.has(`${ch.id}:${look.id}`)),
+    }));
+    scenes = scenes.filter((sc) => [...sceneKeys].some((key) => key.startsWith(`${sc.id}:`))).map((sc) => ({
+      ...sc,
+      looks: sc.looks.filter((look) => sceneKeys.has(`${sc.id}:${look.id}`)),
+    }));
+  }
 
   for (const ch of chars) {
     if ((ch.name.trim() || ch.visual_identity?.trim()) && !identityFrontAssetId(ch)) {
@@ -831,6 +879,14 @@ export function productionBlockers(
         break;
       }
     }
+  }
+
+  // Legacy per-shot keyframe/chain requirements do not apply to locked groups.
+  if (lv.script_pipeline?.workflow?.shots_approved) {
+    lv.shots.forEach((shot) => {
+      if (shot.status === 'failed') codes.add('segment_failed');
+    });
+    return [...codes];
   }
 
   lv.shots.forEach((shot, index) => {
@@ -972,15 +1028,15 @@ export function referenceBindingRoleText(
     case 'wardrobe': {
       const look = (b.look_label || '').trim();
       return locale === 'zh'
-        ? `角色「${name || '未知'}」服装参考${look ? `「${look}」` : ''}（锁服饰剪影与配色）`
-        : `character "${name || 'unknown'}" wardrobe${look ? ` (${look})` : ''} — lock outfit silhouette and palette`;
+        ? `角色「${name || '未知'}」装扮参考${look ? `「${look}」` : ''}——锁服饰剪影与配色；细节以「角色身份」章节为准`
+        : `character "${name || 'unknown'}" wardrobe${look ? ` (${look})` : ''} — lock silhouette/palette; details follow “Character identity”`;
     }
     case 'scene_layout': {
       const sc = (b.scene_name || '').trim();
       const lk = (b.scene_look_label || '').trim();
       return locale === 'zh'
-        ? `场景设定${sc ? `「${sc}」` : ''}${lk ? `·${lk}` : ''}（锁空间结构与环境色调，人物以身份图为准）`
-        : `set reference${sc ? ` "${sc}"` : ''}${lk ? ` / ${lk}` : ''} — lock space and palette; faces follow identity refs`;
+        ? `场景设定${sc ? `「${sc}」` : ''}${lk ? `·${lk}` : ''}——锁空间结构与环境色调；细节以「场景设定」章节为准`
+        : `set reference${sc ? ` "${sc}"` : ''}${lk ? ` / ${lk}` : ''} — lock space/palette; details follow “Set reference”`;
     }
     case 'style':
       return locale === 'zh' ? '画风/风格参考' : 'style / look reference';
@@ -1097,6 +1153,12 @@ export function enhanceSegmentVideoPrompt(
   return appendReferenceImageLegend(withPreface, refBindings, locale, { forVideo: true });
 }
 
+/**
+ * Keyframe T2I refs: selected look wardrobe + selected scene variant.
+ * Do not dump multi-angle identity sheets into the prompt legend —
+ * those lock face plates, not this shot's wardrobe/set.
+ * Face-scope fallback: front identity only when wardrobe ref is missing.
+ */
 export function buildKeyframeReferenceBindings(
   characters: LongVideoCharacter[],
   castLooks: LongVideoShotCastLook[],
@@ -1107,24 +1169,11 @@ export function buildKeyframeReferenceBindings(
 ): LongVideoReferenceBinding[] {
   const out: LongVideoReferenceBinding[] = [];
   const seen = new Set<string>();
-  if (scope === 'none') {
-    // scene / style only below
-  } else {
+  if (scope !== 'none') {
     const roster = normalizeCharacterRoster(characters);
     for (const cl of resolveShotCastLooks(roster, castLooks, matchText)) {
       const ch = roster.find((c) => c.id === cl.character_id);
       if (!ch) continue;
-      for (const angle of CHARACTER_IDENTITY_CORE_ANGLES) {
-        const id = identityViewAssetId(ch, angle);
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        out.push({
-          asset_id: id,
-          purpose: 'identity',
-          character_name: ch.name,
-          angle,
-        });
-      }
       const look = ch.looks.find((l) => l.id === cl.look_id);
       const wId = lookWardrobeRefId(look);
       if (wId && !seen.has(wId)) {
@@ -1135,6 +1184,20 @@ export function buildKeyframeReferenceBindings(
           character_name: ch.name,
           look_label: look?.label,
         });
+        continue;
+      }
+      // Face-visible shots without wardrobe: one front identity plate only.
+      if (scope === 'face') {
+        const frontId = identityFrontAssetId(ch);
+        if (frontId && !seen.has(frontId)) {
+          seen.add(frontId);
+          out.push({
+            asset_id: frontId,
+            purpose: 'identity',
+            character_name: ch.name,
+            angle: 'front',
+          });
+        }
       }
     }
   }
@@ -1265,12 +1328,9 @@ export function episodeDeliveryChecklist(
   lv: LongVideoProjectState,
   roster: { characters: LongVideoCharacter[]; scenes: LongVideoScene[] },
 ): { ready: boolean; items: EpisodeDeliveryChecklistItem[] } {
-  const beats = lv.chapter_analysis?.scene_beats?.length ?? 0;
   const pipe = lv.script_pipeline;
-  const scriptParsed = pipe
-    ? Boolean(pipe.workflow?.facts_approved)
-    : beats > 0 || Boolean(lv.chapter_analysis?.synopsis?.trim());
-  const shotsReviewed = pipe ? Boolean(pipe.workflow?.shots_approved || !pipe.shot_list?.length) : true;
+  const scriptParsed = Boolean(pipe?.workflow?.facts_approved);
+  const shotsReviewed = Boolean(pipe?.workflow?.shots_approved);
   const auditClean = !(pipe?.audit_report?.issues ?? []).some(
     (i) => i.severity === 'blocker' && i.status !== 'resolved',
   );
@@ -1300,6 +1360,9 @@ export function episodeDeliveryChecklist(
 
   const scenesBound =
     lv.shots.length === 0 ||
+    // v4: the locked shot manifest owns scene binding; workbench scene_look
+    // mirrors are optional previews, not a delivery prerequisite.
+    shotsReviewed ||
     lv.shots.every((s) => !shotVideoPrompt(s) || Boolean(s.scene_look?.scene_id));
 
   const keyframesOk = lv.shots.every(
@@ -1311,6 +1374,22 @@ export function episodeDeliveryChecklist(
   );
 
   const noFailed = !lv.shots.some((s) => s.status === 'failed');
+
+  // v4 omni delivery: locked Gate 2 + one ingested group take per shot is the
+  // whole contract. No per-shot keyframes, no tail/FLF/R2V chain modes.
+  if (shotsReviewed) {
+    const takesOk = lv.shots.length > 0 && lv.shots.every((s) => Boolean(s.segment_asset_id));
+    const v4Items: EpisodeDeliveryChecklistItem[] = [
+      { id: 'script_parsed', ok: scriptParsed, labelKey: 'video.deliveryChecklistScript' },
+      { id: 'facts_approved', ok: scriptParsed, labelKey: 'video.deliveryChecklistFacts' },
+      { id: 'shots_approved', ok: auditClean, labelKey: 'video.deliveryChecklistShotsReview' },
+      { id: 'cast_refs', ok: castRefsOk, labelKey: 'video.deliveryChecklistCastRefs' },
+      { id: 'scenes_bound', ok: scenesBound, labelKey: 'video.deliveryChecklistScenes' },
+      { id: 'group_takes', ok: takesOk, labelKey: 'video.deliveryChecklistGroupTakes' },
+      { id: 'no_failed', ok: noFailed, labelKey: 'video.deliveryChecklistNoFailed' },
+    ];
+    return { ready: v4Items.every((i) => i.ok), items: v4Items };
+  }
 
   const chainResolved = !productionBlockers(lv, roster).some((c) =>
     [
@@ -1352,13 +1431,126 @@ export function invalidateShotArtifactsOnBindingChange(
   }
   return {
     ...nextShot,
+    compiled_plan_id: undefined,
+    request_hash: undefined,
+    execution_plans: undefined,
     keyframe_asset_id: undefined,
     segment_asset_id: undefined,
     end_frame_asset_id: undefined,
     start_frame_asset_id: undefined,
     prev_tail_frame_asset_id: undefined,
+    selected_keyframe_take_id: undefined,
+    selected_segment_take_id: undefined,
     status: 'draft',
     error: undefined,
+    stale: true,
+  };
+}
+
+/** A production edit must re-enter Gate 2; old execution hashes never authorize it. */
+export function invalidateStructuredShotForReview(
+  shot: LongVideoShotState,
+  source: ScriptShotListItem | undefined,
+  patch: Partial<LongVideoShotState> & Partial<Pick<ScriptShotListItem, 'visual_action' | 'dialogue' | 'dialogue_lines' | 'performance_plans' | 'lighting' | 'audio_plan'>>,
+): LongVideoShotState {
+  const next = {
+    ...shot,
+    ...patch,
+    stale: true,
+    input_manifest_hash: undefined,
+    compiled_plan_id: undefined,
+    request_hash: undefined,
+    execution_plans: undefined,
+    render_plan: undefined,
+  };
+  if (!source || !shot.input_manifest_hash) return next;
+  // A changed production input cannot keep the previously approved manifest.
+  // Stage-render-plan will recompute and reject it until Gate 2 is re-approved.
+  return { ...next, input_manifest_hash: `${shot.input_manifest_hash ?? 'edited'}:pending-review` };
+}
+
+/** Mark shot stale after prompt/duration edits without wiping take history. */
+export function markShotStalePreservingTakes(shot: LongVideoShotState): LongVideoShotState {
+  return {
+    ...shot,
+    stale: true,
+    compiled_plan_id: undefined,
+    request_hash: undefined,
+    execution_plans: undefined,
+    status: shot.keyframe_asset_id || shot.segment_asset_id ? shot.status : 'draft',
+  };
+}
+
+export function pushShotTake(
+  shot: LongVideoShotState,
+  take: Omit<LongVideoGenerationTake, 'take_id' | 'created_at' | 'selected'> & {
+    take_id?: string;
+    created_at?: string;
+  },
+): LongVideoShotState {
+  const takeId = take.take_id || `take_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const row = {
+    ...take,
+    take_id: takeId,
+    created_at: take.created_at || new Date().toISOString(),
+    selected: true,
+  };
+  if (take.kind === 'keyframe') {
+    const prev = (shot.keyframe_takes ?? []).map((t) => ({ ...t, selected: false }));
+    return {
+      ...shot,
+      keyframe_takes: [...prev, row].slice(-12),
+      selected_keyframe_take_id: takeId,
+      keyframe_asset_id: row.asset_id,
+      stale: false,
+      status: shot.segment_asset_id ? 'segment_ready' : 'keyframe_ready',
+      error: undefined,
+      generation_model: row.model ?? shot.generation_model,
+      generation_seed: row.seed ?? shot.generation_seed,
+    };
+  }
+  const prev = (shot.segment_takes ?? []).map((t) => ({ ...t, selected: false }));
+  return {
+    ...shot,
+    segment_takes: [...prev, row].slice(-12),
+    selected_segment_take_id: takeId,
+    segment_asset_id: row.asset_id,
+    stale: false,
+    status: 'segment_ready',
+    error: undefined,
+    generation_model: row.model ?? shot.generation_model,
+    generation_seed: row.seed ?? shot.generation_seed,
+  };
+}
+
+export function selectShotTake(
+  shot: LongVideoShotState,
+  takeId: string,
+  kind: 'keyframe' | 'segment',
+): LongVideoShotState {
+  if (kind === 'keyframe') {
+    const takes = (shot.keyframe_takes ?? []).map((t) => ({ ...t, selected: t.take_id === takeId }));
+    const sel = takes.find((t) => t.take_id === takeId);
+    if (!sel) return shot;
+    return {
+      ...shot,
+      keyframe_takes: takes,
+      selected_keyframe_take_id: takeId,
+      keyframe_asset_id: sel.asset_id,
+      stale: false,
+      status: shot.segment_asset_id ? 'segment_ready' : 'keyframe_ready',
+    };
+  }
+  const takes = (shot.segment_takes ?? []).map((t) => ({ ...t, selected: t.take_id === takeId }));
+  const sel = takes.find((t) => t.take_id === takeId);
+  if (!sel) return shot;
+  return {
+    ...shot,
+    segment_takes: takes,
+    selected_segment_take_id: takeId,
+    segment_asset_id: sel.asset_id,
+    stale: false,
+    status: 'segment_ready',
   };
 }
 
@@ -1463,6 +1655,39 @@ function keyframeCastSectionNote(locale: 'zh' | 'en', scope: CastReferenceScope 
     : 'Outfit and appearance only—scene framing, environment, and other characters follow the Scene section.';
 }
 
+function citeRefImage(text: string, imageN: number | undefined, locale: 'zh' | 'en'): string {
+  if (!imageN || !text.trim()) return text;
+  const needle = locale === 'zh' ? `图${imageN}` : `Image ${imageN}`;
+  if (text.includes(needle)) return text;
+  return locale === 'zh' ? `${text}（与图${imageN}一致）` : `${text} (match Image ${imageN})`;
+}
+
+function castRefImageIndex(
+  bindings: LongVideoReferenceBinding[] | undefined,
+  characterName: string,
+): number | undefined {
+  if (!bindings?.length) return undefined;
+  const name = characterName.trim();
+  const i = bindings.findIndex(
+    (b) =>
+      (b.purpose === 'wardrobe' || b.purpose === 'identity')
+      && (b.character_name || '').trim() === name,
+  );
+  return i >= 0 ? i + 1 : undefined;
+}
+
+function sceneRefImageIndex(
+  bindings: LongVideoReferenceBinding[] | undefined,
+  sceneName: string,
+): number | undefined {
+  if (!bindings?.length) return undefined;
+  const name = sceneName.trim();
+  const i = bindings.findIndex(
+    (b) => b.purpose === 'scene_layout' && (!name || (b.scene_name || '').trim() === name),
+  );
+  return i >= 0 ? i + 1 : undefined;
+}
+
 function buildKeyframeMarkdownCastSection(
   characters: LongVideoCharacter[],
   castLooks: LongVideoShotCastLook[],
@@ -1470,6 +1695,7 @@ function buildKeyframeMarkdownCastSection(
   _styleAnchor: string,
   locale: 'zh' | 'en',
   scope: CastReferenceScope = 'face',
+  referenceBindings?: LongVideoReferenceBinding[],
 ): string {
   if (scope === 'none') return '';
   const castChars = charactersForShotCast(characters, castLooks, sceneText);
@@ -1488,8 +1714,11 @@ function buildKeyframeMarkdownCastSection(
       lk,
       otherNames.filter((n) => n !== ch.name.trim()),
     );
+    const imageN = castRefImageIndex(referenceBindings, ch.name);
     const heading = locale === 'zh' ? `### ${ch.name} · ${lk.label}` : `### ${ch.name} · ${lk.label}`;
-    blocks.push(`${heading}\n\n${formatCastOutfitMarkdown(outfitParts, locale, scope)}`);
+    blocks.push(
+      `${heading}\n\n${formatCastOutfitMarkdown(outfitParts, locale, scope, imageN)}`,
+    );
   }
 
   const castHeading = locale === 'zh' ? KEYFRAME_MD_CAST_ZH : KEYFRAME_MD_CAST_EN;
@@ -1538,6 +1767,7 @@ function buildKeyframeMarkdownSceneSetSection(
   sceneLook: LongVideoShotSceneLook | undefined,
   beatText: string,
   locale: 'zh' | 'en',
+  referenceBindings?: LongVideoReferenceBinding[],
 ): string {
   if (!scenes.length) return '';
   const binding = resolveShotSceneLook(scenes, sceneLook, beatText);
@@ -1552,10 +1782,12 @@ function buildKeyframeMarkdownSceneSetSection(
   const body = sceneEnvironmentForPrompt(lk);
   if (!body.trim()) return '';
   if (textAlreadyCovered(beatText, body)) return '';
+  const imageN = sceneRefImageIndex(referenceBindings, sc.name);
+  const envText = citeRefImage(body, imageN, locale);
   const heading = locale === 'zh' ? `### ${sc.name} · ${lk.label}` : `### ${sc.name} · ${lk.label}`;
   const envLabel = locale === 'zh' ? '环境' : 'Environment';
   const setHeading = locale === 'zh' ? KEYFRAME_MD_SCENE_SET_ZH : KEYFRAME_MD_SCENE_SET_EN;
-  return `## ${setHeading}\n\n> ${keyframeSceneSetSectionNote(locale)}\n\n${heading}\n\n- **${envLabel}**：${body}`;
+  return `## ${setHeading}\n\n> ${keyframeSceneSetSectionNote(locale)}\n\n${heading}\n\n- **${envLabel}**：${envText}`;
 }
 
 function assembleKeyframeMarkdownPrompt(
@@ -1857,7 +2089,7 @@ const SCENE_NARRATIVE_MERGE_MAX_CHARS = 120;
 /** Skip beat narrative merge when this fraction of its tokens already appear in the visual. */
 const NARRATIVE_MERGE_COVERAGE_THRESHOLD = 0.38;
 
-/** Legacy chapter-analyze fallback only — structured parse uses start_visual as sole T2I scene source. */
+/** Skip beat narrative when start_visual is available or the frame has a visibility rule. */
 export function shouldSkipBeatNarrativeMerge(
   ctx: Pick<
     KeyframePromptContext,
@@ -2026,19 +2258,6 @@ export function buildKeyframeT2iProvenance(
   };
 }
 
-export function buildParseProvenanceByShot(
-  shots: LongVideoShotState[],
-  project: Pick<LongVideoProjectState, 'character_anchor' | 'characters' | 'scenes' | 'style_anchor'>,
-): Record<string, KeyframeT2iProvenance> {
-  const out: Record<string, KeyframeT2iProvenance> = {};
-  for (const shot of shots) {
-    const visual = shotKeyframeText(shot);
-    const ctx = keyframePromptContextForShot(shot, project);
-    out[shot.id] = buildKeyframeT2iProvenance(visual, ctx);
-  }
-  return out;
-}
-
 export function keyframePromptContextForShot(
   shot: LongVideoShotState,
   project: Pick<LongVideoProjectState, 'character_anchor' | 'characters' | 'scenes' | 'style_anchor'>,
@@ -2070,13 +2289,19 @@ export function keyframePromptContextForShot(
   };
 }
 
-/** T2I prompt: Markdown sections — scene, set reference, cast, style. */
+/** T2I prompt: Markdown sections — scene, set reference, cast, style (+ optional 图N legend). */
 export function keyframeGenerationPrompt(
   visualPrompt: string,
   ctxOrAnchor: KeyframePromptContext | string,
+  opts?: {
+    referenceBindings?: LongVideoReferenceBinding[];
+    /** Default true when bindings are provided. */
+    appendLegend?: boolean;
+  },
 ): string {
   const ctx: KeyframePromptContext =
     typeof ctxOrAnchor === 'string' ? { characterAnchor: ctxOrAnchor } : ctxOrAnchor;
+  const refBindings = opts?.referenceBindings ?? [];
   const scene = composeKeyframeSceneText(visualPrompt, ctx);
   const anchor = (ctx.characterAnchor ?? '').trim();
   const characters = ctx.characters ?? [];
@@ -2095,12 +2320,14 @@ export function keyframeGenerationPrompt(
     ctx.sceneLook,
     scene,
     locale,
+    refBindings,
   );
   const sceneLine = normalizeSceneLine(scene, locale);
   const sceneBlock = sceneSetSection || characters.length
     ? `> ${keyframeSceneComposeNote(locale, castScope)}\n\n${sceneLine}`
     : sceneLine;
 
+  let assembled = '';
   if (characters.length) {
     const resolvedCast = resolveShotCastLooks(characters, castLooks, castMatchText);
     if (resolvedCast.length) {
@@ -2111,26 +2338,45 @@ export function keyframeGenerationPrompt(
         styleAnchor,
         locale,
         castScope,
+        refBindings,
       );
-      return assembleKeyframeMarkdownPrompt(sceneBlock, sceneSetSection, castSection, styleAnchor, locale);
+      assembled = assembleKeyframeMarkdownPrompt(
+        sceneBlock,
+        sceneSetSection,
+        castSection,
+        styleAnchor,
+        locale,
+      );
     }
   }
 
-  if (!scene && !anchor && !sceneSetSection) return '';
-  if (!anchor) {
-    return assembleKeyframeMarkdownPrompt(sceneBlock, sceneSetSection, '', styleAnchor, locale);
+  if (!assembled) {
+    if (!scene && !anchor && !sceneSetSection) {
+      assembled = '';
+    } else if (!anchor) {
+      assembled = assembleKeyframeMarkdownPrompt(sceneBlock, sceneSetSection, '', styleAnchor, locale);
+    } else {
+      const blocks = anchorBlocksForVisual(scene || visualPrompt, anchor);
+      const castSection = buildKeyframeMarkdownFromAnchorBlocks(
+        blocks.length ? blocks : parseAnchorBlocks(anchor),
+        locale,
+      );
+      const hasCast = Boolean(castSection.trim());
+      const finalSceneBlock = hasCast || sceneSetSection
+        ? `> ${keyframeSceneComposeNote(locale, castScope)}\n\n${sceneLine}`
+        : sceneLine;
+      assembled = assembleKeyframeMarkdownPrompt(
+        finalSceneBlock,
+        sceneSetSection,
+        castSection,
+        styleAnchor,
+        locale,
+      );
+    }
   }
 
-  const blocks = anchorBlocksForVisual(scene || visualPrompt, anchor);
-  const castSection = buildKeyframeMarkdownFromAnchorBlocks(
-    blocks.length ? blocks : parseAnchorBlocks(anchor),
-    locale,
-  );
-  const hasCast = Boolean(castSection.trim());
-  const finalSceneBlock = hasCast || sceneSetSection
-    ? `> ${keyframeSceneComposeNote(locale, castScope)}\n\n${sceneLine}`
-    : sceneLine;
-  return assembleKeyframeMarkdownPrompt(finalSceneBlock, sceneSetSection, castSection, styleAnchor, locale);
+  const shouldLegend = Boolean(refBindings.length) && opts?.appendLegend !== false;
+  return shouldLegend ? appendReferenceImageLegend(assembled, refBindings, locale) : assembled;
 }
 
 export const KEYFRAME_CAST_NEGATIVE_ZH =
@@ -2138,9 +2384,9 @@ export const KEYFRAME_CAST_NEGATIVE_ZH =
 export const KEYFRAME_CAST_NEGATIVE_EN =
   'solo portrait, headshot, id photo, plain background, bust only, copy portrait framing';
 
-/** Stable face/body text for prompts; falls back to deprecated identity_notes. */
+/** Stable face/body text for prompts. */
 export function characterVisualIdentity(ch: LongVideoCharacter): string {
-  return (ch.visual_identity || ch.identity_notes || '').trim();
+  return ch.visual_identity?.trim() || '';
 }
 
 function characterIdentityPrefix(ch: LongVideoCharacter, locale: 'zh' | 'en'): string {
@@ -2427,8 +2673,7 @@ export function createCharacterEntry(name: string, locale: 'zh' | 'en' = 'zh'): 
     name: trimmed,
     role: 'supporting',
     default_look_id: lookId,
-    looks: [{ id: lookId, label, body: '', look_status: 'draft' }],
-    asset_status: 'draft',
+    looks: [{ id: lookId, label, body: '' }],
     identity_sheet: emptyIdentitySheet(),
   });
 }
@@ -2439,25 +2684,28 @@ export function createLookEntry(
   locale: 'zh' | 'en' = 'zh',
 ): LongVideoCharacterLook {
   const lbl = label.trim() || (locale === 'zh' ? '默认' : 'default');
+  // Unique per call — stable name|label hashes collide when adding multiple "新装扮".
+  const uniq =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 10)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   return {
-    id: makeCastStableId('look', `${characterName}|${lbl}`),
+    id: makeCastStableId('look', `${characterName}|${lbl}|${uniq}`),
     label: lbl,
     body: '',
-    look_status: 'draft',
   };
 }
 
 export function createSceneEntry(name: string, locale: 'zh' | 'en' = 'zh'): LongVideoScene {
   const trimmed = name.trim();
   const id = makeCastStableId('scene', trimmed);
-  const label = locale === 'zh' ? '默认' : 'default';
+  const label = locale === 'zh' ? '主视图' : 'master';
   const lookId = makeCastStableId('slook', `${trimmed}|${label}`);
   return {
     id,
     name: trimmed,
     default_look_id: lookId,
-    looks: [{ id: lookId, label, body: '', look_status: 'draft' }],
-    asset_status: 'draft',
+    looks: [{ id: lookId, label, body: '' }],
   };
 }
 
@@ -2466,33 +2714,45 @@ export function createSceneLookEntry(
   label: string,
   locale: 'zh' | 'en' = 'zh',
 ): LongVideoSceneLook {
-  const lbl = label.trim() || (locale === 'zh' ? '默认' : 'default');
+  const lbl = label.trim() || (locale === 'zh' ? '变体' : 'variant');
+  const uniq =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 10)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   return {
-    id: makeCastStableId('slook', `${sceneName}|${lbl}`),
+    id: makeCastStableId('slook', `${sceneName}|${lbl}|${uniq}`),
     label: lbl,
     body: '',
-    look_status: 'draft',
   };
 }
 
-/** Characters at or above this length use the chapter Map-Reduce analyze pipeline. */
-export const SCRIPT_CHAPTER_CHAR_THRESHOLD = 500;
+/** Default look slot = scene master establishing view. */
+export function sceneMasterLook(sc: LongVideoScene | undefined | null): LongVideoSceneLook | undefined {
+  if (!sc?.looks?.length) return undefined;
+  return sc.looks.find((lk) => lk.id === sc.default_look_id) || sc.looks[0];
+}
 
-export function inferScriptSourceMode(text: string): 'brief' | 'chapter' {
-  return (text || '').trim().length >= SCRIPT_CHAPTER_CHAR_THRESHOLD ? 'chapter' : 'brief';
+export function sceneMasterRefAssetId(sc: LongVideoScene | undefined | null): string | undefined {
+  const id = sceneMasterLook(sc)?.reference_asset_id?.trim();
+  return id || undefined;
+}
+
+export function isSceneMasterLook(sc: LongVideoScene, lookId: string): boolean {
+  const master = sceneMasterLook(sc);
+  return Boolean(master && master.id === lookId);
 }
 
 export function resolveScriptText(
-  lv: Pick<LongVideoProjectState, 'script_text' | 'brief' | 'chapter_text'>,
+  lv: Pick<LongVideoProjectState, 'script_text'>,
 ): string {
-  return (lv.script_text ?? lv.chapter_text ?? lv.brief ?? '').trim();
+  return (lv.script_text ?? '').trim();
 }
 
 /** True when the project has user content worth persisting to the server. */
 export function longVideoHasPersistableContent(
   lv: Pick<
     LongVideoProjectState,
-    'brief' | 'chapter_text' | 'script_text' | 'chapter_analysis' | 'characters' | 'shots' | 'final_asset_id'
+    'script_text' | 'chapter_analysis' | 'characters' | 'shots' | 'final_asset_id'
   >,
 ): boolean {
   if (resolveScriptText(lv).trim()) return true;
@@ -2501,36 +2761,6 @@ export function longVideoHasPersistableContent(
   if ((lv.shots?.length ?? 0) > 0) return true;
   if (lv.final_asset_id) return true;
   return false;
-}
-
-export function migrateLongVideoProject(
-  partial: Partial<LongVideoProjectState>,
-): Partial<LongVideoProjectState> {
-  const next = { ...partial };
-  if (!next.version || next.version < 2) next.version = 2;
-  if (!next.editor_tab) {
-    if (next.shots?.length) next.editor_tab = 'storyboard';
-    else if (next.characters?.length) next.editor_tab = 'cast';
-    else next.editor_tab = 'script';
-  }
-  if (next.characters?.length) {
-    next.characters = next.characters.map((ch) => ({
-      ...ch,
-      looks: ch.looks.map((lk) => ({ ...lk })),
-    }));
-  }
-  if (!next.script_text) {
-    next.script_text = (next.chapter_text ?? next.brief ?? '').trim() || undefined;
-  }
-  if (next.shots?.length) {
-    next.shots = next.shots.map((s) => ({
-      ...s,
-      segment_role: s.segment_role ?? 'keyframe',
-      start_frame_mode: s.start_frame_mode ?? 'keyframe',
-      flf_mode: s.flf_mode ?? 'none',
-    }));
-  }
-  return next;
 }
 
 function sanitizeCharacterAppearanceText(
@@ -2590,23 +2820,28 @@ function formatCastOutfitMarkdown(
   parts: { appearance: string; wardrobe: string },
   locale: 'zh' | 'en',
   scope: CastReferenceScope = 'face',
+  imageN?: number,
 ): string {
   if (scope === 'wardrobe') {
     const wardrobeLabel = locale === 'zh' ? '服饰' : 'Wardrobe';
     if (parts.wardrobe) {
-      return `- **${wardrobeLabel}**：${parts.wardrobe}`;
+      return `- **${wardrobeLabel}**：${citeRefImage(parts.wardrobe, imageN, locale)}`;
     }
-    return locale === 'zh'
-      ? '- **服饰**：与身份/服装参考一致（本帧不可见面部，勿绘制清晰五官）'
-      : '- **Wardrobe**: match cast outfit (no readable face in this frame)';
+    const fallback = locale === 'zh'
+      ? '与装扮参考一致（本帧不可见面部，勿绘制清晰五官）'
+      : 'match cast outfit (no readable face in this frame)';
+    return `- **${wardrobeLabel}**：${citeRefImage(fallback, imageN, locale)}`;
   }
   if (parts.wardrobe) {
     const appLabel = locale === 'zh' ? '外貌' : 'Appearance';
     const wardLabel = locale === 'zh' ? '服装' : 'Wardrobe';
-    return `- **${appLabel}**：${parts.appearance}\n\n- **${wardLabel}**：${parts.wardrobe}`;
+    return (
+      `- **${appLabel}**：${parts.appearance}\n\n` +
+      `- **${wardLabel}**：${citeRefImage(parts.wardrobe, imageN, locale)}`
+    );
   }
   const outfitLabel = locale === 'zh' ? '装扮' : 'Outfit';
-  return `- **${outfitLabel}**：${parts.appearance}`;
+  return `- **${outfitLabel}**：${citeRefImage(parts.appearance, imageN, locale)}`;
 }
 
 export function portraitAppearanceForPrompt(
@@ -2619,15 +2854,26 @@ export function portraitAppearanceForPrompt(
   return appearance;
 }
 
+// identity_baseline is narrative/job context, not portrait appearance. Sending
+// it to an image model invites workplaces, uniforms, badges and narrative props.
 function identityTextBits(ch: LongVideoCharacter, locale: 'zh' | 'en'): string {
-  const baseline = (ch.identity_baseline || '').trim();
   const age = (ch.age_range || '').trim();
   const gender = (ch.gender_presentation || '').trim();
-  const visual = (ch.visual_identity || ch.identity_notes || '').trim();
-  return [baseline, age, gender, visual].filter(Boolean).join(locale === 'zh' ? '，' : ', ');
+  const visual = ch.visual_identity?.trim() || '';
+  return [age, gender, visual].filter(Boolean).join(locale === 'zh' ? '，' : ', ');
 }
 
+// Do not dump global narrative/style prose into an entity reference. Its
+// meaning may include location, cast and action unrelated to this artifact.
+// Reference-specific visual treatment is supplied by the artifact directive.
 /** Master front identity view — face/build only, no episode wardrobe. */
+/** Entity refs inherit only visual rendering, never scene/cast content from style prose.
+ * Keep the first clause as a compact style anchor and let artifact ownership
+ * constraints handle environment/character isolation semantically. */
+function referenceStyleAnchor(styleAnchor: string): string {
+  return styleAnchor.trim().slice(0, 120);
+}
+
 export function buildIdentityFrontPrompt(
   ch: LongVideoCharacter,
   styleAnchor: string,
@@ -2638,12 +2884,13 @@ export function buildIdentityFrontPrompt(
     const cached = identityViewOf(ch.identity_sheet, 'front')?.prompt?.trim();
     if (cached) return cached;
   }
-  const style = styleAnchor.trim().slice(0, 120);
+  const style = referenceStyleAnchor(styleAnchor);
   const bits = identityTextBits(ch, locale);
   if (locale === 'zh') {
     return (
       `【身份主视图】单人角色身份参考，仅一名角色，正面朝向镜头，中性表情，头肩至半身，` +
-      `纯色或简洁背景，清晰面部与发型体型，不要描写具体剧情服装细节，不含剧情动作。` +
+      portraitStudioPromptDirective(locale, 'identity') +
+      `清晰呈现面部、发型与体型，穿无文字无标志的素色中性上衣，不采用任何剧情服装，不含剧情动作。` +
       `角色：${ch.name}` +
       (bits ? `，${bits}` : '') +
       `。` +
@@ -2652,7 +2899,8 @@ export function buildIdentityFrontPrompt(
   }
   return (
     `[Identity front] solo character identity reference, single person, facing camera, neutral expression, ` +
-    `head-to-waist, plain background, clear face hair and build, no episode wardrobe detail, no action. ` +
+    `head-to-waist. ${portraitStudioPromptDirective(locale, 'identity')} ` +
+    `Clear face, hair and build; plain neutral top without text or insignia, no episode wardrobe, no action. ` +
     `Character: ${ch.name}` +
     (bits ? `, ${bits}` : '') +
     `. ` +
@@ -2683,14 +2931,15 @@ export function buildIdentityAnglePrompt(
   styleAnchor: string,
   locale: 'zh' | 'en',
 ): string {
-  const style = styleAnchor.trim().slice(0, 120);
+  const style = referenceStyleAnchor(styleAnchor);
   const bits = identityTextBits(ch, locale);
   const angleLine = locale === 'zh' ? IDENTITY_ANGLE_PROMPT_ZH[angle] : IDENTITY_ANGLE_PROMPT_EN[angle];
   if (locale === 'zh') {
     return (
       `【参考图说明】图1：角色「${ch.name}」身份正面主视图（锁面部、发型与体型）。` +
       `【身份视图·${angle}】生成与图1同一人的新视角：${angleLine}，单人，中性表情，` +
-      `纯色或简洁背景，锁住面部发型体型，不要换脸或改发色，不含剧情动作。` +
+      portraitStudioPromptDirective(locale, 'identity') +
+      `仅继承图1的人物身份，不继承图1中的环境、屏幕、工牌或随身物；锁住面部发型体型，不要换脸或改发色，不含剧情动作。` +
       `角色：${ch.name}` +
       (bits ? `，${bits}` : '') +
       `。` +
@@ -2699,8 +2948,9 @@ export function buildIdentityAnglePrompt(
   }
   return (
     `[Reference] Image 1: ${ch.name} identity front master (lock face/hair/build). ` +
-    `[Identity ${angle}] same person as Image 1, ${angleLine}, solo, neutral expression, ` +
-    `plain background, lock face hair build, do not change identity, no action. ` +
+    `[Identity ${angle}] same person as Image 1, ${angleLine}, solo, neutral expression. ` +
+    `${portraitStudioPromptDirective(locale, 'identity')} ` +
+    `Inherit only identity from Image 1, not its environment, screens, badge or accessories; lock face hair build, do not change identity, no action. ` +
     `Character: ${ch.name}` +
     (bits ? `, ${bits}` : '') +
     `. ` +
@@ -2719,7 +2969,7 @@ export function buildWardrobeRefPrompt(
   locale: 'zh' | 'en',
   identityAngles: CharacterIdentityAngle[] = ['front', 'three_quarter'],
 ): string {
-  const style = styleAnchor.trim().slice(0, 120);
+  const style = referenceStyleAnchor(styleAnchor);
   const { appearance, wardrobe } = characterLookOutfitParts(ch, look, []);
   const outfit = [wardrobe, look.body.trim()].filter(Boolean).join(locale === 'zh' ? '，' : ', ')
     || appearance;
@@ -2734,38 +2984,25 @@ export function buildWardrobeRefPrompt(
   if (locale === 'zh') {
     return (
       `【参考图说明】${refLines.join('；')}。` +
-      `【服装参考】与上述身份图为同一人，全身或半身服装设定，中性站姿，纯色或简洁背景，` +
-      `清晰展示本套服装剪影与细节，不含剧情动作。` +
+      `【服装参考】与上述身份图为同一人，全身服装设定，中性站姿，` +
+      portraitStudioPromptDirective(locale, 'wardrobe') +
+      `仅继承身份图的面部、发型和体型，忽略其中的环境与道具；清晰展示本套服装剪影与细节，不含剧情动作。` +
       `角色：${ch.name}（${look.label}）。服装：${outfit}。` +
       (style ? `画风：${style}。` : '')
     );
   }
   return (
     `[Reference] ${refLines.join('; ')}. ` +
-    `[Wardrobe reference] same person as the identity images above, full or half-body costume lock, ` +
-    `neutral stance, plain background, clear outfit silhouette and detail, no action. ` +
+    `[Wardrobe reference] same person as the identity images above, full-body costume lock, neutral stance. ` +
+    `${portraitStudioPromptDirective(locale, 'wardrobe')} ` +
+    `Inherit only face, hair and build; ignore identity-image environments and props. Clear outfit silhouette and detail, no action. ` +
     `Character: ${ch.name} (${look.label}). Outfit: ${outfit}. ` +
     (style ? `Style: ${style}.` : '')
   );
 }
 
-/** @deprecated Use buildIdentityFrontPrompt / buildWardrobeRefPrompt. */
-export function buildPortraitPrompt(
-  ch: LongVideoCharacter,
-  look: LongVideoCharacterLook,
-  styleAnchor: string,
-  locale: 'zh' | 'en',
-  opts?: { otherCharacterNames?: string[]; useCache?: boolean },
-): string {
-  void opts?.otherCharacterNames;
-  if (opts?.useCache !== false) {
-    const cached = look.portrait_prompt?.trim();
-    if (cached) return cached;
-  }
-  return buildWardrobeRefPrompt(ch, look, styleAnchor, locale);
-}
-
-export function resolvePrimaryCastPortraitForShot(
+/** Identity front reference for keyframe consistency checks. */
+export function resolvePrimaryCastIdentityForShot(
   characters: LongVideoCharacter[],
   castLooks: LongVideoShotCastLook[],
   sceneText: string,
@@ -2787,15 +3024,6 @@ export function resolvePrimaryCastPortraitForShot(
         character_id: cl.character_id,
         look_id: cl.look_id,
         reference_asset_id: front,
-      };
-    }
-    const look = ch.looks.find((l) => l.id === cl.look_id);
-    const wId = lookWardrobeRefId(look);
-    if (wId) {
-      return {
-        character_id: cl.character_id,
-        look_id: cl.look_id,
-        reference_asset_id: wId,
       };
     }
   }
@@ -2883,17 +3111,11 @@ function mergeCharacterLook(
   incoming: LongVideoCharacterLook,
 ): LongVideoCharacterLook {
   if (!existing) return { ...incoming };
-  const wardrobe =
-    existing.wardrobe_ref_asset_id
-    ?? incoming.wardrobe_ref_asset_id
-    ?? existing.reference_asset_id
-    ?? incoming.reference_asset_id;
+  const wardrobe = existing.wardrobe_ref_asset_id ?? incoming.wardrobe_ref_asset_id;
   return {
     ...incoming,
     wardrobe_ref_asset_id: wardrobe,
-    reference_asset_id: existing.reference_asset_id ?? incoming.reference_asset_id ?? wardrobe,
     lora_id: existing.lora_id ?? incoming.lora_id,
-    portrait_prompt: existing.portrait_prompt ?? incoming.portrait_prompt,
     vision_description: existing.vision_description ?? incoming.vision_description,
     body: incoming.body.trim() ? incoming.body : existing.body,
   };
@@ -2971,15 +3193,12 @@ export function mergeCharacterRosters(
       age_range: pickStr(inc.age_range, prev.age_range),
       gender_presentation: pickStr(inc.gender_presentation, prev.gender_presentation),
       identity_baseline: pickStr(inc.identity_baseline, prev.identity_baseline),
-      visual_identity: pickStr(inc.visual_identity, prev.visual_identity || prev.identity_notes),
+      visual_identity: pickStr(inc.visual_identity, prev.visual_identity),
       voice_manner: pickStr(inc.voice_manner, prev.voice_manner),
       performance_notes: pickStr(inc.performance_notes, prev.performance_notes),
-      identity_notes: pickStr(inc.identity_notes, prev.identity_notes),
       identity_sheet: mergeIdentitySheet(prev.identity_sheet, inc.identity_sheet),
       looks,
       default_look_id: defaultLookId,
-      library_entity_id: prev.library_entity_id ?? inc.library_entity_id,
-      library_version: prev.library_version ?? inc.library_version,
     });
   });
 
@@ -3070,33 +3289,54 @@ export function mergeBeatNarrativeFields(fields: {
   return { text: `${loc}，${scene}`, locationMerge: 'prepended' };
 }
 
-/** Keep only first-frame requirement clauses not already expressed in visual / prior parts. */
-export function mergeUncoveredRequirementClauses(
-  visualScene: string,
-  requirement: string,
-  mergedParts: string[] = [],
-): { text: string; totalClauses: number; mergedClauses: number } {
-  const req = requirement.trim();
-  if (!req) return { text: '', totalClauses: 0, mergedClauses: 0 };
-  const haystack = [visualScene, ...mergedParts].filter(Boolean).join('；');
-  const clauses = req.split(REQUIREMENT_CLAUSE_SPLIT).map((s) => s.trim()).filter(Boolean);
-  const uncovered = clauses.filter((c) => !textAlreadyCovered(haystack, c));
-  return {
-    text: uncovered.join('；'),
-    totalClauses: clauses.length,
-    mergedClauses: uncovered.length,
-  };
+/**
+ * Scene refs describe only the set. Character names, pronouns, and costume/action
+ * clauses belong to cast or storyboard prompts — never to an empty scene T2I.
+ */
+export function stripCharacterActionsFromEnv(env: string, locale: 'zh' | 'en' = 'zh'): string {
+  const zhPerson = '人物|角色|主角|配角|行者|旅人|路人|行人|旅客|男子|女人|男子|女人|男性|女性|男人|女人|少年|少女|老人|孩子|古装人|青衫|长衫|衣袍|裙摆|袖口|发丝|面容|脸庞';
+  const zhClauses = String.raw`(?:穿着|身穿|身披|披着|身着|手持|手拿|提着|拄着|背着|[^，。；;、|｜]*(?:被)?淋湿|[^，。；;、|｜]*(?:走向|走过|踏过|站在|立于|独行|徐行|回望|背影))`;
+  let text = (env || '').trim();
+  if (!text) return '';
+  // Remove old generated prompt scaffolding before filtering the environment clauses.
+  text = text.replace(/^【场景参考】|^【环境变体】|^\[Set reference\]|^\[Environment variant\]/i, '');
+  if (locale === 'zh') {
+    text = text
+      .replace(new RegExp(`[^，。；;、|｜]*(?:${zhPerson})[^，。；;、|｜]*`, 'g'), '')
+      .replace(new RegExp(zhClauses, 'g'), '');
+  } else {
+    text = text
+      .replace(/[^,;.!?|]*\b(?:people|person|human|man|woman|men|women|traveler|wanderer|passerby|character|protagonist|he|she|his|her|robe|robes|garment|coat|sleeve|hair|face|silhouette)\b[^,;.!?|]*/gi, '')
+      .replace(/\b(?:wearing|dressed in|holding|carrying|walking|standing|looking back)\b[^,;.!?|]*/gi, '');
+  }
+  return text
+    .replace(/\s+/g, ' ')
+    .replace(/[，,]{2,}/g, locale === 'zh' ? '，' : ',')
+    .replace(/^[：:，,、\s]+|[：:，,、\s]+$/g, '')
+    .replace(/[。；;]\s*[。；;]+/g, '。')
+    .trim();
 }
 
-export function sceneEnvironmentForPrompt(look: LongVideoSceneLook): string {
+/** Short lyric fragments are drafts — not ready establishing-shot prose. */
+export function isThinSceneEnvironment(env: string): boolean {
+  const t = (env || '').trim();
+  if (!t) return true;
+  const runes = Array.from(t);
+  if (runes.length < 18) return true;
+  // Single short clause without spatial structure cues.
+  if (!/[，,；;。]/.test(t) && runes.length < 28) return true;
+  return false;
+}
+
+export function sceneEnvironmentForPrompt(look: LongVideoSceneLook, locale: 'zh' | 'en' = 'zh'): string {
   const visionDesc = look.vision_description?.trim();
-  if (visionDesc) return visionDesc;
+  if (visionDesc) return stripCharacterActionsFromEnv(visionDesc, locale);
 
   const parsed = parseSceneLookBody(look.body);
   const parts = [parsed.environment, parsed.setDressing].filter(Boolean);
-  if (parts.length) return parts.join('，');
-  let body = (look.body || '').trim();
+  let body = parts.length ? parts.join('，') : (look.body || '').trim();
   body = body.replace(/【[^】]*】[\s\S]*/g, '').trim();
+  body = stripCharacterActionsFromEnv(body, locale);
   return body || look.label.trim();
 }
 
@@ -3153,7 +3393,8 @@ export function mergeParsedShotsWithPrevious(
     const merged: LongVideoShotState = {
       ...shot,
       cast_looks: prev.cast_looks?.length ? [...prev.cast_looks] : shot.cast_looks,
-      scene_look: prev.scene_look ?? shot.scene_look,
+      // Prefer fresh parse location binding; keep previous only when incoming has none.
+      scene_look: shot.scene_look?.scene_id ? shot.scene_look : prev.scene_look ?? shot.scene_look,
       asset_revision: prev.asset_revision ?? shot.asset_revision,
     };
     if (shotBindingFingerprint(prev) !== shotBindingFingerprint(merged)) {
@@ -3188,7 +3429,47 @@ export function enrichShotsWithSceneLooks(
   });
 }
 
+/** Build scene T2I from environment only, even when an old cached prompt contains cast. */
 export function buildSceneEnvironmentPrompt(
+  sc: LongVideoScene,
+  look: LongVideoSceneLook,
+  styleAnchor: string,
+  locale: 'zh' | 'en',
+  opts?: { useCache?: boolean },
+): string {
+  const cached = opts?.useCache === false ? '' : look.environment_prompt?.trim() || '';
+  const cachedEnv = cached
+    .replace(/^【场景参考】|^\[Set reference\]/i, '')
+    .replace(/^.*?环境(?:草稿（待扩写）|\s+draft\s+\(pending expand\))?\s*[:：]\s*/i, '')
+    .replace(/(?:^|[。])\s*画风\s*[:：][^。]*(?=。|$)/g, '')
+    .replace(/(?:^|\.)\s*Style\s*:[^.]*(?=\.|$)/gi, '')
+    .trim();
+  const env = stripCharacterActionsFromEnv(cachedEnv || sceneEnvironmentForPrompt(look, locale), locale);
+  const style = referenceStyleAnchor(styleAnchor);
+  const thin = isThinSceneEnvironment(env);
+  const master = isSceneMasterLook(sc, look.id);
+  const emptySet = emptyScenePromptDirective(locale);
+  if (locale === 'zh') {
+    return (
+      `【场景参考】${emptySet}展示空间结构、主视角与典型光线。` +
+      `地点：${sc.name}（${master ? '主视图' : look.label}）。` +
+      (thin ? `环境草稿（待扩写）：${env || '（空）'}。` : `环境：${env}。`) +
+      (style ? `画风：${style}。` : '')
+    );
+  }
+  return (
+    `[Set reference] ${emptySet} Show spatial layout, primary camera angle, and typical lighting. ` +
+    `Location: ${sc.name} (${master ? 'master' : look.label}). ` +
+    (thin ? `Environment draft (pending expand): ${env || '(empty)'}. ` : `Environment: ${env}. `) +
+    (style ? `Style: ${style}.` : '')
+  );
+}
+
+/**
+ * I2I prompt for a non-master environment variant: keep spatial layout from the
+ * master establishing shot; only change weather / time / mood deltas.
+ */
+export function buildSceneVariantPrompt(
   sc: LongVideoScene,
   look: LongVideoSceneLook,
   styleAnchor: string,
@@ -3199,24 +3480,39 @@ export function buildSceneEnvironmentPrompt(
     const cached = look.environment_prompt?.trim();
     if (
       cached &&
-      (/^【场景参考】/u.test(cached) || /^\[Set reference\]/i.test(cached))
+      (/^【环境变体】/u.test(cached) || /^\[Environment variant\]/i.test(cached)) &&
+      !/待扩写|draft pending expand/i.test(cached) &&
+      !isThinSceneEnvironment(cached.replace(/^【环境变体】|^\[Environment variant\]/i, ''))
     ) {
       return cached;
     }
   }
-  const env = sceneEnvironmentForPrompt(look);
-  const style = styleAnchor.trim().slice(0, 120);
+  const cached = opts?.useCache === false ? '' : look.environment_prompt?.trim() || '';
+  const cachedEnv = cached
+    .replace(/^【环境变体】|^\[Environment variant\]/i, '')
+    .replace(/^.*?环境(?:草稿（待扩写）|差分|\s+draft\s+\(pending expand\)|\s+delta)?\s*[:：]\s*/i, '')
+    .replace(/(?:^|[。])\s*画风\s*[:：][^。]*(?=。|$)/g, '')
+    .replace(/(?:^|\.)\s*Style\s*:[^.]*(?=\.|$)/gi, '')
+    .trim();
+  const env = stripCharacterActionsFromEnv(cachedEnv || sceneEnvironmentForPrompt(look, locale), locale);
+  const style = referenceStyleAnchor(styleAnchor);
+  const thin = isThinSceneEnvironment(env);
+  const emptySet = emptyScenePromptDirective(locale);
   if (locale === 'zh') {
     return (
-      `【场景参考】空镜/establishing shot，无人物主体，展示空间结构与典型光线。` +
-      `地点：${sc.name}（${look.label}）。环境：${env}。` +
+      `【参考图说明】图1：场景「${sc.name}」主空镜（锁空间结构、建筑/地貌布局、典型陈设与主视角）。` +
+      `【环境变体】${emptySet}同一地点，保持空间结构与主视角一致，仅改变天气、时段或气氛。` +
+      `变体：${look.label}。` +
+      (thin ? `环境草稿（待扩写）：${env || '（空）'}。` : `环境差分：${env}。`) +
       (style ? `画风：${style}。` : '')
     );
   }
   return (
-    `[Set reference] establishing shot, no character subject, spatial layout and lighting. ` +
-    `Location: ${sc.name} (${look.label}). Environment: ${env}.` +
-    (style ? ` Style: ${style}.` : '')
+    `[Reference] Image 1: scene "${sc.name}" master establishing shot — lock spatial layout, set dressing, and camera angle. ` +
+    `[Environment variant] ${emptySet} Same location; keep layout and framing; change only weather, time of day, or mood. ` +
+    `Variant: ${look.label}. ` +
+    (thin ? `Environment draft (pending expand): ${env || '(empty)'}. ` : `Environment delta: ${env}. `) +
+    (style ? `Style: ${style}.` : '')
   );
 }
 
@@ -3292,15 +3588,18 @@ export function mergeSceneRosters(
 export function looksMissingSceneReference(
   scenes: LongVideoScene[],
 ): Array<{ sceneIndex: number; lookIndex: number }> {
-  const missing: Array<{ sceneIndex: number; lookIndex: number }> = [];
+  const masters: Array<{ sceneIndex: number; lookIndex: number }> = [];
+  const variants: Array<{ sceneIndex: number; lookIndex: number }> = [];
   scenes.forEach((sc, sceneIndex) => {
     sc.looks.forEach((lk, lookIndex) => {
-      if (!lk.reference_asset_id && (lk.body.trim() || sc.name.trim())) {
-        missing.push({ sceneIndex, lookIndex });
-      }
+      if (lk.reference_asset_id || !(lk.body.trim() || sc.name.trim())) return;
+      const row = { sceneIndex, lookIndex };
+      if (isSceneMasterLook(sc, lk.id)) masters.push(row);
+      else variants.push(row);
     });
   });
-  return missing;
+  // Master establishing shots first so variant I2I can use them.
+  return [...masters, ...variants];
 }
 
 function findSceneMentionedInBeat(beat: string, scenes: LongVideoScene[]): LongVideoScene | undefined {
@@ -3506,30 +3805,66 @@ export function buildKeyframeGroundingMetadata(
 
 export { extractKeyframeShotScene, isStructuredKeyframeVisual };
 
+/**
+ * Fill in defaults for shots that arrive from the server (e.g. pipeline
+ * projection from Gate 2) so UI code can rely on the full LongVideoShotState
+ * shape instead of `undefined` reads.
+ */
+export function normalizeShotState(
+  shot: Partial<LongVideoShotState> | null | undefined,
+  index: number,
+): LongVideoShotState {
+  const raw = shot ?? {};
+  const visual = (raw.visual_prompt || raw.start_visual_prompt || '').trim();
+  const motion = (raw.motion_prompt || raw.video_prompt || '').trim();
+  return {
+    ...(raw as LongVideoShotState),
+    id: raw.id || `shot_${String(index).padStart(2, '0')}`,
+    order: index,
+    visual_prompt: visual,
+    motion_prompt: motion,
+    video_prompt: raw.video_prompt || motion || undefined,
+    segment_role: raw.segment_role ?? 'keyframe',
+    start_frame_mode: raw.start_frame_mode ?? 'keyframe',
+    flf_mode: raw.flf_mode ?? 'none',
+    status: raw.status ?? 'draft',
+    cast_looks: raw.cast_looks ?? [],
+    characters_on_screen: raw.characters_on_screen ?? [],
+    duration_sec:
+      typeof raw.duration_sec === 'number' && raw.duration_sec > 0 ? raw.duration_sec : undefined,
+  };
+}
+
+export function normalizeShotStates(
+  shots: Array<Partial<LongVideoShotState>> | null | undefined,
+): LongVideoShotState[] {
+  if (!Array.isArray(shots)) return [];
+  return shots.map((s, i) => normalizeShotState(s, i));
+}
+
 export function defaultLongVideoProject(
   partial: Partial<LongVideoProjectState> = {},
 ): LongVideoProjectState {
-  const migrated = migrateLongVideoProject(partial);
-  return {
+  const merged: LongVideoProjectState = {
     version: 2,
     strategy: 'segmented_i2v',
     editor_tab: 'script',
     title: '',
     script_text: '',
-    brief: '',
     character_anchor: '',
     characters: [],
     style_anchor: '',
     target_duration_sec: 60,
-    keyframe_model: migrated.keyframe_model || 'z-image-turbo',
-    segment_video_model: migrated.segment_video_model || 'wan-2.2-i2v-14b',
+    keyframe_model: partial.keyframe_model || '',
+    segment_video_model: partial.segment_video_model || '',
     segment_duration_sec: 5,
     overlap_frames: 4,
     chain_mode: 'keyframe_only',
     shots: [],
     selection: null,
-    ...migrated,
+    ...partial,
   };
+  return { ...merged, shots: normalizeShotStates(merged.shots) };
 }
 
 export function applyStoryboardShots(
@@ -3703,15 +4038,15 @@ export function projectStateForServer(
   const { selection, project_id, ...rest } = lv;
   void selection;
   void project_id;
-  // Episode under a series: cast/scenes live on series + variants — never persist
-  // a materialized roster back onto the episode row.
+  // Episode under a series: shared cast/scenes live on series; episode keeps
+  // membership + episode-owned bodies only.
   if (rest.series_id) {
     return {
       ...rest,
-      characters: [],
-      scenes: [],
-      character_variants: rest.character_variants ?? {},
-      scene_variants: rest.scene_variants ?? {},
+      characters: rest.characters ?? [],
+      cast: rest.cast ?? [],
+      scenes: rest.scenes ?? [],
+      scene_cast: rest.scene_cast ?? [],
     };
   }
   return rest;

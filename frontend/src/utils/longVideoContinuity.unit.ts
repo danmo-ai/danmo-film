@@ -17,15 +17,15 @@ const series = defaultSeriesState({
 
 const ep: Pick<
   LongVideoProjectState,
-  'project_id' | 'episode_number' | 'characters' | 'scenes' | 'character_variants' | 'scene_variants' | 'series_id' | 'shots'
+  'project_id' | 'episode_number' | 'characters' | 'cast' | 'scenes' | 'scene_cast' | 'series_id' | 'shots'
 > = {
   project_id: 'prj_1',
   episode_number: 2,
   series_id: 'lvs_1',
   characters: [],
+  cast: [{ character_id: 'c1', source: 'series' }],
   scenes: [],
-  character_variants: {},
-  scene_variants: {},
+  scene_cast: [],
   shots: [
     {
       id: 's1',

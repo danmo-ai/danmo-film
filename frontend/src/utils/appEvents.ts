@@ -5,6 +5,7 @@
 export type AppEventMap = {
   'open-global-task-queue': void;
   'open-task-log': { taskId: string };
+  'project-tasks-changed': { seriesId: string };
 };
 
 type Handler<K extends keyof AppEventMap> = (payload: AppEventMap[K]) => void;

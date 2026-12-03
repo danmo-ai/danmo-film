@@ -23,6 +23,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import { $tt } from '@/utils/i18n';
 import type { LongVideoScene, LongVideoShotSceneLook } from '@/types';
 import { inferShotSceneLookFromBeat, formatSceneLookOptionLabel } from '@/utils/longVideoProject';
 import { useI18n } from 'vue-i18n';

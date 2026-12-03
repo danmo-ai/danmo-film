@@ -1,12 +1,12 @@
 <template>
-  <div class="main-container film-shell dq-app-shell dq-app-shell--sidebar">
-    <aside class="film-sidebar app-sidebar dq-app-sidebar dq-glass--sidebar">
-      <div class="dq-tauri-titlebar-inset" aria-hidden="true" />
+  <div class="main-container film-shell dq-app-shell">
+    <header class="film-topbar app-header">
       <FilmSideNav :active-page="activePage" @navigate="onNavigate" />
-    </aside>
+    </header>
     <main class="film-main app-main dq-app-main">
       <router-view />
     </main>
+    <FilmTaskQueueDrawer />
   </div>
 </template>
 
@@ -14,6 +14,7 @@
 import { ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import FilmSideNav from '@/components/shell/FilmSideNav.vue';
+import FilmTaskQueueDrawer from '@/components/shell/FilmTaskQueueDrawer.vue';
 
 const route = useRoute();
 const router = useRouter();
