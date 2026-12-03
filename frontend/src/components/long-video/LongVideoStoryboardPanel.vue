@@ -294,16 +294,23 @@ watch(
 .lv-storyboard-workshop {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   flex: 1;
   min-height: 0;
 }
 
 .lv-storyboard-workshop__toolbar {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.lv-storyboard-workshop__toolbar > :first-child {
+  flex: 1;
+  min-width: 0;
 }
 
 .lv-storyboard-workshop__blocked {

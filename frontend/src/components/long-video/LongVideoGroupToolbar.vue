@@ -99,7 +99,8 @@ const canGenerateGroup = computed(() => {
 .lv-group-toolbar {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
-  padding: 0 0 10px;
+  padding: 0;
 }
 </style>
