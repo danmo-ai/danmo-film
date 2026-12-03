@@ -8,24 +8,17 @@
               <path d="M3 1.5 L8.5 5 L3 8.5 Z" fill="currentColor" />
             </svg>
             <span class="lv-script-studio__composer-title">{{ locale.startsWith('zh') ? '剧本原文' : 'Source script' }}</span>
+            <span v-if="editorFootStat" class="lv-script-studio__composer-stat">{{ editorFootStat }}</span>
+            <span v-if="expandHint" class="lv-script-studio__composer-hint">{{ expandHint }}</span>
           </button>
           <div class="lv-script-studio__composer-bar-actions">
             <input class="lv-script-studio__chapter-title dq-input" type="text" :value="chapterTitle" :placeholder="$tt('video.longVideoChapterTitlePh')" @input="onChapterTitleInput" />
             <DqButton size="sm" type="text" @click="fileInputRef?.click()">{{ $tt('video.longVideoScriptUploadTxt') }}</DqButton>
-            <span class="lv-script-studio__chain">
-              <DqButton size="sm" :loading="scriptExpanding" :disabled="scriptExpanding || parsing || !scriptText.trim()" @click="emit('expand-script')">{{ scriptExpanding ? $tt('video.longVideoScriptExpanding') : $tt('video.longVideoScriptExpand') }}</DqButton>
-              <span class="lv-script-studio__chain-arrow" aria-hidden="true">→</span>
-              <DqButton size="sm" type="primary" :loading="parsing" :disabled="parsing || !scriptText.trim()" @click="emit('parse-script')">{{ parsing ? $tt('video.longVideoScriptParsing') : $tt('video.longVideoScriptParseUnified') }}</DqButton>
-              <span class="lv-script-studio__chain-arrow" aria-hidden="true">→</span>
-              <DqButton size="sm" :loading="saving" @click="emit('save')">{{ $tt('video.longVideoSaveStepScript') }}</DqButton>
-            </span>
+            <DqButton size="sm" :loading="scriptExpanding" :disabled="scriptExpanding || parsing || !scriptText.trim()" @click="emit('expand-script')">{{ scriptExpanding ? $tt('video.longVideoScriptExpanding') : $tt('video.longVideoScriptExpand') }}</DqButton>
+            <DqButton size="sm" type="primary" :loading="parsing" :disabled="parsing || !scriptText.trim()" @click="emit('parse-script')">{{ parsing ? $tt('video.longVideoScriptParsing') : $tt('video.longVideoScriptParseUnified') }}</DqButton>
+            <DqButton size="sm" :loading="saving" @click="emit('save')">{{ $tt('video.longVideoSaveStepScript') }}</DqButton>
           </div>
           <input ref="fileInputRef" type="file" accept=".txt,text/plain" class="lv-script-studio__file-input" @change="onFileSelected" />
-        </div>
-        <div v-if="editorFootStat || expandHint" class="lv-script-studio__composer-meta">
-          <span v-if="editorFootStat">{{ editorFootStat }}</span>
-          <span v-if="editorFootStat && expandHint" aria-hidden="true">·</span>
-          <span v-if="expandHint" class="lv-script-studio__composer-hint">{{ expandHint }}</span>
         </div>
         <template v-if="composerOpen">
         <textarea class="lv-script-studio__textarea dq-input dq-input--textarea lv-script-studio__textarea--long" :value="scriptText" :placeholder="$tt('video.longVideoScriptInputPlaceholder')" @input="onScriptInput" />
@@ -158,12 +151,10 @@ async function onFileSelected(event: Event) {
 .lv-script-studio__composer-caret { width: 9px; height: 9px; flex: 0 0 9px; color: var(--dq-text-secondary); transition: transform .15s ease; }
 .lv-script-studio__composer-caret.is-open { transform: rotate(90deg); }
 .lv-script-studio__composer-title { font-size: 15px; font-weight: 600; }
-.lv-script-studio__composer-meta { display: flex; align-items: center; gap: 6px; margin-top: -4px; color: var(--dq-text-secondary); font-size: 12px; }
-.lv-script-studio__chain { display: inline-flex; align-items: center; gap: 6px; }
-.lv-script-studio__chain-arrow { color: var(--dq-text-tertiary, var(--dq-text-secondary)); font-size: 12px; }
-.lv-script-studio__composer-hint { color: var(--dq-warning); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+.lv-script-studio__composer-stat { color: var(--dq-text-secondary); font-size: 12px; white-space: nowrap; }
+.lv-script-studio__composer-hint { color: var(--dq-warning); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
 .lv-script-studio__chapter-title { width: min(220px, 40vw); }
-.lv-script-studio__textarea { min-height: 380px; resize: vertical; font-family: var(--font-prose); font-size: 16px; line-height: 1.9; letter-spacing: .01em; }
+.lv-script-studio__textarea { min-height: 380px; resize: vertical; line-height: 1.8; }
 .lv-script-studio__parse-progress { display: flex; flex-wrap: wrap; gap: 12px; color: var(--dq-text-secondary); font-size: 12px; }
 .lv-script-studio__parse-step.is-done { color: var(--dq-primary); }
 .lv-script-studio__parse-quality-list { margin: 8px 0 0; }
