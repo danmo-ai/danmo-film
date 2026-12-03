@@ -7,8 +7,8 @@ func TestLintPipelineProtagonistAndClamp(t *testing.T) {
 		SourceDocument: &SourceDocument{Lines: []string{"a", "b", "c"}},
 		EntityRegistry: &EntityRegistry{
 			Characters: []RegistryCharacter{
-				{CharacterID: "c1", Name: "甲", Role: "supporting", LookBody: ""},
-				{CharacterID: "c2", Name: "乙", Role: "supporting", LookBody: "袍"},
+				{CharacterID: "c1", Name: "甲", Role: "supporting"},
+				{CharacterID: "c2", Name: "乙", Role: "supporting", Looks: []RegistryLook{{Body: "袍"}}},
 			},
 		},
 		SceneIndex: []SceneIndexEntry{

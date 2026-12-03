@@ -26,7 +26,7 @@ func NewRecorder(store port.ActivityStore, projectID string) *Recorder {
 	return r
 }
 
-func (r *Recorder) Active() bool { return r != nil && r.ProjectID != "" && r.ParseRunID != "" }
+func (r *Recorder) Active() bool { return r != nil && r.Store != nil && r.ProjectID != "" && r.ParseRunID != "" }
 
 func (r *Recorder) Started(title string, duration float64) {
 	if !r.Active() {
@@ -58,13 +58,24 @@ func (r *Recorder) Completed(resp map[string]any) {
 	if !r.Active() {
 		return
 	}
-	shots, _ := resp["shots"].([]any)
+	shotCount := countShotRows(resp["shots"])
 	_, _ = r.Store.Append(port.ActivityEvent{
 		ProjectID: r.ProjectID, Category: "script_parse", EventType: "parse_completed",
 		Phase: "script_parse", Status: "completed", ParseRunID: r.ParseRunID,
-		Summary: fmt.Sprintf("Script parse completed · %d shot(s)", len(shots)),
-		Detail:  map[string]any{"chapter_title": resp["chapter_title"], "scene_count": resp["scene_count"], "shot_count": len(shots), "llm_calls": resp["llm_calls"]},
+		Summary: fmt.Sprintf("Script parse completed · %d shot(s)", shotCount),
+		Detail:  map[string]any{"chapter_title": resp["chapter_title"], "scene_count": resp["scene_count"], "shot_count": shotCount, "llm_calls": resp["llm_calls"]},
 	})
+}
+
+func countShotRows(raw any) int {
+	switch v := raw.(type) {
+	case []any:
+		return len(v)
+	case []map[string]any:
+		return len(v)
+	default:
+		return 0
+	}
 }
 
 func (r *Recorder) Failed(err string) {

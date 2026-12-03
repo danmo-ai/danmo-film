@@ -40,8 +40,10 @@ func (a *App) getSettings(c *gin.Context) {
 	defTopP := config.DefaultLLMTopP(a.Settings)
 	defThink := config.DefaultLLMThinkingMode(a.Settings)
 	modelParams := config.ModelParamsToAny(config.LLMModelParamsMap(a.Settings))
-	videoModelParams := config.VideoModelParamsToAny(config.VideoModelParamsMap(a.Settings))
+	videoModelParams := config.OmniCapabilityToAny(config.OmniCapabilityMap(a.Settings))
 	imageModelParams := config.ImageModelParamsToAny(config.ImageModelParamsMap(a.Settings))
+	audioProfiles := config.AudioProfiles(a.Settings)
+	audioDefault := config.DefaultAudioModelID(a.Settings)
 	a.mu.RUnlock()
 	providers := s.Map("providers")
 	providers["llm_profiles"] = config.ProfilesToAny(maskProfiles(profiles))
@@ -58,6 +60,8 @@ func (a *App) getSettings(c *gin.Context) {
 	providers["generation_default_model"] = genDefault
 	providers["image_profiles"] = config.ImageProfilesToAny(maskGenProfiles(imgProfiles))
 	providers["image_default_model"] = imgDefault
+	providers["audio_profiles"] = config.AudioProfilesToAny(maskGenProfiles(audioProfiles))
+	providers["audio_default_model"] = audioDefault
 	c.JSON(http.StatusOK, gin.H{
 		"providers": providers,
 		"paths": gin.H{
@@ -75,6 +79,11 @@ func (a *App) listLLMPresets(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"items":              config.LLMProviderPresets(),
 		"reasoning_dialects": config.ReasoningDialectOptions(),
+		"protocols": []gin.H{
+			{"value": "openai", "label": "OpenAI Chat"},
+			{"value": "openai_responses", "label": "OpenAI Responses"},
+			{"value": "anthropic", "label": "Anthropic Messages"},
+		},
 	})
 }
 
@@ -234,15 +243,15 @@ func (a *App) getWorkspacePaths(c *gin.Context) {
 
 func providerCatalog() []map[string]any {
 	out := []map[string]any{
-		{"id": "danmo-make", "kind": "generation", "label": "Danmo Make", "needs_api_key": false},
-		{"id": "volcengine", "kind": "generation", "label": "火山引擎", "needs_api_key": true},
-		{"id": "dashscope", "kind": "generation", "label": "阿里云", "needs_api_key": true},
-		{"id": "minimax", "kind": "generation", "label": "MiniMax", "needs_api_key": true},
+		{"id": "dashscope", "kind": "generation", "label": "阿里云 · Wan 3.0", "needs_api_key": true},
+		{"id": "minimax", "kind": "generation", "label": "MiniMax · H3", "needs_api_key": true},
+		{"id": "ltx", "kind": "generation", "label": "LTX · 2.5", "needs_api_key": true},
 		{"id": "danmo-make", "kind": "image", "label": "Danmo Make", "needs_api_key": false},
-		{"id": "volcengine", "kind": "image", "label": "火山引擎", "needs_api_key": true},
 		{"id": "dashscope", "kind": "image", "label": "阿里云", "needs_api_key": true},
 		{"id": "minimax", "kind": "image", "label": "MiniMax", "needs_api_key": true},
 		{"id": "openai", "kind": "image", "label": "OpenAI", "needs_api_key": true},
+		{"id": "danmo-make", "kind": "audio", "label": "Danmo Make", "needs_api_key": false},
+		{"id": "minimax", "kind": "audio", "label": "MiniMax", "needs_api_key": true},
 	}
 	for _, p := range config.LLMProviderPresets() {
 		out = append(out, map[string]any{

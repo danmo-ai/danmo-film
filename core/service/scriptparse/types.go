@@ -1,28 +1,62 @@
 package scriptparse
 
+import "strings"
+
 // ScriptPipeline is the single source of truth for multi-stage script breakdown.
 type ScriptPipeline struct {
-	SchemaVersion  string                    `json:"schema_version"`
-	ScriptID       string                    `json:"script_id"`
-	VersionID      string                    `json:"version_id"`
-	SourceHash     string                    `json:"source_hash"`
-	Locale         string                    `json:"locale,omitempty"`
-	Title          string                    `json:"title,omitempty"`
-	SourceDocument *SourceDocument           `json:"source_document,omitempty"`
-	SceneIndex     []SceneIndexEntry         `json:"scene_index,omitempty"`
-	StoryMap       *StoryMap                 `json:"story_map,omitempty"`
-	EntityRegistry *EntityRegistry           `json:"entity_registry,omitempty"`
-	SceneArtifacts map[string]*SceneArtifact `json:"scene_artifacts,omitempty"`
-	Continuity     *ContinuityReport         `json:"continuity_report,omitempty"`
-	ShotList       []ShotListItem            `json:"shot_list,omitempty"`
-	GenPackages    []GenerationPackage       `json:"generation_packages,omitempty"`
-	AuditReport    *AuditReport              `json:"audit_report,omitempty"`
-	RuleFindings   []RuleFinding             `json:"rule_findings,omitempty"`
-	Workflow       WorkflowState             `json:"workflow"`
-	SceneChangeSet []SceneChange             `json:"scene_change_set,omitempty"`
-	ParseRunID     string                    `json:"parse_run_id,omitempty"`
-	LLMCalls       int                       `json:"llm_calls,omitempty"`
-	Phases         []map[string]any          `json:"parse_phases,omitempty"`
+	SchemaVersion       string                    `json:"schema_version"`
+	ScriptID            string                    `json:"script_id"`
+	VersionID           string                    `json:"version_id"`
+	SourceHash          string                    `json:"source_hash"`
+	Locale              string                    `json:"locale,omitempty"`
+	Title               string                    `json:"title,omitempty"`
+	SourceDocument      *SourceDocument           `json:"source_document,omitempty"`
+	SceneIndex          []SceneIndexEntry         `json:"scene_index,omitempty"`
+	StoryMap            *StoryMap                 `json:"story_map,omitempty"`
+	GlobalBeats         []GlobalBeat              `json:"global_beats,omitempty"`
+	StoryReview         *StoryReview              `json:"story_review,omitempty"`
+	StoryLockHash       string                    `json:"story_lock_hash,omitempty"`
+	EntityRegistry      *EntityRegistry           `json:"entity_registry,omitempty"`
+	VisualDesigns       []VisualDesign            `json:"visual_designs,omitempty"`
+	SceneArtifacts      map[string]*SceneArtifact `json:"scene_artifacts,omitempty"`
+	Continuity          *ContinuityReport         `json:"continuity_report,omitempty"`
+	ContinuityBridge    *ContinuityBridge         `json:"continuity_bridge,omitempty"`
+	EpisodeExit         *EpisodeExitState         `json:"episode_exit,omitempty"`
+	ShotList            []ShotListItem            `json:"shot_list,omitempty"`
+	GenPackages         []GenerationPackage       `json:"generation_packages,omitempty"`
+	AuditReport         *AuditReport              `json:"audit_report,omitempty"`
+	RuleFindings        []RuleFinding             `json:"rule_findings,omitempty"`
+	Workflow            WorkflowState             `json:"workflow"`
+	SceneChangeSet      []SceneChange             `json:"scene_change_set,omitempty"`
+	ParseRunID          string                    `json:"parse_run_id,omitempty"`
+	LLMCalls            int                       `json:"llm_calls,omitempty"`
+	Phases              []map[string]any          `json:"parse_phases,omitempty"`
+	StageRuns           []StageRun                `json:"stage_runs,omitempty"`
+	PendingRepairImpact string                    `json:"pending_repair_impact,omitempty"`
+	ArtifactRuns        []ArtifactRunManifest     `json:"artifact_runs,omitempty"`
+	SourcePath          string                    `json:"source_path,omitempty"`
+	ArtifactRoot        string                    `json:"artifact_root,omitempty"`
+	RepairRunID         string                    `json:"repair_run_id,omitempty"`
+	BundleRecords       []*BundleRecord           `json:"bundle_records,omitempty"`
+	ReviewPatches       []RepairPatch             `json:"review_patches,omitempty"`
+}
+
+type StageRun struct {
+	ID             string            `json:"id"`
+	Stage          string            `json:"stage"`
+	Status         string            `json:"status"`
+	SceneIDs       []string          `json:"scene_ids,omitempty"`
+	ShotIDs        []string          `json:"shot_ids,omitempty"`
+	StartedAt      string            `json:"started_at"`
+	FinishedAt     string            `json:"finished_at,omitempty"`
+	LLMCalls       int               `json:"llm_calls,omitempty"`
+	AutoRetries    int               `json:"auto_retries,omitempty"`
+	InputVersions  map[string]string `json:"input_versions,omitempty"`
+	OutputVersions map[string]string `json:"output_versions,omitempty"`
+	PromptVersion  string            `json:"prompt_version,omitempty"`
+	RawResponse    string            `json:"raw_response,omitempty"`
+	RepairPatchIDs []string          `json:"repair_patch_ids,omitempty"`
+	Error          string            `json:"error,omitempty"`
 }
 
 // RuleFinding is a deterministic lint result (separate from LLM continuity/audit issues).
@@ -41,7 +75,13 @@ type RuleFinding struct {
 	SourceEndLine     int    `json:"source_end_line,omitempty"`
 	SuggestedValue    any    `json:"suggested_value,omitempty"`
 	NeedsLLM          bool   `json:"needs_llm"`
-	Status            string `json:"status,omitempty"` // open|resolved
+	Stage             string `json:"stage,omitempty"`
+	ArtifactVersion   string `json:"artifact_version,omitempty"`
+	Category          string `json:"category,omitempty"`
+	Expected          string `json:"expected,omitempty"`
+	Actual            string `json:"actual,omitempty"`
+	RepairMode        string `json:"repair_mode,omitempty"` // local|llm_patch|manual|rerun
+	Status            string `json:"status,omitempty"`      // open|resolved
 }
 
 // Repair action constants
@@ -52,6 +92,30 @@ const (
 	ActionRemove     = "remove"
 	ActionClampRef   = "clamp_ref"
 )
+
+type ArtifactStore interface {
+	// PersistRun writes an immutable stage packet and returns the workspace index.
+	PersistRun(pipe *ScriptPipeline, stage string, input, output any) (*ArtifactRunManifest, error)
+	// PersistSource stores the authoritative source text for the pipeline version.
+	PersistSource(pipe *ScriptPipeline) (string, error)
+}
+
+type ArtifactRunManifest struct {
+	Stage          string            `json:"stage"`
+	RunID          string            `json:"run_id"`
+	Root           string            `json:"root"`
+	InputPath      string            `json:"input_path"`
+	OutputPath     string            `json:"output_path"`
+	ReviewPath     string            `json:"review_path"`
+	ManifestPath   string            `json:"manifest_path"`
+	InputHash      string            `json:"input_hash"`
+	OutputHash     string            `json:"output_hash"`
+	PipelinePath   string            `json:"pipeline_path"`
+	PipelineHash   string            `json:"pipeline_hash"`
+	StartedAt      string            `json:"started_at,omitempty"`
+	InputVersions  map[string]string `json:"input_versions,omitempty"`
+	OutputVersions map[string]string `json:"output_versions,omitempty"`
+}
 
 type SourceDocument struct {
 	Text         string   `json:"text"`
@@ -75,22 +139,26 @@ type SceneIndexEntry struct {
 }
 
 type StoryMap struct {
-	Genre         string              `json:"genre,omitempty"`
-	Logline       string              `json:"logline"`
-	Mood          string              `json:"mood,omitempty"`
-	StyleAnchor   string              `json:"style_anchor,omitempty"`
-	CoreConflict  string              `json:"core_conflict,omitempty"`
-	Characters    []RegistryCharacter `json:"characters,omitempty"`
-	Locations     []RegistryLocation  `json:"locations,omitempty"`
-	Hypotheses    []string            `json:"hypotheses,omitempty"`
-	OpenQuestions []string            `json:"open_questions,omitempty"`
-	ReviewStatus  string              `json:"review_status,omitempty"`
+	ArtifactID      string              `json:"artifact_id,omitempty"`
+	ArtifactVersion string              `json:"artifact_version,omitempty"`
+	Genre           string              `json:"genre,omitempty"`
+	Logline         string              `json:"logline"`
+	Mood            string              `json:"mood,omitempty"`
+	StyleAnchor     string              `json:"style_anchor,omitempty"`
+	CoreConflict    string              `json:"core_conflict,omitempty"`
+	CharacterArc    string              `json:"character_arc,omitempty"`
+	Characters      []RegistryCharacter `json:"characters,omitempty"`
+	Locations       []RegistryLocation  `json:"locations,omitempty"`
+	Hypotheses      []string            `json:"hypotheses,omitempty"`
+	OpenQuestions   []string            `json:"open_questions,omitempty"`
+	ReviewStatus    string              `json:"review_status,omitempty"`
 }
 
 type EntityRegistry struct {
-	Characters []RegistryCharacter `json:"characters,omitempty"`
-	Locations  []RegistryLocation  `json:"locations,omitempty"`
-	Props      []RegistryProp      `json:"props,omitempty"`
+	ArtifactVersion string              `json:"artifact_version,omitempty"`
+	Characters      []RegistryCharacter `json:"characters,omitempty"`
+	Locations       []RegistryLocation  `json:"locations,omitempty"`
+	Props           []RegistryProp      `json:"props,omitempty"`
 }
 
 // DecisionReuse / DecisionCreate are Story Map bind decisions against existing_roster.
@@ -130,15 +198,16 @@ type ExistingLook struct {
 
 // RegistryLook is one wardrobe (character) or environment (location) look from Story Map.
 type RegistryLook struct {
-	LookID         string `json:"look_id,omitempty"`
-	Decision       string `json:"decision,omitempty"` // reuse|create
-	ExistingLookID string `json:"existing_look_id,omitempty"`
-	Scope          string `json:"scope,omitempty"` // series|episode
-	Label          string `json:"label,omitempty"`
-	Hair           string `json:"hair,omitempty"`
-	Wardrobe       string `json:"wardrobe,omitempty"`
-	Accessories    string `json:"accessories,omitempty"`
-	Body           string `json:"body,omitempty"` // location env; also composed character body
+	LookID           string `json:"look_id,omitempty"`
+	Decision         string `json:"decision,omitempty"` // reuse|create
+	ExistingLookID   string `json:"existing_look_id,omitempty"`
+	Scope            string `json:"scope,omitempty"` // series|episode
+	Label            string `json:"label,omitempty"`
+	Hair             string `json:"hair,omitempty"`
+	Wardrobe         string `json:"wardrobe,omitempty"`
+	Accessories      string `json:"accessories,omitempty"`
+	Body             string `json:"body,omitempty"`               // location env; also composed character body
+	ReferenceAssetID string `json:"reference_asset_id,omitempty"` // selected look/environment master only
 }
 
 type RegistryCharacter struct {
@@ -155,9 +224,9 @@ type RegistryCharacter struct {
 	IdentityBaseline    string         `json:"identity_baseline,omitempty"`
 	VisualIdentity      string         `json:"visual_identity,omitempty"`
 	VoiceManner         string         `json:"voice_manner,omitempty"`
+	VoiceID             string         `json:"voice_id,omitempty"` // stable voice identity / TTS profile
 	PerformanceNotes    string         `json:"performance_notes,omitempty"`
 	Looks               []RegistryLook `json:"looks,omitempty"`
-	LookBody            string         `json:"look_body,omitempty"` // legacy flat; migrated into Looks
 	ReviewStatus        string         `json:"review_status,omitempty"`
 }
 
@@ -168,7 +237,7 @@ type RegistryLocation struct {
 	Scope              string         `json:"scope,omitempty"`
 	Name               string         `json:"name"`
 	Looks              []RegistryLook `json:"looks,omitempty"`
-	Body               string         `json:"body,omitempty"` // legacy flat env
+	Body               string         `json:"body,omitempty"` // environment description; normalized into Looks
 	ReviewStatus       string         `json:"review_status,omitempty"`
 }
 
@@ -200,30 +269,43 @@ type BreakdownElement struct {
 }
 
 type SceneBreakdown struct {
-	ArtifactID          string             `json:"artifact_id"`
-	SceneID             string             `json:"scene_id"`
-	Heading             string             `json:"heading,omitempty"`
-	IntExt              string             `json:"int_ext,omitempty"`
-	StoryTime           string             `json:"story_time,omitempty"`
-	CastPresent         []string           `json:"cast_present,omitempty"`
-	MentionedNotPresent []string           `json:"mentioned_not_present,omitempty"`
-	Elements            []BreakdownElement `json:"elements,omitempty"`
-	ReviewQuestions     []string           `json:"review_questions,omitempty"`
-	ReviewStatus        string             `json:"review_status,omitempty"`
+	ArtifactID          string               `json:"artifact_id"`
+	ArtifactVersion     string               `json:"artifact_version,omitempty"`
+	SceneID             string               `json:"scene_id"`
+	Heading             string               `json:"heading,omitempty"`
+	IntExt              string               `json:"int_ext,omitempty"`
+	StoryTime           string               `json:"story_time,omitempty"`
+	LocationID          string               `json:"location_id,omitempty"` // physical place from EntityRegistry
+	LocationLookID      string               `json:"location_look_id,omitempty"`
+	StoryDay            string               `json:"story_day,omitempty"`
+	Weather             string               `json:"weather,omitempty"`
+	CastPresent         []string             `json:"cast_present,omitempty"`
+	CastPresentIDs      []string             `json:"cast_present_ids,omitempty"`
+	MentionedNotPresent []string             `json:"mentioned_not_present,omitempty"`
+	Elements            []BreakdownElement   `json:"elements,omitempty"`
+	DialogueOccurrences []DialogueOccurrence `json:"dialogue_occurrences,omitempty"`
+	ActionOccurrences   []ActionOccurrence   `json:"action_occurrences,omitempty"`
+	StateDeltas         []SceneStateDelta    `json:"state_deltas,omitempty"`
+	ReviewQuestions     []string             `json:"review_questions,omitempty"`
+	ReviewStatus        string               `json:"review_status,omitempty"`
 }
 
 type SceneBeat struct {
-	BeatID          string `json:"beat_id"`
-	SourceEvent     string `json:"source_event"`
-	BeatType        string `json:"beat_type,omitempty"`
-	Effect          string `json:"effect,omitempty"`
-	SourceStartLine int    `json:"source_start_line,omitempty"`
-	SourceEndLine   int    `json:"source_end_line,omitempty"`
-	Interpretive    bool   `json:"interpretive,omitempty"`
+	ArtifactVersion string             `json:"artifact_version,omitempty"`
+	BeatID          string             `json:"beat_id"`
+	OccurrenceIDs   []string           `json:"occurrence_ids,omitempty"`
+	Performance     *PerformanceIntent `json:"performance,omitempty"`
+	SourceEvent     string             `json:"source_event"`
+	BeatType        string             `json:"beat_type,omitempty"`
+	Effect          string             `json:"effect,omitempty"`
+	SourceStartLine int                `json:"source_start_line,omitempty"`
+	SourceEndLine   int                `json:"source_end_line,omitempty"`
+	Interpretive    bool               `json:"interpretive,omitempty"`
 }
 
 type SceneAnalysis struct {
 	ArtifactID       string      `json:"artifact_id"`
+	ArtifactVersion  string      `json:"artifact_version,omitempty"`
 	SceneID          string      `json:"scene_id"`
 	DramaticFunction string      `json:"dramatic_function,omitempty"`
 	Beats            []SceneBeat `json:"beats,omitempty"`
@@ -254,45 +336,156 @@ type ContinuityIssue struct {
 	Status     string `json:"status,omitempty"`
 }
 
+// ContinuityState is a deterministic per-scene snapshot of cast/prop/place state.
+type ContinuityState struct {
+	SceneID          string            `json:"scene_id"`
+	StoryDay         string            `json:"story_day,omitempty"`
+	StoryTime        string            `json:"story_time,omitempty"`
+	LocationID       string            `json:"location_id,omitempty"`
+	LocationLookID   string            `json:"location_look_id,omitempty"`
+	CharacterLookIDs map[string]string `json:"character_look_ids,omitempty"` // character_id -> look_id
+	CharacterStates  map[string]string `json:"character_states,omitempty"`   // injury / wet / etc.
+	PropHolderIDs    map[string]string `json:"prop_holder_ids,omitempty"`    // prop_id -> character_id
+	PropStates       map[string]string `json:"prop_states,omitempty"`
+	EntryNotes       string            `json:"entry_notes,omitempty"`
+	ExitNotes        string            `json:"exit_notes,omitempty"`
+}
+
+// EpisodeExitState is the approved structured handoff from one episode.
+// Character/look/prop IDs remain stable across episodes.
+type EpisodeExitState struct {
+	SourceEpisodeID  string            `json:"source_episode_id,omitempty"`
+	SourceVersionID  string            `json:"source_version_id,omitempty"`
+	EndingSummary    string            `json:"ending_summary"`
+	LocationID       string            `json:"location_id,omitempty"`
+	LocationLookID   string            `json:"location_look_id,omitempty"`
+	CharacterLookIDs map[string]string `json:"character_look_ids,omitempty"`
+	CharacterStates  map[string]string `json:"character_states,omitempty"`
+	PropHolderIDs    map[string]string `json:"prop_holder_ids,omitempty"`
+	PropStates       map[string]string `json:"prop_states,omitempty"`
+}
+
+// ContinuityBridge is read-only context from the previous approved episode.
+type ContinuityBridge struct {
+	PreviousEpisodeID      string           `json:"previous_episode_id,omitempty"`
+	PreviousEpisodeVersion string           `json:"previous_episode_version,omitempty"`
+	CurrentEpisodeID       string           `json:"current_episode_id,omitempty"`
+	PreviousEndingSummary  string           `json:"previous_ending_summary,omitempty"`
+	ExitState              EpisodeExitState `json:"exit_state"`
+}
+
+func (b *ContinuityBridge) HasState() bool {
+	return b != nil && (strings.TrimSpace(b.PreviousEndingSummary) != "" ||
+		len(b.ExitState.CharacterLookIDs) > 0 || len(b.ExitState.CharacterStates) > 0 ||
+		len(b.ExitState.PropHolderIDs) > 0 || len(b.ExitState.PropStates) > 0)
+}
+
 type ContinuityReport struct {
 	ArtifactID       string              `json:"artifact_id"`
 	MergeSuggestions []string            `json:"merge_suggestions,omitempty"`
 	Issues           []ContinuityIssue   `json:"issues,omitempty"`
 	CastMatrix       map[string][]string `json:"cast_matrix,omitempty"` // character_id -> scene_ids
 	PropMatrix       map[string][]string `json:"prop_matrix,omitempty"`
+	SceneStates      []ContinuityState   `json:"scene_states,omitempty"`
 	ReviewStatus     string              `json:"review_status,omitempty"`
 }
 
+// ShotCastBinding binds an on-screen character to a specific look.
+type ShotCastBinding struct {
+	CharacterID string `json:"character_id"`
+	LookID      string `json:"look_id,omitempty"`
+	Name        string `json:"name,omitempty"` // display name
+}
+
+// DialogueLine is structured dialogue coverage for one shot.
+type DialogueLine struct {
+	OccurrenceID string  `json:"occurrence_id,omitempty"`
+	Text         string  `json:"text"`
+	SpeakerID    string  `json:"speaker_id,omitempty"`
+	SpeakerName  string  `json:"speaker_name,omitempty"`
+	StartSec     float64 `json:"start_sec,omitempty"`
+	EndSec       float64 `json:"end_sec,omitempty"`
+	Delivery     string  `json:"delivery,omitempty"` // on_camera|offscreen|reaction
+	Performance  string  `json:"performance,omitempty"`
+	VoiceID      string  `json:"voice_id,omitempty"`
+	EstimatedSec float64 `json:"estimated_sec,omitempty"`
+	AudioAssetID string  `json:"audio_asset_id,omitempty"`
+}
+
 type ShotListItem struct {
-	ShotID             string   `json:"shot_id"`
-	SceneID            string   `json:"scene_id"`
-	SourceBeatIDs      []string `json:"source_beat_ids,omitempty"`
-	ShotSize           string   `json:"shot_size,omitempty"`
-	CameraAngle        string   `json:"camera_angle,omitempty"`
-	CameraMovement     string   `json:"camera_movement,omitempty"`
-	VisualAction       string   `json:"visual_action,omitempty"`
-	Dialogue           string   `json:"dialogue,omitempty"`
-	DurationSec        float64  `json:"duration_sec,omitempty"`
-	ContinuityNotes    string   `json:"continuity_notes,omitempty"`
-	Basis              string   `json:"basis,omitempty"` // proposed
-	CharactersOnScreen []string `json:"characters_on_screen,omitempty"`
-	ReviewStatus       string   `json:"review_status,omitempty"`
+	ShotID             string            `json:"shot_id"`
+	ArtifactVersion    string            `json:"artifact_version,omitempty"`
+	SceneID            string            `json:"scene_id"`
+	SourceBeatIDs      []string          `json:"source_beat_ids,omitempty"`
+	NarrativePurpose   string            `json:"narrative_purpose,omitempty"`
+	ShotSize           string            `json:"shot_size,omitempty"`
+	CameraAngle        string            `json:"camera_angle,omitempty"`
+	CameraMovement     string            `json:"camera_movement,omitempty"`
+	Composition        string            `json:"composition,omitempty"`
+	CameraMove         *CameraMove       `json:"camera_move,omitempty"`
+	Lighting           *LightingPlan     `json:"lighting,omitempty"`
+	PerformancePlans   []PerformancePlan `json:"performance_plans,omitempty"`
+	AudioPlan          *AudioPlan        `json:"audio_plan,omitempty"`
+	VisualAction       string            `json:"visual_action,omitempty"`
+	StartState         string            `json:"start_state,omitempty"`
+	EndState           string            `json:"end_state,omitempty"`
+	Dialogue           string            `json:"dialogue,omitempty"` // source dialogue text; DialogueLines carries delivery metadata
+	DialogueLines      []DialogueLine    `json:"dialogue_lines,omitempty"`
+	DurationSec        float64           `json:"duration_sec,omitempty"`
+	ContinuityNotes    string            `json:"continuity_notes,omitempty"`
+	Basis              string            `json:"basis,omitempty"`                // proposed
+	CharactersOnScreen []string          `json:"characters_on_screen,omitempty"` // display names for the on-screen cast
+	CastBindings       []ShotCastBinding `json:"cast_bindings,omitempty"`
+	LocationID         string            `json:"location_id,omitempty"`
+	LocationLookID     string            `json:"location_look_id,omitempty"`
+	PropIDs            []string          `json:"prop_ids,omitempty"`
+	PlanVersion        string            `json:"plan_version,omitempty"`
+	InputManifestHash  string            `json:"input_manifest_hash,omitempty"`
+	ReviewStatus       string            `json:"review_status,omitempty"`
+	QualityTier        string            `json:"quality_tier,omitempty"` // A|B|C
+	// Approved media bindings. These are Film asset IDs, not provider URLs.
+	PreviewFrameAssetID string           `json:"preview_frame_asset_id,omitempty"`
+	StartFrameAssetRef  string           `json:"start_frame_asset_ref,omitempty"`
+	EndFrameAssetRef    string           `json:"end_frame_asset_ref,omitempty"`
+	SourceVideoAssetRef string           `json:"source_video_asset_ref,omitempty"`
+	ExecutionIR         *ShotExecutionIR `json:"execution_ir,omitempty"`
+
+	// Model-drift aliases: accepted on input, normalized into the canonical
+	// fields above and cleared before the shot is persisted.
+	AliasBeatIDs               []string          `json:"beat_ids,omitempty"`
+	AliasCast                  []ShotCastBinding `json:"cast,omitempty"`
+	AliasProps                 []string          `json:"props,omitempty"`
+	AliasDialogueOccurrenceIDs []string          `json:"dialogue_occurrence_ids,omitempty"`
+	AliasActionOccurrenceIDs   []string          `json:"action_occurrence_ids,omitempty"`
+	AliasAudioMode             string            `json:"audio_mode,omitempty"`
+	AliasAudioNotes            string            `json:"audio_notes,omitempty"`
 }
 
 type GenerationPackage struct {
-	PackageID      string   `json:"package_id"`
-	ShotID         string   `json:"shot_id"`
-	SceneID        string   `json:"scene_id,omitempty"`
-	KeyframePrompt string   `json:"keyframe_prompt,omitempty"`
-	VideoPrompt    string   `json:"video_prompt,omitempty"`
-	NegativePrompt string   `json:"negative_prompt,omitempty"`
-	StartVisual    string   `json:"start_visual,omitempty"`
-	EndVisual      string   `json:"end_visual,omitempty"`
-	CharacterIDs   []string `json:"character_ids,omitempty"`
-	LocationID     string   `json:"location_id,omitempty"`
-	PropIDs        []string `json:"prop_ids,omitempty"`
-	ReviewItems    []string `json:"review_items,omitempty"`
-	ReviewStatus   string   `json:"review_status,omitempty"`
+	PackageID       string   `json:"package_id"`
+	ArtifactVersion string   `json:"artifact_version,omitempty"`
+	ShotID          string   `json:"shot_id"`
+	SceneID         string   `json:"scene_id,omitempty"`
+	KeyframePrompt  string   `json:"keyframe_prompt,omitempty"`
+	VideoPrompt     string   `json:"video_prompt,omitempty"`
+	AudioPrompt     string   `json:"audio_prompt,omitempty"`
+	NegativePrompt  string   `json:"negative_prompt,omitempty"`
+	StartVisual     string   `json:"start_visual,omitempty"`
+	EndVisual       string   `json:"end_visual,omitempty"`
+	CharacterIDs    []string `json:"character_ids,omitempty"`
+	LookIDs         []string `json:"look_ids,omitempty"` // parallel to character_ids when known
+	LocationID      string   `json:"location_id,omitempty"`
+	LocationLookID  string   `json:"location_look_id,omitempty"`
+	PropIDs         []string `json:"prop_ids,omitempty"`
+	ReviewItems     []string `json:"review_items,omitempty"`
+	ReviewStatus    string   `json:"review_status,omitempty"`
+
+	// Model-drift aliases: accepted on input, normalized into the canonical
+	// prompt fields and cleared before the package is persisted.
+	StartFrame   string `json:"start_frame,omitempty"`
+	TailFrame    string `json:"tail_frame,omitempty"`
+	MotionCamera string `json:"motion_camera,omitempty"`
+	Sound        string `json:"sound,omitempty"`
 }
 
 type AuditIssue struct {
@@ -308,13 +501,14 @@ type AuditIssue struct {
 }
 
 type AuditReport struct {
-	ArtifactID   string       `json:"artifact_id"`
-	Issues       []AuditIssue `json:"issues,omitempty"`
-	ReviewStatus string       `json:"review_status,omitempty"`
+	ArtifactID      string       `json:"artifact_id"`
+	SourceVersionID string       `json:"source_version_id,omitempty"`
+	Issues          []AuditIssue `json:"issues,omitempty"`
+	ReviewStatus    string       `json:"review_status,omitempty"`
 }
 
 type WorkflowState struct {
-	Stage          string `json:"stage"`                     // r0|r1|r2|r3|r4|gate1|r5|r6|r7|gate2|completed
+	Stage          string `json:"stage"`                     // source|story_global|story_scenes|story_review|gate1|direction_scenes|direction_review|gate2|completed
 	Status         string `json:"status"`                    // queued|running|awaiting_review|repairing|failed|completed
 	AwaitingReview string `json:"awaiting_review,omitempty"` // facts|shots
 	FactsApproved  bool   `json:"facts_approved"`
@@ -323,8 +517,9 @@ type WorkflowState struct {
 }
 
 type SceneChange struct {
-	SceneID string `json:"scene_id"`
-	Status  string `json:"status"` // unchanged|modified|added|removed|moved
+	SceneID         string `json:"scene_id"`
+	PreviousSceneID string `json:"previous_scene_id,omitempty"` // set when status=moved
+	Status          string `json:"status"`                      // unchanged|modified|added|removed|moved
 }
 
 // Review statuses
@@ -336,19 +531,12 @@ const (
 	ReviewObsolete      = "obsolete"
 )
 
-// Workflow stages
+// Workflow stages: only human gates and the terminal state are constants.
+// All generation stages are the v3 names declared in two_phase.go.
 const (
-	StageR0    = "r0"
-	StageR1    = "r1"
-	StageR2    = "r2"
-	StageR3    = "r3"
-	StageR4    = "r4"
 	StageGate1 = "gate1"
-	StageR5    = "r5"
-	StageR6    = "r6"
-	StageR7    = "r7"
 	StageGate2 = "gate2"
 	StageDone  = "completed"
 )
 
-const PipelineSchemaVersion = "1.0"
+const PipelineSchemaVersion = "3.0"

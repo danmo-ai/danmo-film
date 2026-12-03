@@ -65,14 +65,7 @@ func Save(s Settings) error {
 func Defaults() Settings {
 	return Settings{
 		"providers": map[string]any{
-			"llm": map[string]any{
-				"protocol": "openai",
-				"provider": "openai-chat",
-				"base_url": "https://api.openai.com/v1",
-				"api_key":  "",
-				"model":    "gpt-5-mini",
-			},
-			"llm_default_model":             "openai-chat/gpt-5-mini",
+			"llm_default_model": "openai-chat/gpt-5-mini",
 			// Post-2025 mainstream floor; per-model overrides live in llm_model_params.
 			"llm_default_context_window":    256000,
 			"llm_default_max_output_tokens": 128000,
@@ -81,45 +74,13 @@ func Defaults() Settings {
 			"llm_default_thinking_mode":     "off",
 			"llm_model_params":              ModelParamsToAny(SeedLLMModelParamsFromPresets()),
 			"llm_profiles":                  ProfilesToAny(DefaultLLMProfiles()),
-			"video_model_params":            VideoModelParamsToAny(SeedVideoModelParamsFromPresets()),
+			"video_model_params":            OmniCapabilityToAny(SeedOmniCapabilities()),
 			"image_model_params":            ImageModelParamsToAny(SeedImageModelParamsFromPresets()),
-			"generation": map[string]any{
-				"provider": "volcengine",
-				"base_url": "",
-				"api_key":  "",
-			},
-			"generation_profiles":      []any{},
-			"generation_default_model": "",
-			"image_profiles":           []any{},
-			"image_default_model":      "",
-			"danmo-make": map[string]any{
-				"enabled":  true,
-				"base_url": "http://127.0.0.1:7800",
-				"api_key":  "",
-				"model":    "",
-				"models":   []any{},
-			},
-			"volcengine": map[string]any{
-				"enabled":  true,
-				"base_url": "https://ark.cn-beijing.volces.com",
-				"api_key":  "",
-				"model":    "",
-				"models":   []any{},
-			},
-			"dashscope": map[string]any{
-				"enabled":  true,
-				"base_url": "https://dashscope.aliyuncs.com",
-				"api_key":  "",
-				"model":    "",
-				"models":   []any{},
-			},
-			"minimax": map[string]any{
-				"enabled":  true,
-				"base_url": "https://api.minimax.chat",
-				"api_key":  "",
-				"model":    "",
-				"models":   []any{},
-			},
+			"generation_default_model":      "",
+			"image_profiles":                []any{},
+			"image_default_model":           "",
+			"audio_profiles":                []any{},
+			"audio_default_model":           "",
 		},
 	}
 }
@@ -127,7 +88,6 @@ func Defaults() Settings {
 func Hydrate(s Settings) Settings {
 	out := clone(Defaults())
 	deepMerge(out, s)
-	migrateProfileCapacityToModelParams(out)
 	ensureMediaModelParamsSeeds(out)
 	return out
 }

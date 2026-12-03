@@ -80,10 +80,10 @@ func TestContinuitySceneSummariesIncludeElementEvidence(t *testing.T) {
 					CastPresent: []string{"林夏"},
 					Elements: []BreakdownElement{
 						{
-							Category: "prop",
-							Name:     "旧钥匙",
-							Basis:    "explicit",
-							Evidence: &Evidence{Quote: "门缝下有一把旧钥匙"},
+							Category:         "prop",
+							Name:             "旧钥匙",
+							Basis:            "explicit",
+							Evidence:         &Evidence{Quote: "门缝下有一把旧钥匙"},
 							ContinuityStates: []string{"地上"},
 						},
 					},
@@ -91,7 +91,7 @@ func TestContinuitySceneSummariesIncludeElementEvidence(t *testing.T) {
 			},
 		},
 	}
-	got := continuitySceneSummaries(pipe)
+	got := string(mustJSON(pipe.SceneArtifacts))
 	for _, want := range []string{"S001", "旧钥匙", "prop", "门缝下有一把旧钥匙", "cast_present"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("summary missing %q\n%s", want, got)

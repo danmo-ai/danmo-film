@@ -214,41 +214,6 @@ func ResolveModelParams(s Settings, modelID string) ResolvedModelParams {
 	}
 }
 
-// migrateProfileCapacityToModelParams lifts legacy capacity on profile.models into llm_model_params
-// without overwriting catalog fields that are already set.
-func migrateProfileCapacityToModelParams(s Settings) {
-	providers := s.Map("providers")
-	catalog := parseLLMModelParamsMap(providers["llm_model_params"])
-	if catalog == nil {
-		catalog = map[string]LLMModelParams{}
-	}
-	changed := false
-	for _, p := range LLMProfiles(s) {
-		for _, m := range p.Models {
-			id := strings.TrimSpace(m.ID)
-			if id == "" {
-				continue
-			}
-			if m.ContextWindow <= 0 && m.MaxOutputTokens <= 0 {
-				continue
-			}
-			cur := catalog[id]
-			if m.ContextWindow > 0 && cur.ContextWindow == 0 {
-				cur.ContextWindow = m.ContextWindow
-				changed = true
-			}
-			if m.MaxOutputTokens > 0 && cur.MaxOutputTokens == 0 {
-				cur.MaxOutputTokens = m.MaxOutputTokens
-				changed = true
-			}
-			catalog[id] = cur
-		}
-	}
-	if changed || providers["llm_model_params"] == nil {
-		providers["llm_model_params"] = ModelParamsToAny(catalog)
-	}
-}
-
 func asFloat(v any) (float64, bool) {
 	switch n := v.(type) {
 	case float64:

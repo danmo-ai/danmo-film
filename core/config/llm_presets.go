@@ -2,21 +2,30 @@ package config
 
 import "strings"
 
+type LLMPresetModel struct {
+	ID               string `json:"id"`
+	Label            string `json:"label"`
+	Enabled          bool   `json:"enabled"`
+	ReasoningDialect string `json:"reasoning_dialect,omitempty"`
+	ContextWindow    int    `json:"context_window,omitempty"`
+	MaxOutputTokens  int    `json:"max_output_tokens,omitempty"`
+}
+
 // LLMProviderPreset is one vendor × wire-protocol endpoint template.
 // Protocol is bound here (not per model). DefaultDialect seeds Chat Completions reasoning.
 type LLMProviderPreset struct {
-	ID             string     `json:"id"`
-	Label          string     `json:"label"`
-	Protocol       string     `json:"protocol"` // openai | openai_responses | anthropic
-	BaseURL        string     `json:"base_url"`
-	AuthStyle      string     `json:"auth_style"` // bearer | x_api_key
-	DefaultDialect string     `json:"default_dialect,omitempty"`
-	Models         []LLMModel `json:"models"`
+	ID             string           `json:"id"`
+	Label          string           `json:"label"`
+	Protocol       string           `json:"protocol"` // openai | openai_responses | anthropic
+	BaseURL        string           `json:"base_url"`
+	AuthStyle      string           `json:"auth_style"` // bearer | x_api_key
+	DefaultDialect string           `json:"default_dialect,omitempty"`
+	Models         []LLMPresetModel `json:"models"`
 }
 
 // m builds a Chat Completions model row with dialect + capacity.
-func m(id, label, dialect string, enabled bool, contextWindow, maxOutput int) LLMModel {
-	return LLMModel{
+func m(id, label, dialect string, enabled bool, contextWindow, maxOutput int) LLMPresetModel {
+	return LLMPresetModel{
 		ID: id, Label: label, Enabled: enabled,
 		ReasoningDialect: dialect,
 		ContextWindow:    contextWindow,
@@ -25,8 +34,8 @@ func m(id, label, dialect string, enabled bool, contextWindow, maxOutput int) LL
 }
 
 // mc builds a non-Chat model row (Responses / Anthropic) with capacity only.
-func mc(id, label string, enabled bool, contextWindow, maxOutput int) LLMModel {
-	return LLMModel{
+func mc(id, label string, enabled bool, contextWindow, maxOutput int) LLMPresetModel {
+	return LLMPresetModel{
 		ID: id, Label: label, Enabled: enabled,
 		ContextWindow:   contextWindow,
 		MaxOutputTokens: maxOutput,
@@ -43,7 +52,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 			ID: "openai-chat", Label: "OpenAI · Chat", Protocol: "openai",
 			BaseURL: "https://api.openai.com/v1", AuthStyle: "bearer",
 			DefaultDialect: DialectOpenAI,
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				m("gpt-5", "GPT-5", DialectOpenAI, true, 400_000, 128_000),
 				m("gpt-5-mini", "GPT-5 Mini", DialectOpenAI, true, 400_000, 128_000),
 				m("o4-mini", "o4-mini", DialectOpenAI, false, 200_000, 100_000),
@@ -52,7 +61,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 		{
 			ID: "openai-responses", Label: "OpenAI · Responses", Protocol: "openai_responses",
 			BaseURL: "https://api.openai.com/v1", AuthStyle: "bearer",
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				mc("gpt-5", "GPT-5", true, 400_000, 128_000),
 				mc("gpt-5-mini", "GPT-5 Mini", true, 400_000, 128_000),
 			},
@@ -60,7 +69,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 		{
 			ID: "anthropic-messages", Label: "Anthropic · Messages", Protocol: "anthropic",
 			BaseURL: "https://api.anthropic.com", AuthStyle: "x_api_key",
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				mc("claude-sonnet-4-5", "Claude Sonnet 4.5", true, 200_000, 64_000),
 				mc("claude-opus-4", "Claude Opus 4", false, 200_000, 32_000),
 				mc("claude-haiku-4-5", "Claude Haiku 4.5", false, 200_000, 64_000),
@@ -70,7 +79,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 			ID: "gemini-chat", Label: "Gemini · OpenAI Chat", Protocol: "openai",
 			BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai", AuthStyle: "bearer",
 			DefaultDialect: DialectGemini,
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				m("gemini-2.5-pro", "Gemini 2.5 Pro", DialectGemini, true, 1_048_576, 65_536),
 				m("gemini-2.5-flash", "Gemini 2.5 Flash", DialectGemini, true, 1_048_576, 65_536),
 			},
@@ -81,7 +90,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 			ID: "deepseek-chat", Label: "DeepSeek · OpenAI Chat", Protocol: "openai",
 			BaseURL: "https://api.deepseek.com/v1", AuthStyle: "bearer",
 			DefaultDialect: DialectDeepSeek,
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				m("deepseek-chat", "DeepSeek Chat", DialectDeepSeek, true, 128_000, 8_192),
 				m("deepseek-reasoner", "DeepSeek Reasoner", DialectDeepSeek, true, 128_000, 64_000),
 			},
@@ -89,7 +98,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 		{
 			ID: "deepseek-messages", Label: "DeepSeek · Anthropic Messages", Protocol: "anthropic",
 			BaseURL: "https://api.deepseek.com/anthropic", AuthStyle: "x_api_key",
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				mc("deepseek-chat", "DeepSeek Chat", true, 128_000, 8_192),
 				mc("deepseek-reasoner", "DeepSeek Reasoner", true, 128_000, 64_000),
 			},
@@ -98,7 +107,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 			ID: "moonshot-chat", Label: "Kimi · OpenAI Chat", Protocol: "openai",
 			BaseURL: "https://api.moonshot.cn/v1", AuthStyle: "bearer",
 			DefaultDialect: DialectKimi,
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				m("kimi-k2.5", "Kimi K2.5", DialectKimi, true, 256_000, 8_192),
 				m("kimi-k2.6", "Kimi K2.6", DialectKimi, true, 256_000, 8_192),
 				m("kimi-k2.7-code", "Kimi K2.7 Code", DialectKimiCode, false, 256_000, 8_192),
@@ -108,7 +117,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 		{
 			ID: "moonshot-messages", Label: "Kimi · Anthropic Messages", Protocol: "anthropic",
 			BaseURL: "https://api.moonshot.cn/anthropic", AuthStyle: "x_api_key",
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				mc("kimi-k2.5", "Kimi K2.5", true, 256_000, 8_192),
 				mc("kimi-k2.6", "Kimi K2.6", true, 256_000, 8_192),
 			},
@@ -117,7 +126,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 			ID: "dashscope-chat", Label: "Qwen 百炼 · OpenAI Chat", Protocol: "openai",
 			BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", AuthStyle: "bearer",
 			DefaultDialect: DialectQwen,
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				m("qwen-plus", "Qwen Plus", DialectQwen, true, 131_072, 16_384),
 				m("qwen3-max", "Qwen3 Max", DialectQwen, true, 262_144, 32_768),
 				m("qwen3-coder-plus", "Qwen3 Coder Plus", DialectQwen, false, 262_144, 65_536),
@@ -126,7 +135,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 		{
 			ID: "dashscope-responses", Label: "Qwen 百炼 · OpenAI Responses", Protocol: "openai_responses",
 			BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", AuthStyle: "bearer",
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				mc("qwen-plus", "Qwen Plus", true, 131_072, 16_384),
 				mc("qwen3-max", "Qwen3 Max", true, 262_144, 32_768),
 			},
@@ -134,7 +143,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 		{
 			ID: "dashscope-messages", Label: "Qwen 百炼 · Anthropic Messages", Protocol: "anthropic",
 			BaseURL: "https://dashscope.aliyuncs.com/apps/anthropic", AuthStyle: "x_api_key",
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				mc("qwen3-max", "Qwen3 Max", true, 262_144, 32_768),
 				mc("qwen3-coder-plus", "Qwen3 Coder Plus", true, 262_144, 65_536),
 			},
@@ -143,7 +152,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 			ID: "zhipu-chat", Label: "智谱 GLM · OpenAI Chat", Protocol: "openai",
 			BaseURL: "https://open.bigmodel.cn/api/paas/v4", AuthStyle: "bearer",
 			DefaultDialect: DialectGLM,
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				m("glm-4.6", "GLM-4.6", DialectGLM, true, 200_000, 16_384),
 				m("glm-4.5-air", "GLM-4.5 Air", DialectGLM, true, 128_000, 16_384),
 			},
@@ -151,7 +160,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 		{
 			ID: "zhipu-messages", Label: "智谱 GLM · Anthropic Messages", Protocol: "anthropic",
 			BaseURL: "https://open.bigmodel.cn/api/anthropic", AuthStyle: "x_api_key",
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				mc("glm-4.6", "GLM-4.6", true, 200_000, 16_384),
 				mc("glm-4.5-air", "GLM-4.5 Air", true, 128_000, 16_384),
 			},
@@ -161,14 +170,14 @@ func LLMProviderPresets() []LLMProviderPreset {
 			ID: "volcengine-chat", Label: "豆包 方舟 · OpenAI Chat", Protocol: "openai",
 			BaseURL: "https://ark.cn-beijing.volces.com/api/v3", AuthStyle: "bearer",
 			DefaultDialect: DialectDeepSeek,
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				m("doubao-seed-1-6-250615", "Doubao Seed 1.6", DialectDeepSeek, true, 256_000, 16_384),
 			},
 		},
 		{
 			ID: "volcengine-responses", Label: "豆包 方舟 · OpenAI Responses", Protocol: "openai_responses",
 			BaseURL: "https://ark.cn-beijing.volces.com/api/v3", AuthStyle: "bearer",
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				mc("doubao-seed-1-6-250615", "Doubao Seed 1.6", true, 256_000, 16_384),
 			},
 		},
@@ -176,14 +185,14 @@ func LLMProviderPresets() []LLMProviderPreset {
 			ID: "minimax-chat", Label: "MiniMax · OpenAI Chat", Protocol: "openai",
 			BaseURL: "https://api.minimaxi.com/v1", AuthStyle: "bearer",
 			DefaultDialect: DialectMiniMax,
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				m("MiniMax-M2", "MiniMax M2", DialectMiniMax, true, 204_800, 8_192),
 			},
 		},
 		{
 			ID: "minimax-messages", Label: "MiniMax · Anthropic Messages", Protocol: "anthropic",
 			BaseURL: "https://api.minimaxi.com/anthropic", AuthStyle: "x_api_key",
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				mc("MiniMax-M2", "MiniMax M2", true, 204_800, 8_192),
 			},
 		},
@@ -193,7 +202,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 			ID: "siliconflow-chat", Label: "硅基流动 · OpenAI Chat", Protocol: "openai",
 			BaseURL: "https://api.siliconflow.cn/v1", AuthStyle: "bearer",
 			DefaultDialect: DialectOpenAI,
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				m("deepseek-ai/DeepSeek-V3.2-Exp", "DeepSeek V3.2 Exp", DialectDeepSeek, true, 128_000, 8_192),
 				m("Qwen/Qwen3-8B", "Qwen3 8B", DialectQwen, false, 131_072, 8_192),
 			},
@@ -202,7 +211,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 			ID: "openrouter-chat", Label: "OpenRouter · OpenAI Chat", Protocol: "openai",
 			BaseURL: "https://openrouter.ai/api/v1", AuthStyle: "bearer",
 			DefaultDialect: DialectOpenAI,
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				m("openai/gpt-5-mini", "GPT-5 Mini", DialectOpenAI, true, 400_000, 128_000),
 				m("deepseek/deepseek-chat-v3.1", "DeepSeek Chat V3.1", DialectDeepSeek, false, 128_000, 8_192),
 				m("anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5", DialectOpenAI, false, 200_000, 64_000),
@@ -212,7 +221,7 @@ func LLMProviderPresets() []LLMProviderPreset {
 			ID: "ollama-chat", Label: "Ollama · OpenAI Chat", Protocol: "openai",
 			BaseURL: "http://127.0.0.1:11434/v1", AuthStyle: "bearer",
 			DefaultDialect: DialectOpenAI,
-			Models: []LLMModel{
+			Models: []LLMPresetModel{
 				m("llama3.2", "Llama 3.2", DialectOpenAI, true, 128_000, 4_096),
 				m("qwen3:8b", "Qwen3 8B", DialectQwen, false, 131_072, 8_192),
 			},
@@ -241,8 +250,12 @@ func ProfileFromPreset(presetID, instanceID string) (LLMProfile, bool) {
 		return LLMProfile{}, false
 	}
 	id := FirstNonEmpty(instanceID, preset.ID)
-	models := make([]LLMModel, len(preset.Models))
-	copy(models, preset.Models)
+	models := make([]LLMModel, 0, len(preset.Models))
+	for _, m := range preset.Models {
+		models = append(models, LLMModel{
+			ID: m.ID, Label: m.Label, Enabled: m.Enabled, ReasoningDialect: m.ReasoningDialect,
+		})
+	}
 	return LLMProfile{
 		ID:             id,
 		Label:          preset.Label,

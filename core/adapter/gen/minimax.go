@@ -3,9 +3,12 @@ package gen
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -201,36 +204,22 @@ func (p *MiniMaxProvider) CreateImage(ctx context.Context, body map[string]any) 
 	return taskEnvelope(tid, "queued", "image", nil), nil
 }
 
-func (p *MiniMaxProvider) CreateVideo(ctx context.Context, body map[string]any) (map[string]any, error) {
-	return p.submitVideo(ctx, body)
-}
-
-func (p *MiniMaxProvider) EditVideo(ctx context.Context, body map[string]any) (map[string]any, error) {
-	return p.submitVideo(ctx, body)
-}
-
-func (p *MiniMaxProvider) submitVideo(ctx context.Context, body map[string]any) (map[string]any, error) {
+// CreateOmniVideo submits a typed ShotGroup job to MiniMax H3 via the official
+// V2 multimodal content[] endpoint. H3 does not promise native multishot, so
+// only reference_group groups (single-shot or short reference-constrained) are
+// accepted — enforced by OmniVideoRequest.Validate before reaching here.
+func (p *MiniMaxProvider) CreateOmniVideo(ctx context.Context, req port.OmniVideoRequest) (*port.OmniTask, error) {
 	if p.apiKey == "" {
 		return nil, fmt.Errorf("minimax API key not configured")
 	}
-	req, err := ParseVideoRequest(body)
-	if err != nil {
+	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	model := first(req.Model, p.model)
-	protocol := filmProtocolFromBody(body)
-	if protocol == "" {
-		return nil, fmt.Errorf("minimax video model %q missing film_protocol (set providers.video_model_params)", model)
+	model := bareOmniModel(req.ModelProfile)
+	if !strings.HasPrefix(strings.ToLower(model), "minimax-h3") {
+		return nil, fmt.Errorf("minimax adapter only implements H3 (got %q); 该模型不符合 v4 原生多镜头生产契约", model)
 	}
-	if protocol != "minimax_h3_content" {
-		return nil, fmt.Errorf("minimax adapter only supports protocol minimax_h3_content (got %q for %s)", protocol, model)
-	}
-	if modes, ok := body["film_modes"].([]string); ok && len(modes) > 0 {
-		if err := AssertVideoModeSupported(map[string]any{"modes": modes}, DeriveVideoMode(req)); err != nil {
-			return nil, err
-		}
-	}
-	payload, err := buildMiniMaxH3VideoPayload(model, req, p.resolveMediaURL)
+	payload, err := buildMiniMaxH3OmniPayload(model, req, p.resolveMediaURL)
 	if err != nil {
 		return nil, err
 	}
@@ -245,79 +234,151 @@ func (p *MiniMaxProvider) submitVideo(ctx context.Context, body map[string]any) 
 	p.mu.Lock()
 	p.h3Task[id] = true
 	p.mu.Unlock()
-	return taskEnvelope(id, "queued", "video", nil), nil
+	return &port.OmniTask{ID: id, Status: "queued", Kind: "video", Raw: m}, nil
 }
 
-func buildMiniMaxH3VideoPayload(model string, req port.VideoRequest, resolve func(string) string) (map[string]any, error) {
-	content := make([]map[string]any, 0, 8)
-	if req.Prompt != "" {
-		content = append(content, map[string]any{"type": "text", "text": req.Prompt})
+// GetOmniTask polls the V2 task in typed form.
+func (p *MiniMaxProvider) GetOmniTask(ctx context.Context, taskID string) (*port.OmniTask, error) {
+	m, err := p.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
 	}
-	switch DeriveVideoMode(req) {
-	case port.VideoModeT2V:
-		// text only
-	case port.VideoModeI2V:
-		u := resolve(req.FirstFrame)
-		if u == "" {
-			return nil, fmt.Errorf("minimax i2v requires first_frame url")
-		}
-		content = append(content, map[string]any{
-			"type": "image_url", "image_url": map[string]any{"url": u}, "role": "first_frame",
-		})
-	case port.VideoModeFLF:
-		fu, lu := resolve(req.FirstFrame), resolve(req.LastFrame)
-		content = append(content,
-			map[string]any{"type": "image_url", "image_url": map[string]any{"url": fu}, "role": "first_frame"},
-			map[string]any{"type": "image_url", "image_url": map[string]any{"url": lu}, "role": "last_frame"},
-		)
-	case port.VideoModeR2V:
-		for _, id := range filterNonEmptyURLs(req.ReferenceImages) {
-			content = append(content, map[string]any{
-				"type": "image_url", "image_url": map[string]any{"url": resolve(id)}, "role": "reference_image",
-			})
-		}
-		for _, id := range filterNonEmptyURLs(req.ReferenceVideos) {
-			content = append(content, map[string]any{
-				"type": "video_url", "video_url": map[string]any{"url": resolve(id)}, "role": "reference_video",
-			})
-		}
-		if len(content) < 2 { // text + at least one ref
-			return nil, fmt.Errorf("minimax r2v requires reference images/videos")
-		}
-	case port.VideoModeV2V:
-		nVid := 0
-		for _, id := range filterNonEmptyURLs(req.ReferenceVideos) {
-			content = append(content, map[string]any{
-				"type": "video_url", "video_url": map[string]any{"url": resolve(id)}, "role": "reference_video",
-			})
-			nVid++
-		}
-		for _, id := range filterNonEmptyURLs(req.ReferenceImages) {
-			content = append(content, map[string]any{
-				"type": "image_url", "image_url": map[string]any{"url": resolve(id)}, "role": "reference_image",
-			})
-		}
-		if nVid == 0 {
-			return nil, fmt.Errorf("minimax v2v requires reference video")
-		}
-	default:
-		return nil, fmt.Errorf("minimax unsupported media slot combination")
+	return omniTaskFromEnvelope(m), nil
+}
+
+// CreateAudio submits a typed TTS job (voice comes from the versioned registry).
+func (p *MiniMaxProvider) CreateAudio(ctx context.Context, req port.AudioRequest) (*port.OmniTask, error) {
+	if p.apiKey == "" {
+		return nil, fmt.Errorf("minimax API key not configured")
 	}
-	if len(content) == 0 {
-		return nil, fmt.Errorf("minimax video content empty")
+	if err := req.Validate(); err != nil {
+		return nil, err
 	}
 	payload := map[string]any{
-		"model":   model,
-		"content": content,
+		"model": req.Model,
+		"text":  req.Text,
+		"voice_setting": map[string]any{
+			"voice_id": req.Voice,
+			"speed":    firstFloat(req.Speed, 1),
+		},
+		"audio_setting": map[string]any{
+			"format":      first(req.Format, "mp3"),
+			"sample_rate": 32000,
+		},
 	}
-	if req.DurationSec > 0 {
-		payload["duration"] = int(req.DurationSec)
+	if req.Emotion != "" {
+		payload["voice_setting"].(map[string]any)["emotion"] = req.Emotion
 	}
-	if res := first(req.Resolution, dashVideoResolution(req.Size)); res != "" {
+	m, err := p.postJSON(ctx, "/v1/t2a_v2", payload)
+	if err != nil {
+		return nil, err
+	}
+	// t2a_v2 returns audio inline (hex) — cache it as a completed local task.
+	tid := fmt.Sprintf("tts_%d", time.Now().UnixNano())
+	if data, ok := m["data"].(map[string]any); ok {
+		if audioHex := strVal(data["audio"]); audioHex != "" {
+			uri := "data:audio/mpeg;base64," + hexToBase64(audioHex)
+			p.mu.Lock()
+			p.files[tid] = uri
+			p.mu.Unlock()
+			return &port.OmniTask{
+				ID: tid, Status: "completed", Kind: "audio",
+				ProviderAssetIDs: []string{uri}, Raw: m,
+			}, nil
+		}
+	}
+	if id := first(strVal(m["task_id"]), nestedOrFlatID(m)); id != "" {
+		return &port.OmniTask{ID: id, Status: "queued", Kind: "audio", Raw: m}, nil
+	}
+	return nil, fmt.Errorf("minimax TTS response missing audio data: %v", m)
+}
+
+func hexToBase64(hexStr string) string {
+	raw, err := hex.DecodeString(strings.TrimSpace(hexStr))
+	if err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+func firstFloat(v, fallback float64) float64 {
+	if v > 0 {
+		return v
+	}
+	return fallback
+}
+
+// buildMiniMaxH3OmniPayload maps the typed group onto H3 content[].
+// Only verified ordinary reference roles are emitted. Controlled start/end
+// frames and source-video extension fail until their protocol is verified.
+func buildMiniMaxH3OmniPayload(model string, req port.OmniVideoRequest, resolve func(string) string) (map[string]any, error) {
+	prompt := strings.TrimSpace(req.ScenePrompt)
+	if prompt == "" {
+		return nil, fmt.Errorf("minimax H3 requires scene_prompt")
+	}
+	if np := strings.TrimSpace(req.NegativePrompt); np != "" {
+		prompt += "\nAvoid: " + np
+	}
+	content := []map[string]any{{"type": "text", "text": prompt}}
+	nImage, nVideo, nAudio := 0, 0, 0
+	for _, ref := range req.References {
+		switch ref.Role {
+		case "start_frame", "end_frame":
+			return nil, fmt.Errorf("minimax H3 %s mapping is not verified in this adapter; use reference_group only for ordinary references", ref.Role)
+		case "source_video":
+			return nil, fmt.Errorf("minimax H3 source_video extension mapping is not verified in this adapter; source_video cannot be sent as reference_video")
+		}
+		url := resolve(ref.AssetRef)
+		if url == "" {
+			return nil, fmt.Errorf("minimax H3 reference %q not staged", ref.AssetRef)
+		}
+		switch ref.Kind {
+		case "image":
+			nImage++
+			content = append(content, map[string]any{
+				"type": "image_url", "image_url": map[string]any{"url": url}, "role": "reference_image",
+			})
+		case "video":
+			nVideo++
+			content = append(content, map[string]any{
+				"type": "video_url", "video_url": map[string]any{"url": url}, "role": "reference_video",
+			})
+		case "audio":
+			nAudio++
+			content = append(content, map[string]any{
+				"type": "audio_url", "audio_url": map[string]any{"url": url}, "role": "reference_audio",
+			})
+		default:
+			return nil, fmt.Errorf("minimax H3 unsupported reference kind %q", ref.Kind)
+		}
+	}
+	if nImage > 9 || nVideo > 3 || nAudio > 3 {
+		return nil, fmt.Errorf("minimax H3 reference limits exceeded (images %d/9, videos %d/3, audios %d/3); split the group explicitly", nImage, nVideo, nAudio)
+	}
+	duration := int(math.Round(req.DurationSec))
+	if duration < 4 || duration > 15 {
+		return nil, fmt.Errorf("minimax H3 duration %ds out of range 4–15; adjust the ShotGroup split", duration)
+	}
+	payload := map[string]any{
+		"model":          model,
+		"content":        content,
+		"duration":       duration,
+		"generate_audio": req.GenerateAudio,
+	}
+	res := strings.ToUpper(strings.TrimSpace(req.Resolution))
+	if res == "" {
+		res = "768P"
+	}
+	switch res {
+	case "480P", "768P", "2K":
 		payload["resolution"] = res
+	default:
+		return nil, fmt.Errorf("minimax H3 unsupported resolution %q (480P/768P/2K)", req.Resolution)
 	}
-	if req.Ratio != "" {
-		payload["ratio"] = req.Ratio
+	if len(req.References) > 0 {
+		payload["ratio"] = "adaptive"
+	} else {
+		payload["ratio"] = "16:9" // t2v requires a concrete ratio
 	}
 	return payload, nil
 }
@@ -326,35 +387,15 @@ func (p *MiniMaxProvider) GetTask(ctx context.Context, taskID string) (map[strin
 	p.mu.Lock()
 	if u, ok := p.files[taskID]; ok {
 		p.mu.Unlock()
-		return taskEnvelope(taskID, "completed", "image", map[string]any{"asset_ids": []string{u}}), nil
-	}
-	isH3 := p.h3Task[taskID]
-	p.mu.Unlock()
-
-	if isH3 {
-		return p.getH3Task(ctx, taskID)
-	}
-	// Try H3 query first (in case process restarted); fall back to v1.
-	if out, err := p.getH3Task(ctx, taskID); err == nil {
-		return out, nil
-	}
-	m, err := p.getJSON(ctx, "/v1/query/video_generation?task_id="+taskID)
-	if err != nil {
-		return nil, err
-	}
-	status := mapArkStatus(strVal(m["status"]))
-	out := taskEnvelope(taskID, status, "video", nil)
-	if status == "completed" {
-		fileID := strVal(m["file_id"])
-		if fileID == "" {
-			return nil, fmt.Errorf("minimax completed task missing file_id")
+		kind := "image"
+		if strings.HasPrefix(u, "data:audio") {
+			kind = "audio"
 		}
-		p.mu.Lock()
-		p.files[taskID] = fileID
-		p.mu.Unlock()
-		out["asset_ids"] = []string{fileID}
+		return taskEnvelope(taskID, "completed", kind, map[string]any{"asset_ids": []string{u}}), nil
 	}
-	return out, nil
+	p.mu.Unlock()
+	// v4 video tasks are H3 V2 only; legacy v1 Hailuo query is removed.
+	return p.getH3Task(ctx, taskID)
 }
 
 func (p *MiniMaxProvider) getH3Task(ctx context.Context, taskID string) (map[string]any, error) {
@@ -399,14 +440,16 @@ func mapMiniMaxH3Status(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "succeeded", "success", "completed":
 		return "completed"
-	case "failed", "cancelled", "canceled", "error":
+	case "failed", "error":
 		return "failed"
+	case "cancelled", "canceled":
+		return "cancelled"
 	case "queueing", "queued", "pending":
 		return "queued"
 	case "preparing", "processing", "running":
 		return "running"
 	default:
-		return mapArkStatus(s)
+		return mapVendorTaskStatus(s)
 	}
 }
 

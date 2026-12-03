@@ -23,9 +23,9 @@ type App struct {
 	Assets     port.AssetStore
 	Projects   port.ProjectStore
 	Series     port.SeriesStore
-	Characters port.CharacterLibraryStore
-	Scenes     port.SceneLibraryStore
 	Activity   port.ActivityStore
+	ModelCalls port.ModelCallStore
+	V4         port.V4Store
 	Gen        port.GenerationProvider
 	LLM        port.LLMProvider
 }
@@ -40,6 +40,12 @@ func (a *App) llm() port.LLMProvider {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.LLM
+}
+
+func (a *App) loggedLLM(projectID, operation string) port.LLMProvider {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return &loggedLLMProvider{inner: a.LLM, app: a, projectID: projectID, operation: operation}
 }
 
 func NewRouter(app *App) *gin.Engine {
@@ -61,8 +67,12 @@ func NewRouter(app *App) *gin.Engine {
 	app.registerProviders(r)
 	app.registerProjects(r)
 	app.registerSeries(r)
-	app.registerLibrary(r)
+	app.registerNovelAdaptations(r)
+	app.registerProductions(r)
+	app.registerMedia(r)
 	app.registerScriptParse(r)
+	r.GET("/api/model-logs", app.listModelCalls)
+	r.GET("/api/model-logs/:call_id", app.getModelCall)
 	app.registerSettings(r)
 	app.registerMakeSettingsProxy(r)
 
@@ -99,6 +109,10 @@ func fail(c *gin.Context, status int, err error) {
 
 func failStore(c *gin.Context, err error) {
 	if isRevisionConflict(err) {
+		fail(c, http.StatusConflict, err)
+		return
+	}
+	if errors.Is(err, port.ErrIncompatibleLegacy) {
 		fail(c, http.StatusConflict, err)
 		return
 	}

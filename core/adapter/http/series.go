@@ -53,7 +53,7 @@ func (a *App) createSeries(c *gin.Context) {
 	_ = c.ShouldBindJSON(&body)
 	row, err := a.Series.Create(body.Title, body.State)
 	if err != nil {
-		fail(c, 500, err)
+		failStore(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, row)
@@ -154,15 +154,34 @@ func (a *App) createSeriesEpisode(c *gin.Context) {
 		c.JSON(404, gin.H{"detail": "series not found"})
 		return
 	}
+	if series.Incompatible {
+		failStore(c, port.NewIncompatibleError("series", sid))
+		return
+	}
 	var body struct {
 		Title         string         `json:"title"`
+		SeasonNumber  int            `json:"season_number"`
 		EpisodeNumber int            `json:"episode_number"`
 		State         map[string]any `json:"state"`
 	}
 	_ = c.ShouldBindJSON(&body)
+	seasonNum := body.SeasonNumber
+	if seasonNum < 1 {
+		if v, ok := body.State["season_number"]; ok {
+			switch n := v.(type) {
+			case float64:
+				seasonNum = int(n)
+			case int:
+				seasonNum = n
+			}
+		}
+	}
+	if seasonNum < 1 {
+		seasonNum = 1
+	}
 	num := body.EpisodeNumber
 	if num < 1 {
-		num, err = a.Series.NextEpisodeNumber(sid)
+		num, err = a.Series.NextEpisodeNumber(sid, seasonNum)
 		if err != nil {
 			fail(c, 500, err)
 			return
@@ -172,58 +191,25 @@ func (a *App) createSeriesEpisode(c *gin.Context) {
 	if title == "" {
 		title = fmt.Sprintf("第 %d 集", num)
 	}
-	state := body.State
-	if state == nil {
-		state = map[string]any{}
-	}
-	state["series_id"] = sid
-	state["episode_number"] = num
-	if _, ok := state["title"]; !ok {
-		state["title"] = title
-	}
-	// New episode inherits series defaults but starts empty for script/shots.
-	if chars, ok := series.State["characters"]; ok && state["characters"] == nil {
-		state["characters"] = []any{}
-		_ = chars // characters live on series; episode uses variants
-	}
-	if scenes, ok := series.State["scenes"]; ok && state["scenes"] == nil {
-		state["scenes"] = []any{}
-		_ = scenes
-	}
-	if style, ok := series.State["style_anchor"]; ok {
-		if _, exists := state["style_anchor"]; !exists {
-			state["style_anchor"] = style
-		}
-	}
-	for _, key := range []string{"keyframe_model", "segment_video_model", "segment_duration_sec", "overlap_frames", "chain_mode", "output_size", "target_duration_sec"} {
-		if v, ok := series.State[key]; ok {
-			if _, exists := state[key]; !exists {
-				state[key] = v
-			}
-		}
-	}
-	state["shots"] = []any{}
-	delete(state, "script_text")
-	delete(state, "chapter_text")
-	delete(state, "brief")
-	delete(state, "chapter_analysis")
-	delete(state, "final_asset_id")
-	if state["character_variants"] == nil {
-		state["character_variants"] = map[string]any{}
-	}
-	if state["scene_variants"] == nil {
-		state["scene_variants"] = map[string]any{}
+	// v4 episode shells carry index/pointer fields only. Content (script,
+	// shots, entities, takes, EDL) lives in artifacts/v4 files keyed by refs.
+	state := map[string]any{
+		"version":        port.V4SchemaVersion,
+		"series_id":      sid,
+		"season_number":  seasonNum,
+		"episode_number": num,
+		"title":          title,
 	}
 
 	project, err := a.Projects.Create(title, state)
 	if err != nil {
-		fail(c, 500, err)
+		failStore(c, err)
 		return
 	}
-	ep, err := a.Series.AddEpisode(sid, project.ID, title, num)
+	ep, err := a.Series.AddEpisode(sid, project.ID, title, seasonNum, num)
 	if err != nil {
 		_, _ = a.Projects.Delete(project.ID)
-		fail(c, 500, err)
+		failStore(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{
@@ -288,6 +274,10 @@ func (a *App) convertProjectToSeries(c *gin.Context) {
 		c.JSON(404, gin.H{"detail": "long video project not found"})
 		return
 	}
+	if project.Incompatible {
+		failStore(c, port.NewIncompatibleError("project", pid))
+		return
+	}
 	if existing, _, _ := a.Series.FindSeriesByEpisode(pid); existing != nil {
 		c.JSON(409, gin.H{"detail": "project already belongs to a series", "series_id": existing.ID})
 		return
@@ -300,46 +290,32 @@ func (a *App) convertProjectToSeries(c *gin.Context) {
 	if title == "" {
 		title = project.Title
 	}
-	seriesState := map[string]any{
-		"version":      1,
-		"characters":   project.State["characters"],
-		"scenes":       project.State["scenes"],
-		"style_anchor": project.State["style_anchor"],
-	}
-	for _, key := range []string{"keyframe_model", "segment_video_model", "segment_duration_sec", "overlap_frames", "chain_mode", "output_size", "target_duration_sec"} {
-		if v, ok := project.State[key]; ok {
-			seriesState[key] = v
-		}
-	}
-	series, err := a.Series.Create(title, seriesState)
+	// v4 series shells carry seasons and pointers only; entities live in
+	// artifacts/v4 files. Legacy roster/model fields are not migrated.
+	series, err := a.Series.Create(title, map[string]any{"version": port.V4SchemaVersion})
 	if err != nil {
-		fail(c, 500, err)
+		failStore(c, err)
 		return
 	}
 	nextState := project.State
 	if nextState == nil {
 		nextState = map[string]any{}
 	}
+	nextState["version"] = port.V4SchemaVersion
 	nextState["series_id"] = series.ID
+	nextState["season_number"] = 1
 	nextState["episode_number"] = 1
-	if nextState["character_variants"] == nil {
-		nextState["character_variants"] = map[string]any{}
-	}
-	if nextState["scene_variants"] == nil {
-		nextState["scene_variants"] = map[string]any{}
-	}
-	// Keep episode-local roster copies for backward compatibility; effective roster prefers series.
 	updated, err := a.Projects.Update(pid, nil, nextState)
 	if err != nil {
 		_, _ = a.Series.Delete(series.ID)
-		fail(c, 500, err)
+		failStore(c, err)
 		return
 	}
 	epTitle := project.Title
 	if epTitle == "" {
 		epTitle = "第 1 集"
 	}
-	ep, err := a.Series.AddEpisode(series.ID, pid, epTitle, 1)
+	ep, err := a.Series.AddEpisode(series.ID, pid, epTitle, 1, 1)
 	if err != nil {
 		fail(c, 500, err)
 		return

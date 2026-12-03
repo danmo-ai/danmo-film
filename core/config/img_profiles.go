@@ -6,7 +6,8 @@ import (
 )
 
 // KnownImageVendors are Image Provider presets (adapter kinds).
-var KnownImageVendors = []string{"danmo-make", "volcengine", "dashscope", "minimax", "openai"}
+// Images only create versioned entity reference assets; legacy volcengine removed.
+var KnownImageVendors = []string{"danmo-make", "dashscope", "minimax", "openai"}
 
 // ImageProfile is one image provider instance (same shape as GenProfile / LLM).
 type ImageProfile = GenProfile
@@ -14,8 +15,6 @@ type ImageProfile = GenProfile
 // ImageVendorLabel returns a short default display name for an image preset.
 func ImageVendorLabel(id string) string {
 	switch NormalizeImageVendorID(id) {
-	case "volcengine":
-		return "火山引擎"
 	case "dashscope":
 		return "阿里云"
 	case "minimax":
@@ -34,8 +33,6 @@ func ImageVendorDefaultBaseURL(vendor string) string {
 	switch NormalizeImageVendorID(vendor) {
 	case "danmo-make":
 		return "http://127.0.0.1:7800"
-	case "volcengine":
-		return "https://ark.cn-beijing.volces.com"
 	case "dashscope":
 		return "https://dashscope.aliyuncs.com"
 	case "minimax":
@@ -58,48 +55,31 @@ func IsKnownImageVendor(id string) bool {
 	return false
 }
 
-// NormalizeImageVendorID maps aliases to a known image vendor preset id.
 func NormalizeImageVendorID(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	switch s {
-	case "volcengine", "bytedance", "seedream", "ark", "火山引擎":
-		return "volcengine"
-	case "dashscope", "alibaba", "ali", "wanxiang", "wanx", "阿里云":
+	case "dashscope":
 		return "dashscope"
-	case "minimax", "hailuo", "minimax hailuo":
+	case "minimax":
 		return "minimax"
-	case "danmo-make", "make", "danqing", "danmo make":
+	case "danmo-make":
 		return "danmo-make"
-	case "openai", "dall-e", "dalle", "gpt-image":
+	case "openai":
 		return "openai"
 	default:
-		return strings.TrimSpace(raw)
+		return ""
 	}
 }
 
 // ImageProfiles returns configured image provider instances.
 func ImageProfiles(s Settings) []ImageProfile {
-	raw := s.Map("providers")["image_profiles"]
-	if profiles, ok := parseImageProfileObjects(raw); ok && len(profiles) > 0 {
-		return profiles
-	}
-	return nil
+	return parseImageProfileObjects(s.Map("providers")["image_profiles"])
 }
 
-func parseImageProfileObjects(raw any) ([]ImageProfile, bool) {
+func parseImageProfileObjects(raw any) []ImageProfile {
 	arr, ok := raw.([]any)
-	if !ok || len(arr) == 0 {
-		return nil, false
-	}
-	hasObj := false
-	for _, v := range arr {
-		if _, ok := v.(map[string]any); ok {
-			hasObj = true
-			break
-		}
-	}
-	if !hasObj {
-		return nil, false
+	if !ok {
+		return nil
 	}
 	out := make([]ImageProfile, 0, len(arr))
 	seen := map[string]bool{}
@@ -109,44 +89,35 @@ func parseImageProfileObjects(raw any) ([]ImageProfile, bool) {
 			continue
 		}
 		p := parseImageProfileMap(m)
-		if p.ID == "" || seen[p.ID] {
-			continue
-		}
-		if !IsKnownImageVendor(p.Vendor) {
+		if p.ID == "" || seen[p.ID] || !IsKnownImageVendor(p.Vendor) {
 			continue
 		}
 		seen[p.ID] = true
 		out = append(out, p)
 	}
-	return out, len(out) > 0
+	return out
 }
 
 func parseImageProfileMap(m map[string]any) ImageProfile {
 	id := strings.TrimSpace(strAny(m["id"]))
-	vendor := NormalizeImageVendorID(FirstNonEmpty(strAny(m["vendor"]), strAny(m["preset_id"]), id))
+	vendor := NormalizeImageVendorID(strAny(m["vendor"]))
 	label := strings.TrimSpace(strAny(m["label"]))
 	if label == "" {
 		label = ImageVendorLabel(vendor)
 	}
-	p := ImageProfile{
+	baseURL := strings.TrimSpace(strAny(m["base_url"]))
+	if baseURL == "" {
+		baseURL = ImageVendorDefaultBaseURL(vendor)
+	}
+	return ImageProfile{
 		ID:      id,
 		Label:   label,
 		Vendor:  vendor,
-		BaseURL: strings.TrimSpace(strAny(m["base_url"])),
+		BaseURL: baseURL,
 		APIKey:  SanitizeAPIKey(strAny(m["api_key"])),
 		Enabled: boolAny(m["enabled"], true),
 		Models:  parseGenModels(m),
 	}
-	if p.BaseURL == "" {
-		p.BaseURL = ImageVendorDefaultBaseURL(vendor)
-	}
-	if len(p.Models) == 0 {
-		legacy := strings.TrimSpace(strAny(m["model"]))
-		if legacy != "" {
-			p.Models = []GenModel{{ID: legacy, Label: legacy, Enabled: true}}
-		}
-	}
-	return p
 }
 
 // FindImageProfile returns an image profile by instance id.
@@ -206,21 +177,6 @@ func DefaultImageModelID(s Settings) string {
 				return m.Ref
 			}
 		}
-		if !strings.Contains(def, "/") {
-			var hit string
-			for _, m := range enabled {
-				if m.ID == def {
-					if hit != "" && hit != m.Ref {
-						hit = ""
-						break
-					}
-					hit = m.Ref
-				}
-			}
-			if hit != "" {
-				return hit
-			}
-		}
 	}
 	if len(enabled) > 0 {
 		return enabled[0].Ref
@@ -239,25 +195,7 @@ func FindImageVendorForModel(s Settings, ref string) (GenVendor, string, error) 
 	}
 	providerID, modelID, err := ParseLLMModelRef(ref)
 	if err != nil {
-		if !strings.Contains(ref, "/") {
-			var matchProvider, matchModel string
-			hits := 0
-			for _, m := range ListEnabledImageModels(s) {
-				if m.ID == ref {
-					hits++
-					matchProvider, matchModel = m.ProviderID, m.ID
-				}
-			}
-			if hits == 1 {
-				providerID, modelID = matchProvider, matchModel
-			} else if hits > 1 {
-				return GenVendor{}, "", fmt.Errorf("ambiguous bare model %q; use provider_id/model_id", ref)
-			} else {
-				return GenVendor{}, "", err
-			}
-		} else {
-			return GenVendor{}, "", err
-		}
+		return GenVendor{}, "", err
 	}
 	p, ok := FindImageProfile(s, providerID)
 	if !ok {

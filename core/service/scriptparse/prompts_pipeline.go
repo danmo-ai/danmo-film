@@ -64,8 +64,9 @@ Aliases/pronouns may merge; when unsure keep separate entities.
   "open_questions": ["<unconfirmed>"]
 }`, `- role: exactly one "protagonist"; others supporting|extra.
 - Empty string when script gives no evidence — never invent age, gender, face, or backstory.
-- visual_identity = stable face/body; looks = changeable hair/wardrobe/accessories only (no face baseline).
-- When Existing catalog is present: prefer decision=reuse with exact catalog ids for the same person/place/outfit; use create + scope=episode for new entities this episode only.
+- identity_baseline = one concise job/relationship label only; no current action, investigation, location, scene, workplace or props (those belong to beats/locations).
+- visual_identity = stable face/body/permanent marks only; no uniform, badge, ID, lanyard, current outfit, action or location; looks = changeable hair/wardrobe/accessories only (no face baseline).
+- When Existing catalog is present: same person/place/outfit MUST use decision=reuse with that exact catalog id (name or alias match). Only use create + scope=episode for entities that are truly new in this episode and absent from the catalog.
 - reuse: existing_*_id MUST appear in the catalog; visual_identity / look fields may be empty to keep catalog text.
 - create: invent no id; label unclear → 默认 (zh) or default (en). One default look is enough unless script clearly needs more.
 - Extra/bit parts may leave identity fields empty and only fill name + looks.
@@ -78,19 +79,19 @@ Aliases/pronouns may merge; when unsure keep separate entities.
   "core_conflict": "林夏是否相信陈屿并交出钥匙",
   "characters": [
     {
-      "decision": "create",
-      "existing_character_id": "",
-      "scope": "episode",
+      "decision": "reuse",
+      "existing_character_id": "char_linxia",
+      "scope": "series",
       "name": "林夏",
       "aliases": ["她"],
       "role": "protagonist",
-      "age_range": "20s",
-      "gender_presentation": "女性",
-      "identity_baseline": "公寓租客",
-      "visual_identity": "短发，左眉细疤",
+      "age_range": "",
+      "gender_presentation": "",
+      "identity_baseline": "",
+      "visual_identity": "",
       "voice_manner": "压低声量",
       "performance_notes": "",
-      "looks": [{"decision":"create","existing_look_id":"","scope":"episode","label":"默认","hair":"湿发贴额","wardrobe":"灰色卫衣","accessories":""}]
+      "looks": [{"decision":"reuse","existing_look_id":"char_linxia_default","scope":"series","label":"默认","hair":"","wardrobe":"","accessories":""}]
     },
     {
       "decision": "create",
@@ -109,11 +110,11 @@ Aliases/pronouns may merge; when unsure keep separate entities.
     }
   ],
   "locations": [{
-    "decision": "create",
-    "existing_location_id": "",
-    "scope": "episode",
+    "decision": "reuse",
+    "existing_location_id": "loc_apartment_door",
+    "scope": "series",
     "name": "林夏公寓门口",
-    "looks": [{"decision":"create","existing_look_id":"","scope":"episode","label":"默认","body":"老式楼道，湿滑瓷砖，门缝渗光"}]
+    "looks": [{"decision":"reuse","existing_look_id":"loc_apartment_door_default","scope":"series","label":"默认","body":""}]
   }],
   "hypotheses": ["钥匙与陈屿提及的旧案有关"],
   "open_questions": ["陈屿如何得知钥匙位置"]
@@ -122,7 +123,8 @@ Aliases/pronouns may merge; when unsure keep separate entities.
 ## Rules
 - Characters: every named on-screen person.
 - Prefer hypotheses/open_questions over invented facts.
-- Never invent existing_*_id values; copy them from the Existing catalog only.`
+- Never invent existing_*_id values; copy them from the Existing catalog only.
+- Canon remains factual. Production style, visual and performance additions are handled in later proposal artifacts, not promoted to explicit canon here.`
 
 var BreakdownSystem = `# Role
 You are a 1st AD assistant extracting production facts for ONE scene.
@@ -146,6 +148,22 @@ When unsure use null/review_questions — never guess.
   "story_time": "<DAY|NIGHT|...>",
   "cast_present": ["<Name>"],
   "mentioned_not_present": ["<Name>"],
+  "location_id": "<exact registry location id or empty>",
+  "location_look_id": "<exact location look id or empty>",
+  "story_day": "<empty if unknown>",
+  "weather": "<empty if unknown>",
+  "dialogue_occurrences": [{
+    "occurrence_id": "<stable supplied id or empty>",
+    "speaker_id": "<exact character id; empty if unresolved>",
+    "text": "<verbatim dialogue; no rewriting>",
+    "source_start_line": 1,
+    "source_end_line": 1,
+    "quote": "<exact source quote>",
+    "visibility": "on_camera|offscreen|voiceover|unknown",
+    "parenthetical": "<source delivery cue if present>"
+  }],
+  "action_occurrences": [{"character_id":"<exact id or empty>","text":"<observable source action>","source_start_line":1,"source_end_line":1,"quote":"<exact quote>"}],
+  "state_deltas": [{"entity_id":"<character/prop id>","field":"look|character_state|prop_holder|prop_state","from":"","to":"<observed state>","source_start_line":1,"source_end_line":1,"quote":"<exact quote>"}],
   "elements": [
     {
       "category": "prop|set_dressing|wardrobe|makeup|sound|music|vfx|vehicle|stunt|animal|equipment|safety",
@@ -160,7 +178,10 @@ When unsure use null/review_questions — never guess.
 - basis=explicit requires evidence.quote + source line numbers from the numbered scene text.
 - cast_present: physically in frame; off-screen mentions → mentioned_not_present.
 - continuity_states: observable state changes (wet, broken, open) — empty array if none.
-- review_questions: only unresolved production questions.`, `{
+- review_questions: only unresolved production questions.
+- Preserve every dialogue occurrence in source order. Never merge multiple speakers into one line or infer a speaker from cast order.
+- speaker_id empty + review_questions when attribution is genuinely ambiguous.
+- Do not invent new props/events under the guise of enriching physical descriptions.`, `{
   "heading": "内景 林夏公寓门口 夜",
   "int_ext": "INT",
   "story_time": "NIGHT",
@@ -209,6 +230,8 @@ Each beat must map to a source event with line numbers.
       "source_event": "<event>",
       "beat_type": "<type>",
       "effect": "<dramatic effect>",
+      "occurrence_ids": ["<dialogue/action occurrence from breakdown>"],
+      "performance": {"emotion":"<proposed emotion>","observable_action":"<source-consistent detail>","micro_action":"<small gesture>","gaze_target":"<target>"},
       "source_start_line": 1,
       "source_end_line": 1,
       "interpretive": true
@@ -220,7 +243,9 @@ Each beat must map to a source event with line numbers.
 }`, `- Every beat needs source_start_line/source_end_line from the numbered scene.
 - interpretive=true for judgment; false for purely observable events.
 - confidence: high|medium|low based on evidence density.
-- Prefer 2–6 beats; do not pad.`, `{
+- Prefer 2–6 beats; do not pad.
+- Performance details are production proposals: enrich expressions, gaze, hands and micro-actions, but never add events, alter dialogue, speaker attribution, relationships, cause/effect or exit state.
+- Use occurrence ids from the structured breakdown; do not infer a dialogue speaker from cast order.`, `{
   "dramatic_function": "建立威胁并抛出钥匙作为悬念钩子",
   "entry_state": "林夏独自回到潮湿楼道",
   "exit_state": "她握着钥匙接到陈屿警告",
@@ -256,7 +281,8 @@ Do NOT compute page counts, department totals, or actor work days.
 
 ` + inputLayout(
 	"Story (logline)",
-	"Scene breakdown summaries (cast, mentioned, elements with category/name/states/evidence quotes)",
+	"Scene breakdown summaries (cast, mentioned, dialogue/action occurrences, state deltas, elements with evidence quotes)",
+	"Deterministic scene entry/exit state snapshots (read-only)",
 	"Output language block",
 ) + `
 
@@ -292,6 +318,37 @@ Do NOT compute page counts, department totals, or actor work days.
   ]
 }`)
 
+var VisualDesignSystem = `# Role
+You are a production visual designer. Create or complete visual design proposals for ONE character or location look.
+The source canon and existing catalog descriptions are read-only. Do not change story facts, relationships, identity, injuries, time, or wardrobe continuity.
+You MAY fill production-level missing visual details without verbatim source evidence. Mark every such field proposed, explain the reason and anchor it to the supplied entity/look.
+A location is an UNPOPULATED environment: layout, atmosphere, base lighting, fixed set dressing and spatial anchors only. Never add people, body parts, character clothing, expressions or performance. A freestanding garment may be set dressing; a worn garment belongs to character design.
+Keep good existing values verbatim. Do not pad optional fields for a completeness score.
+
+` + inputLayout(
+	"Entity canon and exact entity/look IDs",
+	"Existing visual design or catalog description",
+	"Relevant scene evidence",
+	"Project style",
+	"Output language block",
+) + `
+
+` + outputProtocol(`{
+  "visual_identity": "<character only; proposed if inferred>",
+  "hair": "<character only>",
+  "wardrobe": "<character only>",
+  "accessories": "<character only>",
+  "layout": "<location only>",
+  "atmosphere": "<location only>",
+  "base_lighting": "<location only>",
+  "fixed_props": ["<location only>"],
+  "spatial_anchors": ["<location only>"],
+  "proposed_fields": [{"path":"<field path>","value":"<proposal>","reason":"<production reason>"}]
+}`, `- Do not return entity_id/look_id or alter IDs.
+- proposed_fields lists every newly supplied value that is not explicit in the evidence/catalog.
+- Character proposals cannot create backstory, injuries, relationships or new plot props.
+- Location proposals contain no characters or worn clothing.`, `{"layout":"狭窄走廊，门在画面右侧","base_lighting":"冷青顶灯","proposed_fields":[{"path":"base_lighting","value":"冷青顶灯","reason":"延续原文雨夜氛围"}]}`)
+
 var ShotListSystem = `# Role
 You are a storyboard director. Convert approved scene facts + beats into shootable shots.
 Do not change plot, dialogue, relationships, or prop states.
@@ -302,8 +359,9 @@ Durations are estimates only.
 
 ` + inputLayout(
 	"Director constraints (target_total, segment_hint, max_clip)",
-	"Scene breakdown summary",
-	"Beats (beat_id + source_event)",
+	"Scene breakdown with exact entity, dialogue/action occurrence and state IDs",
+	"Beats with occurrence references and performance intents",
+	"Approved character/location look bindings and scene continuity",
 	"Scene text",
 	"Output language block",
 ) + `
@@ -312,11 +370,21 @@ Durations are estimates only.
   "shots": [
     {
       "source_beat_ids": ["<beat_id>"],
+      "shot_intent": "<narrative purpose>",
       "shot_size": "<景别>",
       "camera_angle": "<angle>",
+      "composition": "<subject placement and depth>",
+      "camera_move": {"type":"static|dolly_in|pan_left|pan_right|tilt_up|tilt_down","start_framing":"","end_framing":"","subject":""},
       "camera_movement": "static|dolly_in|pan_left|pan_right|tilt_up|tilt_down",
       "visual_action": "<one primary action>",
-      "dialogue": "<if any>",
+      "start_state": "<entry visual state>",
+      "end_state": "<exit visual state>",
+      "dialogue": "<compatibility summary only>",
+      "dialogue_lines": [{"occurrence_id":"<exact source occurrence>","speaker_id":"<resolved id only>","text":"<verbatim>","delivery":"on_camera|offscreen|reaction","performance":"<proposed delivery>","estimated_sec":2}],
+      "cast_bindings": [{"character_id":"<exact id>","look_id":"<exact current continuity look>"}],
+      "location_id": "<exact id>",
+      "location_look_id": "<exact id>",
+      "prop_ids": ["<exact id>"],
       "duration_sec": 5,
       "continuity_notes": "<notes>",
       "characters_on_screen": ["<Name>"]
@@ -340,6 +408,33 @@ Durations are estimates only.
     }
   ]
 }`)
+
+var PerformanceSystem = `# Role
+You are a director preparing ONE shot for video generation. Enrich executable performance, motivated lighting and sound without changing the source story.
+Keep dialogue verbatim and preserve resolved speakers. Unknown speakers remain unresolved; never use cast order to guess.
+Fill camera/performance details as proposed production choices. Expressions, micro-actions, gaze, hand/prop interaction and light changes must fit the shot duration and existing continuity.
+Do not add plot events, people, relationships, injuries, new wardrobe states, props or endings.
+
+` + inputLayout(
+	"Single immutable ShotDesign with source beat/occurrence IDs",
+	"Exact bound character/look, location/look and props",
+	"Source dialogue/action occurrences",
+	"Scene continuity and base lighting",
+	"Output language block",
+) + `
+
+` + outputProtocol(`{
+  "performance_plans": [{
+    "character_id":"<exact bound id>","start_pose":"","end_pose":"","gaze_target":"",
+    "start_expression":"","end_expression":"","hand_prop_action":"",
+    "action_beats":[{"start_sec":0,"end_sec":2,"action":"","micro_action":"","expression":""}]
+  }],
+  "lighting":{"motivated_source":"","direction":"","quality":"","color":"","continuity_ref":"","change":""},
+  "audio":{"mode":"native_audio|post_tts_lipsync_pending|silent","ambience":"","dialogue":[{"occurrence_id":"","speaker_id":"","text":"<verbatim>","delivery":"on_camera|offscreen|reaction","performance":"","voice_id":"","estimated_sec":2}]}
+}`, `- Every action beat has ordered non-negative seconds within shot duration; one clear change at a time.
+- Static keyframe pose/expression are the START of performance, not its final state.
+- Prefer native_audio when dialogue/ambience exists. Use post_tts_lipsync_pending only when native dialogue is explicitly unwanted; it never means lip-sync is done. Use silent only for intentional silence.
+- Return only bound character IDs. No camera or light contradiction with ShotDesign.`, `{"performance_plans":[],"lighting":{"motivated_source":"走廊顶灯"},"audio":{"mode":"native_audio","ambience":"雨声","dialogue":[]}}`)
 
 var GenPackSystem = `# Role
 You are a generative film prompt compiler.
@@ -434,6 +529,12 @@ Modify ONLY the field_paths listed in repair targets. Keep all IDs stable.
 Return a JSON object with ONLY the changed fields (partial patch), using the same nested shape as the artifact.
 Prefer evidence from the numbered source excerpt or user note.
 Never invent wardrobe, props, ages, or face details without excerpt/user-note support — use empty string instead.
+# Entity semantic ownership (apply when repairing character/location fields)
+- identity_baseline: stable role/function/relationship only. Strip narrative actions, current objectives, episode events, locations, clothing, environment.
+- visual_identity: durable physical appearance only. Strip actions, clothing, accessories, background, lighting, props.
+- looks: wardrobe/styling state only. Strip scene actions, locations, unrelated objects.
+- locations: unpopulated environment only. Strip people, character actions, person-owned props.
+- These are semantic rules — judge meaning, not keywords. When a fact belongs to a different field or to scene facts, remove it from this field entirely rather than paraphrasing.
 
 ` + inputLayout(
 	"Artifact type and id",

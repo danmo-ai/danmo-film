@@ -52,7 +52,7 @@ func (a *App) createProject(c *gin.Context) {
 	_ = c.ShouldBindJSON(&body)
 	row, err := a.Projects.Create(body.Title, body.State)
 	if err != nil {
-		fail(c, 500, err)
+		failStore(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, row)

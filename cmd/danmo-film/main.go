@@ -4,9 +4,9 @@ import (
 	"log"
 	"os"
 
-	llmadapt "github.com/danmo-ai/danmo-film/core/adapter/llm"
 	genadapt "github.com/danmo-ai/danmo-film/core/adapter/gen"
 	httpapi "github.com/danmo-ai/danmo-film/core/adapter/http"
+	llmadapt "github.com/danmo-ai/danmo-film/core/adapter/llm"
 	"github.com/danmo-ai/danmo-film/core/config"
 	"github.com/danmo-ai/danmo-film/core/runtimepaths"
 	"github.com/danmo-ai/danmo-film/core/store/sqlite"
@@ -37,9 +37,9 @@ func main() {
 		Assets:     sqlite.NewAssetStore(db, runtimepaths.FilmAssetsRoot()),
 		Projects:   sqlite.NewProjectStore(db),
 		Series:     sqlite.NewSeriesStore(db),
-		Characters: sqlite.NewCharacterLibraryStore(db),
-		Scenes:     sqlite.NewSceneLibraryStore(db),
 		Activity:   sqlite.NewActivityStore(db),
+		ModelCalls: sqlite.NewModelCallStore(db),
+		V4:         sqlite.NewV4Store(db),
 		Gen:        gen,
 		LLM:        llm,
 	}

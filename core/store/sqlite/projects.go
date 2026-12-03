@@ -17,29 +17,16 @@ func nowLocal() string { return time.Now().Format(time.RFC3339Nano) }
 func parseState(raw string) map[string]any {
 	var data map[string]any
 	if json.Unmarshal([]byte(raw), &data) != nil || data == nil {
-		return map[string]any{"version": 1, "shots": []any{}}
-	}
-	if _, ok := data["shots"].([]any); !ok {
-		data["shots"] = []any{}
+		return map[string]any{"version": port.V4SchemaVersion, "shots": []any{}}
 	}
 	return data
 }
 
-func shotStats(state map[string]any) (shots, kf, seg int, hasFinal bool) {
-	arr, _ := state["shots"].([]any)
-	shots = len(arr)
-	for _, item := range arr {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if str(m["keyframe_asset_id"]) != "" {
-			kf++
-		}
-		if str(m["status"]) == "segment_ready" && str(m["segment_asset_id"]) != "" {
-			seg++
-		}
-	}
+// v4Stats derives summary counters from v4 index fields only. Keyframe counts
+// no longer exist: shots execute as ShotGroups, never per-shot stills.
+func v4Stats(state map[string]any) (shots, seg int, hasFinal bool) {
+	shots = intNumber(state["shot_count"], 0)
+	seg = intNumber(state["segment_count"], 0)
 	hasFinal = str(state["final_asset_id"]) != ""
 	return
 }
@@ -72,9 +59,11 @@ FROM long_video_projects ORDER BY updated_at DESC LIMIT ?`, limit)
 			return nil, err
 		}
 		st := parseState(stateJSON)
-		n, kf, seg, fin := shotStats(st)
+		v4 := port.IsV4State(st)
+		n, seg, fin := v4Stats(st)
 		out = append(out, port.ProjectSummary{
-			ID: id, Title: title, ShotCount: n, KeyframeCount: kf, SegmentCount: seg, HasFinal: fin,
+			ID: id, Title: title, SchemaVersion: intNumber(st["version"], 1), Incompatible: !v4,
+			ShotCount: n, SegmentCount: seg, HasFinal: fin,
 			CreatedAt: created, UpdatedAt: updated,
 		})
 	}
@@ -93,7 +82,11 @@ func (s *ProjectStore) Get(id string) (*port.ProjectDetail, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &port.ProjectDetail{ID: pid, Title: title, State: parseState(stateJSON), CreatedAt: created, UpdatedAt: updated}, nil
+	st := parseState(stateJSON)
+	return &port.ProjectDetail{
+		ID: pid, Title: title, SchemaVersion: intNumber(st["version"], 1), Incompatible: !port.IsV4State(st),
+		State: st, CreatedAt: created, UpdatedAt: updated,
+	}, nil
 }
 
 func (s *ProjectStore) Create(title string, state map[string]any) (*port.ProjectDetail, error) {
@@ -103,12 +96,12 @@ func (s *ProjectStore) Create(title string, state map[string]any) (*port.Project
 	if state == nil {
 		state = map[string]any{}
 	}
-	if _, ok := state["version"]; !ok {
-		state["version"] = 1
+	// Hard cutover: new projects are always v4. Client-supplied legacy schema
+	// versions are rejected instead of silently upgraded.
+	if v, ok := state["version"]; ok && !port.IsV4State(state) {
+		return nil, port.NewIncompatibleError("project", str(v))
 	}
-	if _, ok := state["shots"]; !ok {
-		state["shots"] = []any{}
-	}
+	state["version"] = port.V4SchemaVersion
 	pid := newID("lvp_", 10)
 	now := nowLocal()
 	raw, _ := json.Marshal(state)
@@ -119,13 +112,16 @@ func (s *ProjectStore) Create(title string, state map[string]any) (*port.Project
 	if err != nil {
 		return nil, err
 	}
-	return &port.ProjectDetail{ID: pid, Title: title, State: state, CreatedAt: now, UpdatedAt: now}, nil
+	return &port.ProjectDetail{ID: pid, Title: title, SchemaVersion: port.V4SchemaVersion, State: state, CreatedAt: now, UpdatedAt: now}, nil
 }
 
 func (s *ProjectStore) Update(id string, title *string, state map[string]any) (*port.ProjectDetail, error) {
 	existing, err := s.Get(id)
 	if err != nil || existing == nil {
 		return existing, err
+	}
+	if existing.Incompatible {
+		return nil, port.NewIncompatibleError("project", id)
 	}
 	now := nowLocal()
 	newTitle := existing.Title
@@ -134,6 +130,9 @@ func (s *ProjectStore) Update(id string, title *string, state map[string]any) (*
 	}
 	newState := existing.State
 	if state != nil {
+		if !port.IsV4State(state) {
+			return nil, port.NewIncompatibleError("project", id)
+		}
 		if clientRev, ok := clientSentRevision(state); ok {
 			serverRev := stateRevision(existing.State)
 			if clientRev != serverRev {
@@ -144,6 +143,7 @@ func (s *ProjectStore) Update(id string, title *string, state map[string]any) (*
 			}
 		}
 		newState = state
+		newState["version"] = port.V4SchemaVersion
 		bumpRevision(newState)
 	}
 	raw, _ := json.Marshal(newState)
@@ -154,7 +154,7 @@ func (s *ProjectStore) Update(id string, title *string, state map[string]any) (*
 	if err != nil {
 		return nil, err
 	}
-	return &port.ProjectDetail{ID: id, Title: newTitle, State: newState, CreatedAt: existing.CreatedAt, UpdatedAt: now}, nil
+	return &port.ProjectDetail{ID: id, Title: newTitle, SchemaVersion: port.V4SchemaVersion, State: newState, CreatedAt: existing.CreatedAt, UpdatedAt: now}, nil
 }
 
 func (s *ProjectStore) Delete(id string) (bool, error) {

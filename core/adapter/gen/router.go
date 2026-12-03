@@ -13,15 +13,18 @@ import (
 
 const taskIDSep = ":"
 
-// Router dispatches image/video jobs to the profile that owns the requested model.
-// Video refs use generation_profiles; image refs use image_profiles.
-// Model refs are profile_id/model_id (same shape as LLM). Task ids are
-// rewritten as profile_id:native_task_id so GetTask / SSE can route.
+// Router dispatches image/video/audio jobs to the profile that owns the model.
+// Video refs use generation_profiles, image refs image_profiles, audio refs
+// audio_profiles. Model refs are profile_id/model_id (same shape as LLM).
+// Task ids are rewritten as profile_id:native_task_id so GetTask / SSE route.
+// v4 video jobs are typed port.OmniVideoRequest — capability validation happens
+// here against the verified settings catalog; no map-based video bypass.
 type Router struct {
 	mu           sync.RWMutex
 	settings     config.Settings
 	videoClients map[string]port.GenerationProvider
 	imageClients map[string]port.GenerationProvider
+	audioClients map[string]port.GenerationProvider
 }
 
 func NewRouter(settings config.Settings) (*Router, error) {
@@ -29,6 +32,7 @@ func NewRouter(settings config.Settings) (*Router, error) {
 		settings:     config.Clone(settings),
 		videoClients: map[string]port.GenerationProvider{},
 		imageClients: map[string]port.GenerationProvider{},
+		audioClients: map[string]port.GenerationProvider{},
 	}
 	if err := r.rebuildLocked(); err != nil {
 		return nil, err
@@ -44,6 +48,7 @@ func (r *Router) Update(settings config.Settings) error {
 	r.settings = config.Clone(settings)
 	r.videoClients = map[string]port.GenerationProvider{}
 	r.imageClients = map[string]port.GenerationProvider{}
+	r.audioClients = map[string]port.GenerationProvider{}
 	return r.rebuildLocked()
 }
 
@@ -66,17 +71,8 @@ func (r *Router) rebuildLocked() error {
 	}
 	load(config.GenerationProfiles(r.settings), r.videoClients)
 	load(config.ImageProfiles(r.settings), r.imageClients)
-	if len(r.videoClients) == 0 && len(r.imageClients) == 0 {
-		// Legacy single-provider env / settings without profiles yet.
-		if c, err := resolveSingle(r.settings); err == nil && c != nil {
-			r.videoClients[c.ID()] = c
-			r.imageClients[c.ID()] = c
-			return nil
-		}
-		// Empty provider lists are valid (settings UI before user adds any).
-		return nil
-	}
-	if firstErr != nil && len(r.videoClients) == 0 && len(r.imageClients) == 0 {
+	load(config.AudioProfiles(r.settings), r.audioClients)
+	if firstErr != nil && len(r.videoClients) == 0 && len(r.imageClients) == 0 && len(r.audioClients) == 0 {
 		return firstErr
 	}
 	return nil
@@ -102,23 +98,17 @@ func clientForVendor(v config.GenVendor) (port.GenerationProvider, error) {
 		}
 	}
 	kind := config.NormalizeImageVendorID(v.Vendor)
-	if kind == "" || (!config.IsKnownImageVendor(kind) && !config.IsKnownGenVendor(kind)) {
+	if kind == "" {
 		kind = config.NormalizeGenVendorID(v.Vendor)
 	}
 	if kind == "" {
-		kind = config.NormalizeGenVendorID(v.ID)
+		kind = config.NormalizeAudioVendorID(v.Vendor)
 	}
 	switch kind {
 	case "danmo-make":
 		return NewMake(
 			config.FirstNonEmpty(os.Getenv("FILM_MAKE_BASE_URL"), v.BaseURL, "http://127.0.0.1:7800"),
 			config.FirstNonEmpty(os.Getenv("FILM_MAKE_API_KEY"), v.APIKey),
-		), nil
-	case "volcengine":
-		return NewVolcengine(
-			config.FirstNonEmpty(os.Getenv("FILM_VOLC_BASE_URL"), v.BaseURL),
-			config.FirstNonEmpty(os.Getenv("FILM_VOLC_API_KEY"), v.APIKey),
-			config.FirstNonEmpty(os.Getenv("FILM_VOLC_MODEL"), defaultModel),
 		), nil
 	case "dashscope":
 		return NewDashScope(
@@ -132,6 +122,12 @@ func clientForVendor(v config.GenVendor) (port.GenerationProvider, error) {
 			config.FirstNonEmpty(os.Getenv("FILM_MINIMAX_API_KEY"), v.APIKey),
 			config.FirstNonEmpty(os.Getenv("FILM_MINIMAX_MODEL"), defaultModel),
 		), nil
+	case "ltx":
+		return NewLTX(
+			config.FirstNonEmpty(os.Getenv("FILM_LTX_BASE_URL"), v.BaseURL),
+			config.FirstNonEmpty(os.Getenv("FILM_LTX_API_KEY"), v.APIKey),
+			config.FirstNonEmpty(os.Getenv("FILM_LTX_MODEL"), defaultModel),
+		), nil
 	case "openai":
 		return NewOpenAIImage(
 			config.FirstNonEmpty(os.Getenv("FILM_OPENAI_IMAGE_BASE_URL"), v.BaseURL, "https://api.openai.com/v1"),
@@ -139,7 +135,7 @@ func clientForVendor(v config.GenVendor) (port.GenerationProvider, error) {
 			config.FirstNonEmpty(os.Getenv("FILM_OPENAI_IMAGE_MODEL"), defaultModel),
 		), nil
 	default:
-		return nil, fmt.Errorf("unknown generation provider %q", kind)
+		return nil, fmt.Errorf("unknown generation provider %q (v4 video vendors: dashscope/minimax/ltx; legacy volcengine removed)", kind)
 	}
 }
 
@@ -185,6 +181,24 @@ func (r *Router) ResolveImageModel(ref string) (port.GenerationProvider, string,
 	return c, bare, vendor.ID, nil
 }
 
+// ResolveAudioModel returns the audio-profile client, bare model id, and profile id.
+func (r *Router) ResolveAudioModel(ref string) (port.GenerationProvider, string, string, error) {
+	r.mu.RLock()
+	settings := r.settings
+	r.mu.RUnlock()
+	vendor, bare, err := config.FindAudioVendorForModel(settings, ref)
+	if err != nil {
+		return nil, "", "", err
+	}
+	r.mu.RLock()
+	c := r.audioClients[vendor.ID]
+	r.mu.RUnlock()
+	if c == nil {
+		return nil, "", "", fmt.Errorf("audio provider %q is not loaded", vendor.ID)
+	}
+	return c, bare, vendor.ID, nil
+}
+
 func (r *Router) clientByID(id string) (port.GenerationProvider, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -192,6 +206,9 @@ func (r *Router) clientByID(id string) (port.GenerationProvider, error) {
 		return c, nil
 	}
 	if c := r.imageClients[id]; c != nil {
+		return c, nil
+	}
+	if c := r.audioClients[id]; c != nil {
 		return c, nil
 	}
 	return nil, fmt.Errorf("generation provider %q is not loaded", id)
@@ -205,6 +222,9 @@ func (r *Router) Health(ctx context.Context) (map[string]any, error) {
 	}
 	for k, v := range r.imageClients {
 		clients["image:"+k] = v
+	}
+	for k, v := range r.audioClients {
+		clients["audio:"+k] = v
 	}
 	r.mu.RUnlock()
 	out := map[string]any{"ok": true, "providers": map[string]any{}}
@@ -267,7 +287,7 @@ func (r *Router) listEnabledRows(ctx context.Context, enabled []config.EnabledGe
 				break
 			}
 		}
-		if !found && (media == "" || media == "video" || media == "image") {
+		if !found && (media == "" || media == "video" || media == "image" || media == "audio") {
 			med := media
 			if med == "" {
 				med = "video"
@@ -297,10 +317,13 @@ func (r *Router) ListModels(ctx context.Context, media string) ([]map[string]any
 		return r.listEnabledRows(ctx, config.ListEnabledImageModels(settings), "image")
 	case "video":
 		return r.listEnabledRows(ctx, config.ListEnabledGenModels(settings), "video")
+	case "audio":
+		return r.listEnabledRows(ctx, config.ListEnabledAudioModels(settings), "audio")
 	default:
 		vid, _ := r.listEnabledRows(ctx, config.ListEnabledGenModels(settings), "video")
 		img, _ := r.listEnabledRows(ctx, config.ListEnabledImageModels(settings), "image")
-		return append(vid, img...), nil
+		aud, _ := r.listEnabledRows(ctx, config.ListEnabledAudioModels(settings), "audio")
+		return append(append(vid, img...), aud...), nil
 	}
 }
 
@@ -315,27 +338,35 @@ func (r *Router) ListModelsFor(ctx context.Context, profileID, media string) ([]
 		r.mu.RUnlock()
 		var p config.GenProfile
 		var ok bool
-		// Prefer the profile registry that actually owns this id (image or video).
-		if media == "image" || media == "" {
+		switch media {
+		case "image":
 			p, ok = config.FindImageProfile(settings, profileID)
-		}
-		if !ok {
+		case "audio":
+			p, ok = config.FindAudioProfile(settings, profileID)
+		default:
 			p, ok = config.FindGenProfile(settings, profileID)
-		}
-		if !ok && media != "image" {
-			p, ok = config.FindImageProfile(settings, profileID)
+			if !ok {
+				p, ok = config.FindImageProfile(settings, profileID)
+			}
+			if !ok {
+				p, ok = config.FindAudioProfile(settings, profileID)
+			}
 		}
 		if !ok {
 			vendor := config.NormalizeImageVendorID(profileID)
-			if media != "image" {
+			if vendor == "" {
 				vendor = config.NormalizeGenVendorID(profileID)
 			}
-			if config.IsKnownImageVendor(vendor) || config.IsKnownGenVendor(vendor) {
+			if vendor == "" {
+				vendor = config.NormalizeAudioVendorID(profileID)
+			}
+			if config.IsKnownImageVendor(vendor) || config.IsKnownGenVendor(vendor) || config.IsKnownAudioVendor(vendor) {
 				p = config.GenProfile{
 					ID: profileID, Vendor: vendor,
 					BaseURL: config.FirstNonEmpty(
 						config.ImageVendorDefaultBaseURL(vendor),
 						config.GenVendorDefaultBaseURL(vendor),
+						config.AudioVendorDefaultBaseURL(vendor),
 					),
 					Enabled: true,
 				}
@@ -362,7 +393,7 @@ func (r *Router) GetRegistry(ctx context.Context) (map[string]any, error) {
 	r.mu.RLock()
 	settings := r.settings
 	r.mu.RUnlock()
-	vidParams := config.VideoModelParamsMap(settings)
+	caps := config.OmniCapabilityMap(settings)
 	imgParams := config.ImageModelParamsMap(settings)
 	models := map[string]any{}
 	for _, row := range items {
@@ -370,30 +401,28 @@ func (r *Router) GetRegistry(ctx context.Context) (map[string]any, error) {
 		if id == "" {
 			continue
 		}
-		// Strip profile prefix from registry keys that use profile/model.
 		bare := id
 		if i := strings.LastIndex(id, "/"); i >= 0 && i+1 < len(id) {
 			bare = id[i+1:]
 		}
 		media := strings.ToLower(strings.TrimSpace(fmt.Sprint(row["media"])))
 		out := row
-		if vp, ok := vidParams[bare]; ok && (media == "" || media == "video") {
-			out = config.ApplyVideoParamsToModelRow(out, vp)
+		if c, ok := caps[bare]; ok && (media == "" || media == "video") {
+			out = config.ApplyOmniCapabilityToModelRow(out, c)
 		}
 		if ip, ok := imgParams[bare]; ok && (media == "" || media == "image") {
 			out = config.ApplyImageParamsToModelRow(out, ip)
 		}
 		models[id] = out
 	}
-	// Also expose catalog-only models (configured but not returned by live list).
-	for id, vp := range vidParams {
-		ref := id
-		if _, exists := models[ref]; exists {
+	// Also expose verified capability rows for configured-but-unlisted models.
+	for id, c := range caps {
+		if _, exists := models[id]; exists {
 			continue
 		}
-		models[ref] = config.ApplyVideoParamsToModelRow(map[string]any{
+		models[id] = config.ApplyOmniCapabilityToModelRow(map[string]any{
 			"id": id, "label": id, "media": "video",
-		}, vp)
+		}, c)
 	}
 	for id, ip := range imgParams {
 		if _, exists := models[id]; exists {
@@ -451,29 +480,90 @@ func (r *Router) CreateImage(ctx context.Context, body map[string]any) (map[stri
 	return prefixTaskID(out, vendor.ID), nil
 }
 
-func (r *Router) CreateVideo(ctx context.Context, body map[string]any) (map[string]any, error) {
-	return r.dispatchVideo(ctx, body, func(c port.GenerationProvider, b map[string]any) (map[string]any, error) {
-		return c.CreateVideo(ctx, b)
-	})
-}
-
-func (r *Router) EditVideo(ctx context.Context, body map[string]any) (map[string]any, error) {
-	return r.dispatchVideo(ctx, body, func(c port.GenerationProvider, b map[string]any) (map[string]any, error) {
-		return c.EditVideo(ctx, b)
-	})
-}
-
-func (r *Router) dispatchVideo(
-	ctx context.Context,
-	body map[string]any,
-	fn func(port.GenerationProvider, map[string]any) (map[string]any, error),
-) (map[string]any, error) {
-	ref := strings.TrimSpace(fmt.Sprint(body["model"]))
+// InjectImageCapabilities stamps film_protocol / film_modes for image submits.
+func (r *Router) InjectImageCapabilities(body map[string]any, bareModel string) map[string]any {
 	r.mu.RLock()
 	settings := r.settings
 	r.mu.RUnlock()
-	vendor, bare, err := config.FindGenVendorForModel(settings, ref)
+	cp := cloneMap(body)
+	if cp == nil {
+		cp = map[string]any{}
+	}
+	bare := strings.TrimSpace(bareModel)
+	if bare == "" {
+		bare = strings.TrimSpace(fmt.Sprint(cp["model"]))
+	}
+	cp["model"] = bare
+	imgParams := config.ResolveImageModelParams(settings, bare)
+	if imgParams.Protocol != "" {
+		cp["film_protocol"] = imgParams.Protocol
+	}
+	if len(imgParams.Modes) > 0 {
+		cp["film_modes"] = imgParams.Modes
+	}
+	return cp
+}
+
+// OmniCapabilityFor returns the verified capability for a video model ref.
+func (r *Router) OmniCapabilityFor(modelRef string) (port.OmniCapability, error) {
+	r.mu.RLock()
+	settings := r.settings
+	r.mu.RUnlock()
+	return OmniCapabilityFromSettings(settings, modelRef)
+}
+
+// OmniCapabilityFromSettings converts a verified settings row into the typed port capability.
+func OmniCapabilityFromSettings(settings config.Settings, modelRef string) (port.OmniCapability, error) {
+	row, err := config.ResolveOmniCapability(settings, modelRef)
 	if err != nil {
+		return port.OmniCapability{}, err
+	}
+	return port.OmniCapability{
+		ModelID:              bareModelRefID(modelRef),
+		OmniMultishot:        row.OmniMultishot,
+		ReferenceGroup:       row.ReferenceGroup,
+		AudioDriven:          row.AudioDriven,
+		NativeAudio:          row.NativeAudio,
+		ReferenceImage:       row.ReferenceImage,
+		ReferenceVideo:       row.ReferenceVideo,
+		ReferenceAudio:       row.ReferenceAudio,
+		KeyframedShot:        row.KeyframedShot,
+		FirstFrame:           row.FirstFrame,
+		LastFrame:            row.LastFrame,
+		VideoExtend:          row.VideoExtend,
+		MaxGroupDuration:     row.MaxGroupDuration,
+		MinGroupDuration:     row.MinGroupDuration,
+		MaxReferences:        row.MaxReferences,
+		SupportedResolutions: row.SupportedResolutions,
+		FPS:                  row.FPS,
+	}, nil
+}
+
+func bareModelRefID(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if i := strings.LastIndex(ref, "/"); i >= 0 && i+1 < len(ref) {
+		return strings.TrimSpace(ref[i+1:])
+	}
+	return ref
+}
+
+// CreateOmniVideo validates the typed group against the verified capability
+// snapshot and dispatches to the owning video profile. Fail loud — no fallback.
+func (r *Router) CreateOmniVideo(ctx context.Context, req port.OmniVideoRequest) (*port.OmniTask, error) {
+	r.mu.RLock()
+	settings := r.settings
+	r.mu.RUnlock()
+	vendor, bare, err := config.FindGenVendorForModel(settings, req.ModelProfile)
+	if err != nil {
+		return nil, err
+	}
+	capability, err := OmniCapabilityFromSettings(settings, bare)
+	if err != nil {
+		return nil, err
+	}
+	req.CapabilitySnapshot = capability
+	req.ModelProfile = vendor.ID + "/" + bare
+	if err := req.Validate(); err != nil {
 		return nil, err
 	}
 	r.mu.RLock()
@@ -482,34 +572,59 @@ func (r *Router) dispatchVideo(
 	if c == nil {
 		return nil, fmt.Errorf("generation provider %q is not loaded", vendor.ID)
 	}
-	cp := cloneMap(body)
-	cp["model"] = bare
-	vidParams := config.ResolveVideoModelParams(settings, bare)
-	req, perr := ParseVideoRequest(cp)
-	if perr == nil {
-		if err := vidParams.AssertSupportsVideoMode(string(DeriveVideoMode(req))); err != nil {
-			return nil, err
-		}
-	}
-	switch {
-	case strings.TrimSpace(vidParams.Protocol) != "":
-		cp["film_protocol"] = vidParams.Protocol
-	case config.NormalizeGenVendorID(vendor.Vendor) == "danmo-make":
-		cp["film_protocol"] = config.VideoProtocolMakeNative
-	case !config.HasConfiguredVideoParams(settings, bare):
-		return nil, fmt.Errorf("video model %q has no providers.video_model_params entry; add modes/protocol in settings", bare)
-	}
-	if len(vidParams.Modes) > 0 {
-		cp["film_modes"] = vidParams.Modes
-	}
-	if vidParams.V2VSlot != "" {
-		cp["film_v2v_slot"] = vidParams.V2VSlot
-	}
-	out, err := fn(c, cp)
+	task, err := c.CreateOmniVideo(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	return prefixTaskID(out, vendor.ID), nil
+	if task != nil && task.ID != "" && !strings.Contains(task.ID, taskIDSep) {
+		task.ID = vendor.ID + taskIDSep + task.ID
+	}
+	if task != nil && task.Kind == "" {
+		task.Kind = "video"
+	}
+	return task, nil
+}
+
+// CreateAudio routes a typed TTS job through audio profiles.
+func (r *Router) CreateAudio(ctx context.Context, req port.AudioRequest) (*port.OmniTask, error) {
+	ref := strings.TrimSpace(req.Model)
+	r.mu.RLock()
+	settings := r.settings
+	r.mu.RUnlock()
+	vendor, bare, err := config.FindAudioVendorForModel(settings, ref)
+	if err != nil {
+		return nil, err
+	}
+	req.Model = bare
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	r.mu.RLock()
+	c := r.audioClients[vendor.ID]
+	r.mu.RUnlock()
+	if c == nil {
+		return nil, fmt.Errorf("audio provider %q is not loaded", vendor.ID)
+	}
+	task, err := c.CreateAudio(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if task != nil && task.ID != "" && !strings.Contains(task.ID, taskIDSep) {
+		task.ID = vendor.ID + taskIDSep + task.ID
+	}
+	if task != nil && task.Kind == "" {
+		task.Kind = "audio"
+	}
+	return task, nil
+}
+
+// GetOmniTask returns the typed task envelope for video/audio jobs.
+func (r *Router) GetOmniTask(ctx context.Context, taskID string) (*port.OmniTask, error) {
+	m, err := r.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return omniTaskFromEnvelope(m), nil
 }
 
 func (r *Router) GetTask(ctx context.Context, taskID string) (map[string]any, error) {
@@ -528,13 +643,32 @@ func (r *Router) GetTask(ctx context.Context, taskID string) (map[string]any, er
 	return prefixTaskID(out, providerID), nil
 }
 
+func (r *Router) CancelTask(ctx context.Context, taskID string) error {
+	providerID, native, err := splitTaskID(taskID)
+	if err != nil {
+		return err
+	}
+	client, err := r.clientByID(providerID)
+	if err != nil {
+		return err
+	}
+	canceler, ok := client.(port.GenerationTaskCanceler)
+	if !ok {
+		return fmt.Errorf("task cancellation is not supported by profile %q", providerID)
+	}
+	return canceler.CancelTask(ctx, native)
+}
+
 func (r *Router) DownloadResult(ctx context.Context, providerRef, dest string) error {
 	r.mu.RLock()
-	clients := make([]port.GenerationProvider, 0, len(r.videoClients)+len(r.imageClients))
+	clients := make([]port.GenerationProvider, 0, len(r.videoClients)+len(r.imageClients)+len(r.audioClients))
 	for _, c := range r.videoClients {
 		clients = append(clients, c)
 	}
 	for _, c := range r.imageClients {
+		clients = append(clients, c)
+	}
+	for _, c := range r.audioClients {
 		clients = append(clients, c)
 	}
 	r.mu.RUnlock()
@@ -550,6 +684,15 @@ func (r *Router) DownloadResult(ctx context.Context, providerRef, dest string) e
 		return last
 	}
 	return fmt.Errorf("download failed for %q", providerRef)
+}
+
+// StageInputFor stages a job input on a specific profile (preferred path).
+func (r *Router) StageInputFor(ctx context.Context, profileID, path, mime string) (map[string]any, error) {
+	c, err := r.clientByID(strings.TrimSpace(profileID))
+	if err != nil {
+		return nil, err
+	}
+	return c.StageInput(ctx, path, mime)
 }
 
 func (r *Router) StageInput(ctx context.Context, path, mime string) (map[string]any, error) {
@@ -649,3 +792,8 @@ func cloneMap(m map[string]any) map[string]any {
 	}
 	return cp
 }
+
+var (
+	_ port.GenerationProvider = (*Router)(nil)
+	_ port.OmniVideoProvider  = (*Router)(nil)
+)

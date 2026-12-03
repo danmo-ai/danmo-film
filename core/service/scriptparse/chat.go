@@ -2,7 +2,9 @@ package scriptparse
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	"github.com/danmo-ai/danmo-film/core/domain/jsonout"
@@ -11,7 +13,11 @@ import (
 
 type ProgressFn func(phase, message string)
 
-func invokeChat(ctx context.Context, llm port.LLMProvider, model, system, user string, maxTokens int) (string, error) {
+func adaptProgress(on StageProgressFn, stage string) ProgressFn {
+	return func(phase, message string) { emit(on, stage, "", phase+": "+message, 0) }
+}
+
+func invokeChatRaw(ctx context.Context, llm port.LLMProvider, model, system, user string, maxTokens int) (port.LLMChatResponse, error) {
 	resp, err := llm.Chat(ctx, port.LLMChatRequest{
 		Model: model,
 		Messages: []port.ChatMessage{
@@ -22,41 +28,136 @@ func invokeChat(ctx context.Context, llm port.LLMProvider, model, system, user s
 		GenParams: &port.ModelGenParams{MaxTokens: maxTokens},
 	})
 	if err != nil {
+		return port.LLMChatResponse{}, err
+	}
+	// Do not extract or normalize here: artifact packets need exact provider content.
+	return resp, nil
+}
+
+func fillStageArtifactUsage(resp port.LLMChatResponse, call *StageArtifactCall) {
+	if resp.Usage == nil {
+		return
+	}
+	call.InputTokens = resp.Usage.PromptTokens
+	call.OutputTokens = resp.Usage.CompletionTokens
+	call.TotalTokens = resp.Usage.TotalTokens
+}
+
+func invokeChat(ctx context.Context, llm port.LLMProvider, model, system, user string, maxTokens int, passName ...string) (string, error) {
+	pass := "repair"
+	if len(passName) > 0 && strings.TrimSpace(passName[0]) != "" {
+		pass = strings.TrimSpace(passName[0])
+	}
+	call := StageArtifactCall{
+		SchemaVersion: "film-stage-artifact-call-v1", CallID: pass + "#1", PassName: pass, Attempt: 1,
+		Model: model, SystemPrompt: strings.TrimSpace(system), UserPrompt: strings.TrimSpace(user), MaxTokens: maxTokens,
+		StartedAt: stageArtifactNow(),
+	}
+	resp, err := invokeChatRaw(ctx, llm, model, system, user, maxTokens)
+	call.FinishedAt = stageArtifactNow()
+	fillStageArtifactUsage(resp, &call)
+	if err != nil {
+		call.Error = err.Error()
+		recordStageArtifactCall(ctx, call)
 		return "", err
 	}
-	return jsonout.ExtractFinal(resp.Content), nil
+	call.RawResponse = resp.Content
+	call.Output = jsonout.ExtractFinal(resp.Content)
+	recordStageArtifactCall(ctx, call)
+	return call.Output, nil
 }
 
 func invokeWithReview(ctx context.Context, llm port.LLMProvider, model, system, user string, maxTokens int, validate func(string) (bool, string), onProgress ProgressFn, passName string) (string, int, error) {
 	pending := user
 	calls := 0
-	var last string
+	lastFeedback := ""
+	lastOutput := ""
+	budget := maxTokens
 	for attempt := 1; attempt <= 2; attempt++ {
 		if attempt > 1 && onProgress != nil && passName != "" {
 			onProgress("review_retry", passName)
 		}
-		resp, err := invokeChat(ctx, llm, model, system, pending, maxTokens)
+		call := StageArtifactCall{
+			SchemaVersion: "film-stage-artifact-call-v1",
+			CallID:        fmt.Sprintf("%s#%d", passName, attempt),
+			PassName:      passName,
+			Attempt:       attempt,
+			Model:         model,
+			SystemPrompt:  strings.TrimSpace(system),
+			UserPrompt:    strings.TrimSpace(pending),
+			MaxTokens:     maxTokens,
+			StartedAt:     stageArtifactNow(),
+		}
+		if attempt > 1 {
+			call.Repair = &StageArtifactRepair{
+				PreviousCallID: fmt.Sprintf("%s#%d", passName, attempt-1),
+				Feedback:       lastFeedback,
+			}
+		}
+		resp, err := invokeChatRaw(ctx, llm, model, system, pending, budget)
+		call.FinishedAt = stageArtifactNow()
+		fillStageArtifactUsage(resp, &call)
+		call.MaxTokens = budget
 		calls++
 		if err != nil {
+			call.Error = err.Error()
+			recordStageArtifactCall(ctx, call)
+			if attempt == 1 && transientTransportError(err) {
+				// A dropped connection or read timeout says nothing about the
+				// request; retry once before failing the whole stage.
+				lastFeedback = "transient provider transport error: " + err.Error()
+				lastOutput = ""
+				pending = user
+				continue
+			}
 			return "", calls, err
 		}
-		last = resp
-		ok, fb := validate(resp)
+		call.RawResponse = resp.Content
+		output := jsonout.ExtractFinal(resp.Content)
+		call.Output = output
+		ok, feedback := true, ""
+		if validate != nil {
+			ok, feedback = validate(output)
+		}
+		call.AutoReview.Checked = true
+		call.AutoReview.Accepted = ok
+		if !ok {
+			feedback = strings.TrimSpace(feedback)
+			if feedback == "" {
+				feedback = "validation failed"
+			}
+			if truncatedResponse(resp, budget) {
+				// The provider stopped at the output cap: retry with a larger
+				// budget and an explicit ask for a compact complete object
+				// instead of surfacing "unexpected end of JSON input".
+				budget *= 2
+				feedback = "output hit the max token limit and is truncated: " + feedback
+			}
+			call.AutoReview.Findings = []ReviewFinding{{
+				FindingID: "AUTO_REVIEW_001", Stage: passName, Severity: "blocker",
+				Category: "response_validation_failed", Evidence: feedback,
+				RepairMode: "retry", Status: "open",
+			}}
+		}
+		recordStageArtifactCall(ctx, call)
 		if ok {
-			return last, calls, nil
+			return output, calls, nil
 		}
-		if attempt < 2 && strings.TrimSpace(fb) != "" {
-			pending = strings.TrimSpace(user) + "\n\n---\nPrevious output failed validation. Fix ONLY the issues below; return full corrected JSON.\n\nIssues:\n" + strings.TrimSpace(fb)
+		lastFeedback = feedback
+		lastOutput = output
+		if attempt < 2 {
+			compact := ""
+			if budget > maxTokens {
+				compact = "\nThe previous response was cut off at the output token limit. Return a COMPLETE but compact JSON: evidence.quote is exactly one short source line, omit empty optional fields, at most 3 open_questions, and no commentary outside JSON."
+			}
+			pending = strings.TrimSpace(user) + "\n\n---\nPrevious output failed validation. Fix ONLY the issues below; return full corrected JSON." + compact + "\n\nIssues:\n" + lastFeedback
 		}
 	}
-	fb := ""
-	if validate != nil {
-		_, fb = validate(last)
+	evidence := jsonout.Snippet(lastOutput, 400)
+	if evidence != "" {
+		return "", calls, fmt.Errorf("%s: %s (last output: %s)", passName, lastFeedback, evidence)
 	}
-	if strings.TrimSpace(fb) == "" {
-		fb = "validation failed after retries"
-	}
-	return "", calls, fmt.Errorf("%s: %s", passName, fb)
+	return "", calls, fmt.Errorf("%s: %s", passName, lastFeedback)
 }
 
 func localeBlock(locale string) string {
@@ -82,6 +183,34 @@ func tokenBudget(n int) int {
 		return 256
 	}
 	return n
+}
+
+// truncatedResponse reports whether the provider stopped generating at the
+// requested output cap, which means the JSON body was cut mid-stream.
+func truncatedResponse(resp port.LLMChatResponse, budget int) bool {
+	if budget <= 0 || resp.Usage == nil {
+		return false
+	}
+	return resp.Usage.CompletionTokens >= budget
+}
+
+// transientTransportError detects network failures (timeouts, resets, EOF) that
+// are safe to retry because the provider never received a usable answer.
+func transientTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{"operation timed out", "connection reset", "broken pipe", "unexpected eof", "i/o timeout", "temporary failure in name resolution", "connection refused"} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func asMaps(v any) []map[string]any {

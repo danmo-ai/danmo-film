@@ -9,26 +9,23 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/danmo-ai/danmo-film/core/domain/activity"
+	"github.com/danmo-ai/danmo-film/core/port"
+	"github.com/danmo-ai/danmo-film/core/runtimepaths"
 	"github.com/danmo-ai/danmo-film/core/service/scriptparse"
 )
 
 func (a *App) registerScriptParse(r *gin.Engine) {
-	r.POST("/api/script-parse/decompose", a.decompose)
-	r.POST("/api/script-parse/decompose/stream", a.decomposeStream)
-	r.POST("/api/script-parse/expand", a.expand)
-	r.POST("/api/script-parse/expand/stream", a.expandStream)
-	r.POST("/api/script-parse/expand/beat", a.expandBeat)
-	r.POST("/api/script-parse/expand/beat/stream", a.expandBeatStream)
-
-	// Multi-stage pipeline (R0–R7)
+	// Multi-stage two-phase pipeline; R0-R7 is intentionally unsupported.
 	r.POST("/api/script-parse/versions", a.scriptParseVersion)
+	r.POST("/api/script-parse/preview", a.scriptParsePreview)
 	r.POST("/api/script-parse/process", a.scriptParseProcess)
 	r.POST("/api/script-parse/process/stream", a.scriptParseProcessStream)
+	r.GET("/api/script-parse/pipeline", a.scriptParseGetPipeline)
 	r.POST("/api/script-parse/rerun/:stage", a.scriptParseRerun)
-	r.POST("/api/script-parse/approve/facts", a.scriptParseApproveFacts)
-	r.POST("/api/script-parse/approve/shots", a.scriptParseApproveShots)
+	r.POST("/api/script-parse/repair-request-preview", a.scriptParseRepairRequestPreview)
 	r.POST("/api/script-parse/repair-preview", a.scriptParseRepairPreview)
 	r.POST("/api/script-parse/apply-patches", a.scriptParseApplyPatches)
+	r.POST("/api/script-parse/shots/:shot_id/edit", a.scriptParseEditShot)
 }
 
 func (a *App) requireLLM(c *gin.Context) bool {
@@ -38,221 +35,6 @@ func (a *App) requireLLM(c *gin.Context) bool {
 		return false
 	}
 	return true
-}
-
-type decomposeBody struct {
-	ScriptText         string `json:"script_text"`
-	Title              string `json:"title"`
-	Locale             string `json:"locale"`
-	LongVideoProjectID string `json:"long_video_project_id"`
-	Model              string `json:"model"`
-}
-
-type expandBody struct {
-	ScriptArtifact     map[string]any   `json:"script_artifact"`
-	Locale             string           `json:"locale"`
-	TargetDurationSec  float64          `json:"target_duration_sec"`
-	SegmentDurationSec float64          `json:"segment_duration_sec"`
-	MaxClipSec         float64          `json:"max_clip_sec"`
-	LongVideoProjectID string           `json:"long_video_project_id"`
-	Model              string           `json:"model"`
-	BeatIndices        []int            `json:"beat_indices"`
-	BeatIndex          int              `json:"beat_index"`
-	ExistingShots      []map[string]any `json:"existing_shots"`
-}
-
-func (a *App) decompose(c *gin.Context) {
-	if !a.requireLLM(c) {
-		return
-	}
-	var body decomposeBody
-	if err := c.ShouldBindJSON(&body); err != nil {
-		fail(c, 400, err)
-		return
-	}
-	rec := activity.NewRecorder(a.Activity, body.LongVideoProjectID)
-	if rec.Active() {
-		rec.Started(body.Title, 0)
-	}
-	var phases []map[string]any
-	on := func(phase, msg string) {
-		phases = append(phases, map[string]any{"phase": phase, "message": msg})
-		if rec.Active() {
-			rec.Phase(phase, msg)
-		}
-	}
-	art, calls, err := scriptparse.RunDecompose(c.Request.Context(), a.llm(), body.Model, body.ScriptText, body.Title, localeFrom(c, body.Locale), on)
-	if err != nil {
-		if rec.Active() {
-			rec.Failed(err.Error())
-		}
-		fail(c, httpStatus(err), err)
-		return
-	}
-	resp := scriptparse.DecomposeResponse(art, phases, calls, rec.ParseRunID, body.LongVideoProjectID, localeFrom(c, body.Locale))
-	if rec.Active() {
-		rec.Completed(resp)
-	}
-	c.JSON(http.StatusOK, resp)
-}
-
-func (a *App) expand(c *gin.Context) {
-	if !a.requireLLM(c) {
-		return
-	}
-	var body expandBody
-	if err := c.ShouldBindJSON(&body); err != nil {
-		fail(c, 400, err)
-		return
-	}
-	a.runExpand(c, body, false)
-}
-
-func (a *App) expandBeat(c *gin.Context) {
-	if !a.requireLLM(c) {
-		return
-	}
-	var body expandBody
-	if err := c.ShouldBindJSON(&body); err != nil {
-		fail(c, 400, err)
-		return
-	}
-	a.runExpand(c, body, true)
-}
-
-func (a *App) runExpand(c *gin.Context, body expandBody, oneBeat bool) {
-	rec := activity.NewRecorder(a.Activity, body.LongVideoProjectID)
-	if rec.Active() {
-		rec.Started("", body.TargetDurationSec)
-	}
-	var phases []map[string]any
-	on := func(phase, msg string) {
-		phases = append(phases, map[string]any{"phase": phase, "message": msg})
-		if rec.Active() {
-			rec.Phase(phase, msg)
-		}
-	}
-	indices := body.BeatIndices
-	if oneBeat {
-		indices = []int{body.BeatIndex}
-	}
-	shots, calls, warnings, err := scriptparse.RunExpand(c.Request.Context(), a.llm(), body.Model, body.ScriptArtifact, body.TargetDurationSec, body.SegmentDurationSec, body.MaxClipSec, localeFrom(c, body.Locale), indices, on)
-	if err != nil {
-		if rec.Active() {
-			rec.Failed(err.Error())
-		}
-		fail(c, httpStatus(err), err)
-		return
-	}
-	if oneBeat && len(body.ExistingShots) > 0 {
-		shots = scriptparse.MergeBeatShots(body.ExistingShots, shots, body.BeatIndex)
-	}
-	on("done", "done")
-	resp := scriptparse.ExpandResponse(body.ScriptArtifact, shots, phases, calls, rec.ParseRunID, body.LongVideoProjectID, warnings)
-	if rec.Active() {
-		rec.Completed(resp)
-	}
-	c.JSON(http.StatusOK, resp)
-}
-
-func (a *App) decomposeStream(c *gin.Context) {
-	a.streamParse(c, true, false)
-}
-
-func (a *App) expandStream(c *gin.Context) {
-	a.streamParse(c, false, false)
-}
-
-func (a *App) expandBeatStream(c *gin.Context) {
-	a.streamParse(c, false, true)
-}
-
-func (a *App) streamParse(c *gin.Context, isDecompose, oneBeat bool) {
-	if !a.requireLLM(c) {
-		return
-	}
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Status(http.StatusOK)
-	write := func(event string, v any) {
-		b, _ := json.Marshal(v)
-		fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", event, b)
-		c.Writer.Flush()
-	}
-	on := func(phase, msg string) {
-		write("progress", map[string]any{"phase": phase, "message": msg})
-	}
-	if isDecompose {
-		var body decomposeBody
-		if err := c.ShouldBindJSON(&body); err != nil {
-			write("error", map[string]any{"error": err.Error()})
-			return
-		}
-		rec := activity.NewRecorder(a.Activity, body.LongVideoProjectID)
-		if rec.Active() {
-			rec.Started(body.Title, 0)
-		}
-		var phases []map[string]any
-		wrapped := func(phase, msg string) {
-			phases = append(phases, map[string]any{"phase": phase, "message": msg})
-			if rec.Active() {
-				rec.Phase(phase, msg)
-			}
-			on(phase, msg)
-		}
-		art, calls, err := scriptparse.RunDecompose(c.Request.Context(), a.llm(), body.Model, body.ScriptText, body.Title, localeFrom(c, body.Locale), wrapped)
-		if err != nil {
-			if rec.Active() {
-				rec.Failed(err.Error())
-			}
-			write("error", map[string]any{"error": err.Error()})
-			return
-		}
-		resp := scriptparse.DecomposeResponse(art, phases, calls, rec.ParseRunID, body.LongVideoProjectID, localeFrom(c, body.Locale))
-		if rec.Active() {
-			rec.Completed(resp)
-		}
-		write("result", resp)
-		return
-	}
-	var body expandBody
-	if err := c.ShouldBindJSON(&body); err != nil {
-		write("error", map[string]any{"error": err.Error()})
-		return
-	}
-	rec := activity.NewRecorder(a.Activity, body.LongVideoProjectID)
-	if rec.Active() {
-		rec.Started("", body.TargetDurationSec)
-	}
-	var phases []map[string]any
-	wrapped := func(phase, msg string) {
-		phases = append(phases, map[string]any{"phase": phase, "message": msg})
-		if rec.Active() {
-			rec.Phase(phase, msg)
-		}
-		on(phase, msg)
-	}
-	indices := body.BeatIndices
-	if oneBeat {
-		indices = []int{body.BeatIndex}
-	}
-	shots, calls, warnings, err := scriptparse.RunExpand(c.Request.Context(), a.llm(), body.Model, body.ScriptArtifact, body.TargetDurationSec, body.SegmentDurationSec, body.MaxClipSec, localeFrom(c, body.Locale), indices, wrapped)
-	if err != nil {
-		if rec.Active() {
-			rec.Failed(err.Error())
-		}
-		write("error", map[string]any{"error": err.Error()})
-		return
-	}
-	if oneBeat && len(body.ExistingShots) > 0 {
-		shots = scriptparse.MergeBeatShots(body.ExistingShots, shots, body.BeatIndex)
-	}
-	wrapped("done", "done")
-	resp := scriptparse.ExpandResponse(body.ScriptArtifact, shots, phases, calls, rec.ParseRunID, body.LongVideoProjectID, warnings)
-	if rec.Active() {
-		rec.Completed(resp)
-	}
-	write("result", resp)
 }
 
 func httpStatus(err error) int {
@@ -267,31 +49,171 @@ func httpStatus(err error) int {
 }
 
 type processBody struct {
-	ScriptText         string                       `json:"script_text"`
-	Title              string                       `json:"title"`
-	Locale             string                       `json:"locale"`
-	Model              string                       `json:"model"`
-	LongVideoProjectID string                       `json:"long_video_project_id"`
-	Existing           *scriptparse.ScriptPipeline  `json:"existing_pipeline"`
-	ExistingRoster     *scriptparse.ExistingRoster  `json:"existing_roster"`
-	StopAt             string                       `json:"stop_at"`
-	UntilShots         bool                         `json:"until_shots"`
-	TargetDurationSec  float64                      `json:"target_duration_sec"`
-	SegmentDurationSec float64                      `json:"segment_duration_sec"`
-	MaxClipSec         float64                      `json:"max_clip_sec"`
-	OnlySceneIDs       []string                     `json:"only_scene_ids"`
-	RerunStage         string                       `json:"rerun_stage"`
+	ScriptText         string                        `json:"script_text"`
+	Title              string                        `json:"title"`
+	Locale             string                        `json:"locale"`
+	Model              string                        `json:"model"`
+	LongVideoProjectID string                        `json:"long_video_project_id"`
+	Existing           *scriptparse.ScriptPipeline   `json:"existing_pipeline"`
+	ExistingRoster     *scriptparse.ExistingRoster   `json:"existing_roster"`
+	ContinuityBridge   *scriptparse.ContinuityBridge `json:"continuity_bridge"`
+	StopAt             string                        `json:"stop_at"`
+	UntilShots         bool                          `json:"until_shots"`
+	TargetDurationSec  float64                       `json:"target_duration_sec"`
+	SegmentDurationSec float64                       `json:"segment_duration_sec"`
+	MaxClipSec         float64                       `json:"max_clip_sec"`
+	OnlySceneIDs       []string                      `json:"only_scene_ids"`
+	OnlyShotIDs        []string                      `json:"only_shot_ids"`
+	RerunStage         string                        `json:"rerun_stage"`
+	Instruction        string                        `json:"instruction"`
 }
 
 type approveBody struct {
-	Pipeline *scriptparse.ScriptPipeline `json:"pipeline"`
+	ProjectID   string `json:"project_id"`
+	RepairRunID string `json:"repair_run_id,omitempty"`
+}
+
+func pipelineArtifacts() *scriptparse.FileArtifactStore {
+	return scriptparse.NewFileArtifactStore(runtimepaths.WorkspaceDir())
+}
+
+func persistPipelineReview(pipe *scriptparse.ScriptPipeline, stage string) error {
+	return scriptparse.PersistReviewDecision(pipe, pipelineArtifacts(), stage, map[string]any{"action": "review", "stage": stage})
+}
+
+// loadProjectPipeline binds project selection to the newest hash-verified file
+// snapshot. Client JSON is intentionally never a pipeline authority here.
+func (a *App) loadProjectPipeline(projectID string) (*scriptparse.ScriptPipeline, error) {
+	if strings.TrimSpace(projectID) == "" {
+		return nil, fmt.Errorf("project_id required")
+	}
+	if a.Projects == nil {
+		return nil, fmt.Errorf("project store required")
+	}
+	project, err := a.Projects.Get(projectID)
+	if err != nil || project == nil {
+		return nil, fmt.Errorf("long video project not found")
+	}
+	raw, _ := json.Marshal(project.State["script_pipeline"])
+	var identity scriptparse.ScriptPipeline
+	if err := json.Unmarshal(raw, &identity); err != nil {
+		return nil, fmt.Errorf("invalid saved script pipeline identity")
+	}
+	return pipelineArtifacts().LoadLatestPipeline(identity.ScriptID, identity.VersionID)
+}
+
+func (a *App) saveProjectPipeline(projectID string, pipe *scriptparse.ScriptPipeline) (*port.ProjectDetail, error) {
+	if strings.TrimSpace(projectID) == "" || a.Projects == nil {
+		return nil, fmt.Errorf("project_id required")
+	}
+	project, err := a.Projects.Get(projectID)
+	if err != nil || project == nil {
+		return nil, fmt.Errorf("long video project not found")
+	}
+	project.State["script_pipeline"] = pipe
+	// Gate 2 hands shots to the storyboard timeline. Persist the projection so
+	// the workbench, API clients and other tabs see the same episodes without
+	// requiring a client round-trip; existing media refs are preserved.
+	if pipe != nil && pipe.Workflow.FactsApproved && len(pipe.ShotList) > 0 {
+		project.State["shots"] = mergeProjectShots(project.State["shots"], scriptparse.ShotsFromPipeline(pipe))
+	}
+	// The engine file is the authoritative roster projection. Link series masters
+	// or create episode-owned entities on the server, never via a racing client.
+	if pipe != nil && pipe.EntityRegistry != nil {
+		var seriesState map[string]any
+		if a.Series != nil {
+			if series, getErr := a.Series.Get(asStringState(project.State["series_id"])); getErr != nil {
+				return nil, getErr
+			} else if series != nil {
+				seriesState = series.State
+			}
+		}
+		attach := scriptparse.AttachRosterToEpisode(pipe, project.State, seriesState)
+		project.State["characters"] = attach.Characters
+		project.State["scenes"] = attach.Scenes
+		project.State["cast"] = attach.Cast
+		project.State["scene_cast"] = attach.SceneCast
+		project.State["character_links"] = attach.CharacterLinks
+		project.State["scene_links"] = attach.SceneLinks
+	}
+	title := project.Title
+	updated, err := a.Projects.Update(projectID, &title, project.State)
+	if err != nil {
+		return nil, err
+	}
+	if updated == nil {
+		return nil, fmt.Errorf("long video project not found")
+	}
+	// Bind the workbench authority into the v4 production aggregates so the
+	// media phase consumes exactly this pipeline's Gate 2 lock. The service
+	// rejects a changed script cut on produced episodes (locked_vnext only).
+	if a.V4 != nil && a.Series != nil && strings.TrimSpace(asStringState(project.State["series_id"])) != "" {
+		if err := a.productionService().AdoptWorkbenchPipeline(projectID, pipe); err != nil {
+			return nil, err
+		}
+	}
+	return updated, nil
+}
+
+func asStringState(v any) string { s, _ := v.(string); return s }
+
+// mergeProjectShots overlays the pipeline projection onto the stored storyboard
+// shots. Shots are matched by id, so client-owned media fields (keyframes,
+// generated clips, status) survive, while locked Gate 2 facts stay authoritative.
+func mergeProjectShots(existing any, projected []map[string]any) []any {
+	rows, _ := existing.([]any)
+	byID := map[string]map[string]any{}
+	for _, row := range rows {
+		if m, ok := row.(map[string]any); ok {
+			if id := asStringState(m["id"]); id != "" {
+				byID[id] = m
+			}
+		}
+	}
+	out := make([]any, 0, len(projected))
+	for _, p := range projected {
+		id := asStringState(p["id"])
+		merged := map[string]any{}
+		if prev := byID[id]; prev != nil {
+			for k, v := range prev {
+				merged[k] = v
+			}
+		}
+		for k, v := range p {
+			merged[k] = v
+		}
+		out = append(out, merged)
+	}
+	// A locked Gate 2 shot list is authoritative: drafts from an older cut must
+	// not survive beside the approved shots. Media fields on matching IDs are
+	// preserved above, while obsolete storyboard rows are intentionally removed.
+	return out
+}
+
+// syncWorkbenchGate mirrors a workbench gate decision into the v4 production
+// authority. Episodes without a series attachment (or without v4 stores) keep
+// the text-only workbench behavior; season episodes publish the same story /
+// direction lock artifacts the novel path publishes.
+func (a *App) syncWorkbenchGate(projectID, gate, decision string) error {
+	if a.V4 == nil || a.Series == nil || a.Projects == nil {
+		return nil
+	}
+	project, err := a.Projects.Get(projectID)
+	if err != nil || project == nil {
+		return err
+	}
+	if strings.TrimSpace(asStringState(project.State["series_id"])) == "" {
+		return nil
+	}
+	_, err = a.productionService().SyncGateApproval(projectID, gate, decision, "workbench", "")
+	return err
 }
 
 type repairPreviewBody struct {
-	Pipeline   *scriptparse.ScriptPipeline `json:"pipeline"`
-	FindingIDs []string                    `json:"finding_ids"`
-	UserNote   string                      `json:"user_note"`
-	Model      string                      `json:"model"`
+	ProjectID  string   `json:"project_id"`
+	FindingIDs []string `json:"finding_ids"`
+	UserNote   string   `json:"user_note"`
+	Model      string   `json:"model"`
 }
 
 func (a *App) scriptParseVersion(c *gin.Context) {
@@ -312,6 +234,40 @@ func (a *App) scriptParseVersion(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"script_pipeline": pipe})
 }
 
+// scriptParsePreview builds deterministic context and call contracts without an LLM call.
+func (a *App) scriptParsePreview(c *gin.Context) {
+	var body processBody
+	if err := c.ShouldBindJSON(&body); err != nil {
+		fail(c, 400, err)
+		return
+	}
+	packet, err := scriptparse.BuildProcessPreview(scriptparse.ProcessPreviewOpts{
+		ScriptText: body.ScriptText, Title: body.Title, Locale: localeFrom(c, body.Locale),
+		Existing: body.Existing, ExistingRoster: body.ExistingRoster,
+		ContinuityBridge: body.ContinuityBridge, StopAt: body.StopAt, UntilShots: body.UntilShots,
+		TargetDurationSec: body.TargetDurationSec, SegmentDurationSec: body.SegmentDurationSec,
+		MaxClipSec: body.MaxClipSec, OnlySceneIDs: body.OnlySceneIDs, OnlyShotIDs: body.OnlyShotIDs, RerunStage: body.RerunStage,
+		Instruction: body.Instruction,
+	})
+	if err != nil {
+		fail(c, httpStatus(err), err)
+		return
+	}
+	c.JSON(http.StatusOK, packet)
+}
+
+func (a *App) authoritativeExisting(body *processBody) error {
+	if body.Existing == nil {
+		return nil
+	}
+	pipe, err := a.loadProjectPipeline(body.LongVideoProjectID)
+	if err != nil {
+		return err
+	}
+	body.Existing = pipe
+	return nil
+}
+
 func (a *App) scriptParseProcess(c *gin.Context) {
 	if !a.requireLLM(c) {
 		return
@@ -321,12 +277,28 @@ func (a *App) scriptParseProcess(c *gin.Context) {
 		fail(c, 400, err)
 		return
 	}
+	if err := a.authoritativeExisting(&body); err != nil {
+		fail(c, httpStatus(err), err)
+		return
+	}
 	pipe, err := a.runProcess(c, body, nil)
+	var saved *port.ProjectDetail
+	if pipe != nil {
+		saved, err = a.saveProjectPipeline(body.LongVideoProjectID, pipe)
+		if err != nil {
+			fail(c, http.StatusInternalServerError, err)
+			return
+		}
+	}
 	if err != nil {
 		fail(c, httpStatus(err), err)
 		return
 	}
-	c.JSON(http.StatusOK, a.pipelineResponse(pipe, body.LongVideoProjectID))
+	response := a.pipelineResponse(pipe, body.LongVideoProjectID)
+	if saved != nil {
+		response["project_state"] = saved.State
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func (a *App) scriptParseProcessStream(c *gin.Context) {
@@ -336,6 +308,10 @@ func (a *App) scriptParseProcessStream(c *gin.Context) {
 	var body processBody
 	if err := c.ShouldBindJSON(&body); err != nil {
 		fail(c, 400, err)
+		return
+	}
+	if err := a.authoritativeExisting(&body); err != nil {
+		fail(c, httpStatus(err), err)
 		return
 	}
 	c.Header("Content-Type", "text/event-stream")
@@ -357,8 +333,11 @@ func (a *App) scriptParseProcessStream(c *gin.Context) {
 	}
 	pipe, err := a.runProcess(c, body, on)
 	if err != nil {
-		payload := map[string]any{"error": err.Error(), "stage": pipeStage(pipe), "repairable": true}
+		payload := map[string]any{"error": err.Error(), "stage": pipeStage(pipe), "repairable": pipe != nil && pipe.Workflow.Error != ""}
 		if pipe != nil {
+			if _, saveErr := a.saveProjectPipeline(body.LongVideoProjectID, pipe); saveErr != nil {
+				payload["error"] = err.Error() + "; save failed pipeline: " + saveErr.Error()
+			}
 			for k, v := range a.pipelineResponse(pipe, body.LongVideoProjectID) {
 				payload[k] = v
 			}
@@ -366,7 +345,19 @@ func (a *App) scriptParseProcessStream(c *gin.Context) {
 		write("error", payload)
 		return
 	}
-	write("result", a.pipelineResponse(pipe, body.LongVideoProjectID))
+	var saved *port.ProjectDetail
+	if pipe != nil {
+		saved, err = a.saveProjectPipeline(body.LongVideoProjectID, pipe)
+		if err != nil {
+			write("error", map[string]any{"error": err.Error(), "stage": pipeStage(pipe)})
+			return
+		}
+	}
+	response := a.pipelineResponse(pipe, body.LongVideoProjectID)
+	if saved != nil {
+		response["project_state"] = saved.State
+	}
+	write("result", response)
 }
 
 func (a *App) scriptParseRerun(c *gin.Context) {
@@ -379,61 +370,71 @@ func (a *App) scriptParseRerun(c *gin.Context) {
 		return
 	}
 	body.RerunStage = c.Param("stage")
-	if body.Existing == nil {
-		fail(c, 400, fmt.Errorf("existing_pipeline required"))
-		return
-	}
-	pipe, err := a.runProcess(c, body, nil)
+	pipeline, err := a.loadProjectPipeline(body.LongVideoProjectID)
 	if err != nil {
 		fail(c, httpStatus(err), err)
 		return
 	}
-	c.JSON(http.StatusOK, a.pipelineResponse(pipe, body.LongVideoProjectID))
+	body.Existing = pipeline
+	pipe, err := a.runProcess(c, body, nil)
+	var saved *port.ProjectDetail
+	if pipe != nil {
+		saved, err = a.saveProjectPipeline(body.LongVideoProjectID, pipe)
+		if err != nil {
+			fail(c, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	if err != nil {
+		fail(c, httpStatus(err), err)
+		return
+	}
+	response := a.pipelineResponse(pipe, body.LongVideoProjectID)
+	if saved != nil {
+		response["project_state"] = saved.State
+	}
+	c.JSON(http.StatusOK, response)
 }
 
-func (a *App) scriptParseApproveFacts(c *gin.Context) {
-	var body approveBody
+// scriptParseGetPipeline restores the latest hash-verified engine snapshot
+// together with its display projections. Project state is a client-owned cache;
+// the file snapshot is authoritative for roster and locked-shot reconciliation.
+func (a *App) scriptParseGetPipeline(c *gin.Context) {
+	projectID := c.Query("project_id")
+	pipe, err := a.loadProjectPipeline(projectID)
+	if err != nil {
+		fail(c, httpStatus(err), err)
+		return
+	}
+	saved, err := a.saveProjectPipeline(projectID, pipe)
+	if err != nil {
+		fail(c, httpStatus(err), err)
+		return
+	}
+	response := a.pipelineResponse(pipe, projectID)
+	response["project_state"] = saved.State
+	c.JSON(http.StatusOK, response)
+}
+
+// Applying a repair never creates an approvable intermediate snapshot.
+// Run a fresh production blueprint candidate with independent revalidation.
+func (a *App) scriptParseRepairRequestPreview(c *gin.Context) {
+	var body repairPreviewBody
 	if err := c.ShouldBindJSON(&body); err != nil {
 		fail(c, 400, err)
 		return
 	}
-	if body.Pipeline == nil {
-		fail(c, 400, fmt.Errorf("pipeline required"))
+	pipe, err := a.loadProjectPipeline(body.ProjectID)
+	if err != nil {
+		fail(c, httpStatus(err), err)
 		return
 	}
-	if err := scriptparse.ApproveFacts(body.Pipeline); err != nil {
-		fail(c, 400, err)
+	packet, err := scriptparse.BuildRepairRequestPreview(pipe, body.FindingIDs, body.UserNote)
+	if err != nil {
+		fail(c, httpStatus(err), err)
 		return
 	}
-	scriptparse.LintPipeline(body.Pipeline)
-	chars, scenes := scriptparse.RosterFromPipeline(body.Pipeline)
-	c.JSON(http.StatusOK, gin.H{
-		"script_pipeline": body.Pipeline,
-		"characters":      chars,
-		"scenes":          scenes,
-		"scene_beats":     scriptparse.SceneBeatsFromPipeline(body.Pipeline),
-	})
-}
-
-func (a *App) scriptParseApproveShots(c *gin.Context) {
-	var body approveBody
-	if err := c.ShouldBindJSON(&body); err != nil {
-		fail(c, 400, err)
-		return
-	}
-	if body.Pipeline == nil {
-		fail(c, 400, fmt.Errorf("pipeline required"))
-		return
-	}
-	if err := scriptparse.ApproveShots(body.Pipeline); err != nil {
-		fail(c, 400, err)
-		return
-	}
-	scriptparse.LintPipeline(body.Pipeline)
-	c.JSON(http.StatusOK, gin.H{
-		"script_pipeline": body.Pipeline,
-		"shots":           scriptparse.ShotsFromPipeline(body.Pipeline),
-	})
+	c.JSON(http.StatusOK, packet)
 }
 
 func (a *App) scriptParseRepairPreview(c *gin.Context) {
@@ -445,15 +446,17 @@ func (a *App) scriptParseRepairPreview(c *gin.Context) {
 		fail(c, 400, err)
 		return
 	}
-	if body.Pipeline == nil {
-		fail(c, 400, fmt.Errorf("pipeline required"))
+	pipe, err := a.loadProjectPipeline(body.ProjectID)
+	if err != nil {
+		fail(c, httpStatus(err), err)
 		return
 	}
-	res, err := scriptparse.RepairPreview(c.Request.Context(), a.llm(), scriptparse.RepairPreviewOpts{
-		Pipeline:   body.Pipeline,
+	res, err := scriptparse.RepairPreview(c.Request.Context(), a.loggedLLM("", "script_repair"), scriptparse.RepairPreviewOpts{
+		Pipeline:   pipe,
 		FindingIDs: body.FindingIDs,
 		UserNote:   body.UserNote,
 		Model:      body.Model,
+		Artifacts:  pipelineArtifacts(),
 	})
 	if err != nil {
 		fail(c, httpStatus(err), err)
@@ -476,19 +479,42 @@ func (a *App) scriptParseApplyPatches(c *gin.Context) {
 		fail(c, 400, err)
 		return
 	}
-	pipe, err := scriptparse.ApplyRepairPreview(body.Pipeline)
+	current, err := a.loadProjectPipeline(body.ProjectID)
+	if err != nil {
+		fail(c, httpStatus(err), err)
+		return
+	}
+	repairStage := scriptparse.StageDirectionRepair
+	if !current.Workflow.FactsApproved || current.Workflow.AwaitingReview == "facts" {
+		repairStage = scriptparse.StageStoryRepair
+	}
+	preview, err := pipelineArtifacts().LoadPipelineRun(current.ScriptID, current.VersionID, repairStage, body.RepairRunID)
+	if err != nil {
+		fail(c, http.StatusConflict, fmt.Errorf("load repair preview: %w", err))
+		return
+	}
+	if len(preview.StageRuns) == 0 || preview.StageRuns[len(preview.StageRuns)-1].Status != "completed" {
+		fail(c, http.StatusConflict, fmt.Errorf("repair preview is not completed"))
+		return
+	}
+	pipe, err := scriptparse.ApplyRepairPreview(preview)
 	if err != nil {
 		fail(c, 400, err)
 		return
 	}
-	chars, scenes := scriptparse.RosterFromPipeline(pipe)
-	c.JSON(http.StatusOK, gin.H{
-		"script_pipeline": pipe,
-		"characters":      chars,
-		"scenes":          scenes,
-		"scene_beats":     scriptparse.SceneBeatsFromPipeline(pipe),
-		"shots":           scriptparse.ShotsFromPipeline(pipe),
-	})
+	pipe.RepairRunID = ""
+	if err := persistPipelineReview(pipe, "apply-patches"); err != nil {
+		fail(c, http.StatusInternalServerError, err)
+		return
+	}
+	saved, err := a.saveProjectPipeline(body.ProjectID, pipe)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err)
+		return
+	}
+	response := a.pipelineResponse(pipe, body.ProjectID)
+	response["project_state"] = saved.State
+	c.JSON(http.StatusOK, response)
 }
 
 func (a *App) runProcess(c *gin.Context, body processBody, on scriptparse.StageProgressFn) (*scriptparse.ScriptPipeline, error) {
@@ -496,6 +522,15 @@ func (a *App) runProcess(c *gin.Context, body processBody, on scriptparse.StageP
 	if rec.Active() {
 		rec.Started(body.Title, body.TargetDurationSec)
 	}
+	// A panic must not leave a run stuck at "生成中" forever.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if rec.Active() {
+				rec.Failed(fmt.Sprintf("panic: %v", recovered))
+			}
+			panic(recovered)
+		}
+	}()
 	wrapped := on
 	if rec.Active() {
 		wrapped = func(ev scriptparse.ProgressEvent) {
@@ -510,17 +545,21 @@ func (a *App) runProcess(c *gin.Context, body processBody, on scriptparse.StageP
 		Title:              body.Title,
 		Locale:             localeFrom(c, body.Locale),
 		Model:              body.Model,
+		Artifacts:          scriptparse.NewFileArtifactStore(runtimepaths.WorkspaceDir()),
 		Existing:           body.Existing,
 		ExistingRoster:     body.ExistingRoster,
+		ContinuityBridge:   body.ContinuityBridge,
 		StopAt:             body.StopAt,
 		UntilShots:         body.UntilShots,
 		TargetDurationSec:  body.TargetDurationSec,
 		SegmentDurationSec: body.SegmentDurationSec,
 		MaxClipSec:         body.MaxClipSec,
 		OnlySceneIDs:       body.OnlySceneIDs,
+		OnlyShotIDs:        body.OnlyShotIDs,
 		RerunStage:         body.RerunStage,
+		Instruction:        body.Instruction,
 	}
-	pipe, err := scriptparse.RunProcess(c.Request.Context(), a.llm(), opts, wrapped)
+	pipe, err := scriptparse.RunProcess(c.Request.Context(), a.loggedLLM(body.LongVideoProjectID, "script_pipeline"), opts, wrapped)
 	if err != nil {
 		if rec.Active() {
 			rec.Failed(err.Error())
@@ -555,7 +594,10 @@ func (a *App) pipelineResponse(pipe *scriptparse.ScriptPipeline, projectID strin
 		resp["mood"] = pipe.StoryMap.Mood
 		resp["style_anchor"] = pipe.StoryMap.StyleAnchor
 	}
-	if pipe.Workflow.ShotsApproved || len(pipe.GenPackages) > 0 {
+	// Always expose shots whenever the pipeline has a shot list (Gate2 review),
+	// not only after approval / gen-pack presence — otherwise activity + clients
+	// see "0 shots" and skip persisting storyboard rows.
+	if pipe.Workflow.ShotsApproved || len(pipe.ShotList) > 0 || len(pipe.GenPackages) > 0 {
 		resp["shots"] = scriptparse.ShotsFromPipeline(pipe)
 	}
 	return resp

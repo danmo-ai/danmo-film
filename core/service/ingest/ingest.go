@@ -148,6 +148,7 @@ func IngestTaskAssetIDs(ctx context.Context, gen port.GenerationProvider, store 
 	if tid == "" {
 		tid = str(out["task_id"])
 	}
+	meta := lineageMetadataFromTask(out)
 	var filmIDs []string
 	var providerIDs []string
 	for _, rid := range rawIDs {
@@ -155,7 +156,7 @@ func IngestTaskAssetIDs(ctx context.Context, gen port.GenerationProvider, store 
 		if aid == "" {
 			continue
 		}
-		row, err := IngestProviderAsset(ctx, gen, store, aid, kind, "", tid, nil)
+		row, err := IngestProviderAsset(ctx, gen, store, aid, kind, "", tid, meta)
 		if err != nil {
 			out["ingest_error"] = err.Error()
 			return out
@@ -298,6 +299,52 @@ func MaterializeSegmentPath(ctx context.Context, assetID, dest string, gen port.
 		return copyFile(src, dest)
 	}
 	return gen.DownloadResult(ctx, aid, dest)
+}
+
+// lineageMetadataFromTask keeps request lineage on ingested Film assets so
+// generation attempts remain replayable (profile/model/protocol/prompt/refs).
+func lineageMetadataFromTask(task map[string]any) map[string]any {
+	meta := map[string]any{}
+	if raw, ok := task["metadata"].(map[string]any); ok {
+		for k, v := range raw {
+			meta[k] = v
+		}
+	}
+	if req, ok := task["request"].(map[string]any); ok {
+		meta["source_request"] = sanitizeRequestLineage(req)
+	} else if req, ok := task["request_body"].(map[string]any); ok {
+		meta["source_request"] = sanitizeRequestLineage(req)
+	}
+	for _, k := range []string{"model", "profile_id", "film_protocol", "mode", "prompt", "negative_prompt"} {
+		if v, ok := task[k]; ok && str(v) != "" {
+			if _, exists := meta[k]; !exists {
+				meta[k] = v
+			}
+		}
+	}
+	if len(meta) == 0 {
+		return nil
+	}
+	meta["generation_lineage"] = true
+	return meta
+}
+
+func sanitizeRequestLineage(req map[string]any) map[string]any {
+	out := map[string]any{}
+	keep := []string{
+		"model", "profile_id", "prompt", "negative_prompt", "duration", "size",
+		"resolution", "ratio", "aspect_ratio", "fps", "num_frames", "seed",
+		"generate_audio", "film_protocol", "mode", "chain_mode",
+		"source_asset_id", "start_asset_id", "end_asset_id", "tail_asset_id",
+		"reference_asset_ids", "reference_video_asset_ids", "reference_audio_asset_ids",
+		"metadata",
+	}
+	for _, k := range keep {
+		if v, ok := req[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 func cloneMap(m map[string]any) map[string]any {

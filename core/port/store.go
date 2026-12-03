@@ -36,8 +36,9 @@ type AssetStore interface {
 type ProjectSummary struct {
 	ID            string `json:"id"`
 	Title         string `json:"title"`
+	SchemaVersion int    `json:"schema_version"`
+	Incompatible  bool   `json:"incompatible"`
 	ShotCount     int    `json:"shot_count"`
-	KeyframeCount int    `json:"keyframe_count"`
 	SegmentCount  int    `json:"segment_count"`
 	HasFinal      bool   `json:"has_final"`
 	CreatedAt     string `json:"created_at"`
@@ -45,11 +46,13 @@ type ProjectSummary struct {
 }
 
 type ProjectDetail struct {
-	ID        string         `json:"id"`
-	Title     string         `json:"title"`
-	State     map[string]any `json:"state"`
-	CreatedAt string         `json:"created_at"`
-	UpdatedAt string         `json:"updated_at"`
+	ID            string         `json:"id"`
+	Title         string         `json:"title"`
+	SchemaVersion int            `json:"schema_version"`
+	Incompatible  bool           `json:"incompatible"`
+	State         map[string]any `json:"state"`
+	CreatedAt     string         `json:"created_at"`
+	UpdatedAt     string         `json:"updated_at"`
 }
 
 type ProjectStore interface {
@@ -61,28 +64,33 @@ type ProjectStore interface {
 }
 
 type SeriesSummary struct {
-	ID           string `json:"id"`
-	Title        string `json:"title"`
-	EpisodeCount int    `json:"episode_count"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	SchemaVersion int    `json:"schema_version"`
+	Incompatible  bool   `json:"incompatible"`
+	EpisodeCount  int    `json:"episode_count"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
 }
 
 type SeriesDetail struct {
-	ID        string         `json:"id"`
-	Title     string         `json:"title"`
-	State     map[string]any `json:"state"`
-	CreatedAt string         `json:"created_at"`
-	UpdatedAt string         `json:"updated_at"`
+	ID            string         `json:"id"`
+	Title         string         `json:"title"`
+	SchemaVersion int            `json:"schema_version"`
+	Incompatible  bool           `json:"incompatible"`
+	State         map[string]any `json:"state"`
+	CreatedAt     string         `json:"created_at"`
+	UpdatedAt     string         `json:"updated_at"`
 }
 
 type SeriesEpisodeSummary struct {
 	SeriesID         string `json:"series_id"`
 	EpisodeProjectID string `json:"episode_project_id"`
+	SeasonNumber     int    `json:"season_number"`
 	EpisodeNumber    int    `json:"episode_number"`
 	Title            string `json:"title"`
+	Incompatible     bool   `json:"incompatible"`
 	ShotCount        int    `json:"shot_count"`
-	KeyframeCount    int    `json:"keyframe_count"`
 	SegmentCount     int    `json:"segment_count"`
 	HasFinal         bool   `json:"has_final"`
 	CreatedAt        string `json:"created_at"`
@@ -96,39 +104,12 @@ type SeriesStore interface {
 	Update(id string, title *string, state map[string]any) (*SeriesDetail, error)
 	Delete(id string) (bool, error)
 	ListEpisodes(seriesID string) ([]SeriesEpisodeSummary, error)
-	AddEpisode(seriesID, projectID, title string, episodeNumber int) (*SeriesEpisodeSummary, error)
+	AddEpisode(seriesID, projectID, title string, seasonNumber, episodeNumber int) (*SeriesEpisodeSummary, error)
 	UpdateEpisodeTitle(seriesID, projectID, title string) (*SeriesEpisodeSummary, error)
 	RemoveEpisode(seriesID, projectID string) (bool, error)
 	FindSeriesByEpisode(projectID string) (*SeriesDetail, *SeriesEpisodeSummary, error)
-	NextEpisodeNumber(seriesID string) (int, error)
+	NextEpisodeNumber(seriesID string, seasonNumber int) (int, error)
 	AssetReferenced(assetID string) (bool, string, error)
-	LibraryReferenced(entityID string) (bool, string, error)
-}
-
-type LibraryEntityVersion struct {
-	EntityID   string         `json:"entity_id"`
-	Version    int            `json:"version"`
-	Kind       string         `json:"kind"`
-	Definition map[string]any `json:"definition"`
-	CreatedAt  string         `json:"created_at"`
-}
-
-type CharacterLibraryStore interface {
-	List(limit int) ([]LibraryEntityVersion, error)
-	Get(entityID string, version int) (*LibraryEntityVersion, error)
-	Create(definition map[string]any) (*LibraryEntityVersion, error)
-	NewVersion(entityID string, definition map[string]any) (*LibraryEntityVersion, error)
-	ListVersions(entityID string) ([]LibraryEntityVersion, error)
-	Delete(entityID string) (bool, error)
-}
-
-type SceneLibraryStore interface {
-	List(limit int) ([]LibraryEntityVersion, error)
-	Get(entityID string, version int) (*LibraryEntityVersion, error)
-	Create(definition map[string]any) (*LibraryEntityVersion, error)
-	NewVersion(entityID string, definition map[string]any) (*LibraryEntityVersion, error)
-	ListVersions(entityID string) ([]LibraryEntityVersion, error)
-	Delete(entityID string) (bool, error)
 }
 
 type ActivityEvent struct {
@@ -146,6 +127,42 @@ type ActivityEvent struct {
 	CreatedAt  string         `json:"created_at"`
 }
 
+// ModelCall is one actual provider request. Media calls may finish later; their
+// terminal status is reconciled from the tracked generation task when listed.
+type ModelCall struct {
+	ID           string         `json:"id"`
+	Kind         string         `json:"kind"`
+	Operation    string         `json:"operation"`
+	Provider     string         `json:"provider"`
+	Model        string         `json:"model"`
+	ProjectID    string         `json:"project_id,omitempty"`
+	ProjectTitle string         `json:"project_title,omitempty"`
+	TaskID       string         `json:"task_id,omitempty"`
+	Status       string         `json:"status"`
+	DurationMS   int64          `json:"duration_ms"`
+	InputTokens  int            `json:"input_tokens,omitempty"`
+	OutputTokens int            `json:"output_tokens,omitempty"`
+	Error        string         `json:"error,omitempty"`
+	Request      map[string]any `json:"request,omitempty"`
+	Response     map[string]any `json:"response,omitempty"`
+	CreatedAt    string         `json:"created_at"`
+	UpdatedAt    string         `json:"updated_at"`
+}
+
+type ModelCallFilter struct {
+	Kind   string
+	Status string
+	Model  string
+	Limit  int
+	Offset int
+}
+
+type ModelCallStore interface {
+	Append(call ModelCall) (*ModelCall, error)
+	List(f ModelCallFilter) ([]ModelCall, error)
+	Get(id string) (*ModelCall, error)
+}
+
 type ActivityFilter struct {
 	Limit      int
 	Offset     int
@@ -160,6 +177,8 @@ type ActivityFilter struct {
 type ActivityStore interface {
 	Append(ev ActivityEvent) (*ActivityEvent, error)
 	List(projectID string, f ActivityFilter) ([]ActivityEvent, error)
+	ListGeneration(f ActivityFilter) ([]ActivityEvent, error)
+	ListAll(f ActivityFilter) ([]ActivityEvent, error)
 	Count(projectID string, f ActivityFilter) (int, error)
 	GetParseRun(projectID, parseRunID string) (map[string]any, error)
 }

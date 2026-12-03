@@ -5,30 +5,6 @@ import (
 	"testing"
 )
 
-func TestLLMProfilesMigratesLegacy(t *testing.T) {
-	s := Hydrate(Settings{
-		"providers": map[string]any{
-			"llm": map[string]any{
-				"protocol": "openai",
-				"base_url": "https://api.deepseek.com/v1",
-				"api_key":  "sk-x",
-				"model":    "deepseek-chat",
-			},
-			"llm_profiles": []any{},
-		},
-	})
-	profiles := LLMProfiles(s)
-	if len(profiles) != 1 {
-		t.Fatalf("len=%d", len(profiles))
-	}
-	if profiles[0].Models[0].ID != "deepseek-chat" {
-		t.Fatalf("model=%q", profiles[0].Models[0].ID)
-	}
-	if profiles[0].BaseURL != "https://api.deepseek.com/v1" {
-		t.Fatalf("base=%q", profiles[0].BaseURL)
-	}
-}
-
 func TestProfileFromPreset(t *testing.T) {
 	p, ok := ProfileFromPreset("deepseek-chat", "deepseek-1")
 	if !ok || p.ID != "deepseek-1" || p.Protocol != "openai" {
@@ -181,40 +157,6 @@ func TestDefaultLLMCapacityInSettings(t *testing.T) {
 	}
 }
 
-func TestMigrateProfileCapacityToModelParams(t *testing.T) {
-	s := Hydrate(Settings{
-		"providers": map[string]any{
-			"llm_model_params": map[string]any{},
-			"llm_profiles": []any{
-				map[string]any{
-					"id": "a", "protocol": "openai", "base_url": "http://a", "enabled": true,
-					"models": []any{
-						map[string]any{
-							"id": "legacy-m", "enabled": true,
-							"context_window": 99000, "max_output_tokens": 2048,
-						},
-					},
-				},
-			},
-		},
-	})
-	p := LLMModelParamsMap(s)["legacy-m"]
-	if p.ContextWindow != 99_000 || p.MaxOutputTokens != 2048 {
-		t.Fatalf("migrate=%+v", p)
-	}
-	// ProfilesToAny no longer persists capacity on model rows.
-	for _, row := range ProfilesToAny(LLMProfiles(s)) {
-		m := row.(map[string]any)
-		models := m["models"].([]any)
-		for _, mi := range models {
-			mr := mi.(map[string]any)
-			if _, ok := mr["context_window"]; ok {
-				t.Fatalf("capacity still on profile model: %+v", mr)
-			}
-		}
-	}
-}
-
 func TestClampMaxTokens(t *testing.T) {
 	if got := ClampMaxTokens(0, 8192); got != 0 {
 		t.Fatalf("unset req=%d", got)
@@ -256,14 +198,18 @@ func TestModelParamsRoundTrip(t *testing.T) {
 	}
 }
 
-func TestProfileFromPresetHasCapacity(t *testing.T) {
+func TestProfileFromPresetCopiesSelectableModels(t *testing.T) {
 	p, ok := ProfileFromPreset("deepseek-chat", "ds")
 	if !ok {
 		t.Fatal("missing preset")
 	}
 	m, ok := FindLLMModel(p, "deepseek-chat")
-	if !ok || m.ContextWindow <= 0 || m.MaxOutputTokens <= 0 {
+	if !ok || !m.Enabled || m.ReasoningDialect != DialectDeepSeek {
 		t.Fatalf("%+v", m)
+	}
+	contextWindow, maxOutput, ok := PresetModelCapacity("deepseek-chat", "deepseek-chat")
+	if !ok || contextWindow <= 0 || maxOutput <= 0 {
+		t.Fatalf("capacity=%d/%d ok=%v", contextWindow, maxOutput, ok)
 	}
 }
 

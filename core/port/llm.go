@@ -43,11 +43,11 @@ type ModelGenParams struct {
 }
 
 type LLMChatRequest struct {
-	Model     string
-	Messages  []ChatMessage
-	Tools     []map[string]any
+	Model      string
+	Messages   []ChatMessage
+	Tools      []map[string]any
 	ToolChoice string
-	GenParams *ModelGenParams
+	GenParams  *ModelGenParams
 }
 
 type LLMUsage struct {

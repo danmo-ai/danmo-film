@@ -15,9 +15,8 @@ func TestComposeCharacterLookBody(t *testing.T) {
 	}
 }
 
-func TestParseRegistryLooksFallbackLookBody(t *testing.T) {
-	looks := parseRegistryLooks(nil, "灰袍", "默认", "c1_look_")
-	if len(looks) != 1 || looks[0].Wardrobe != "灰袍" || looks[0].Label != "默认" {
+func TestParseRegistryLooksEmpty(t *testing.T) {
+	if looks := parseRegistryLooks(nil, "", "默认", "c1_look_"); len(looks) != 0 {
 		t.Fatalf("%#v", looks)
 	}
 }
@@ -56,11 +55,11 @@ func TestRosterFromPipelineReuseCreate(t *testing.T) {
 	if len(chars) != 2 || len(scenes) != 1 {
 		t.Fatalf("lens %d %d", len(chars), len(scenes))
 	}
-	if chars[0]["id"] != "char_existing" || chars[0]["episode_only"] != nil {
+	if chars[0]["id"] != "char_existing" || chars[0]["episode_only"] != false {
 		t.Fatalf("reuse char %#v", chars[0])
 	}
 	if chars[1]["episode_only"] != true {
-		t.Fatalf("create char should be episode_only %#v", chars[1])
+		t.Fatalf("episode scope must be explicit in the UI projection %#v", chars[1])
 	}
 	looks0 := chars[0]["looks"].([]any)
 	body := looks0[0].(map[string]any)["body"].(string)
@@ -69,6 +68,35 @@ func TestRosterFromPipelineReuseCreate(t *testing.T) {
 	}
 	if scenes[0]["id"] != "loc_rain" {
 		t.Fatalf("scene %#v", scenes[0])
+	}
+}
+
+func TestAttachRosterToEpisodeScopeAndPreserveMedia(t *testing.T) {
+	pipe := &ScriptPipeline{EntityRegistry: &EntityRegistry{
+		Characters: []RegistryCharacter{
+			{CharacterID: "char_luchen", Name: "陆沉", Scope: ScopeEpisode, Looks: []RegistryLook{{LookID: "look_luchen", Label: "默认", Scope: ScopeEpisode}}},
+			{CharacterID: "char_xingzhe", Name: "行者", Scope: ScopeSeries, Decision: DecisionReuse, Looks: []RegistryLook{{LookID: "look_new", Label: "本集", Scope: ScopeEpisode}}},
+		},
+		Locations: []RegistryLocation{{LocationID: "loc_command", Name: "指挥中心", Scope: ScopeEpisode, Looks: []RegistryLook{{LookID: "look_command", Scope: ScopeEpisode}}}},
+	}}
+	state := map[string]any{
+		"characters": []any{map[string]any{"id": "char_luchen", "looks": []any{map[string]any{"id": "look_luchen", "wardrobe_ref_asset_id": "fas_character"}}}},
+		"scenes":     []any{map[string]any{"id": "loc_command", "looks": []any{map[string]any{"id": "look_command", "reference_asset_id": "fas_scene"}}}},
+	}
+	series := map[string]any{"characters": []any{map[string]any{"id": "char_xingzhe", "name": "行者", "looks": []any{map[string]any{"id": "look_master"}}}}}
+	got := AttachRosterToEpisode(pipe, state, series)
+	if len(got.Characters) != 1 || got.Characters[0]["id"] != "char_luchen" || len(got.Cast) != 2 {
+		t.Fatalf("episode-owned cast lost: %#v", got)
+	}
+	looks := got.Characters[0]["looks"].([]any)
+	if looks[0].(map[string]any)["wardrobe_ref_asset_id"] != "fas_character" {
+		t.Fatalf("character media lost: %#v", looks)
+	}
+	if len(got.Scenes) != 1 || got.Scenes[0]["looks"].([]any)[0].(map[string]any)["reference_asset_id"] != "fas_scene" {
+		t.Fatalf("scene media lost: %#v", got.Scenes)
+	}
+	if got.Cast[1]["character_id"] != "char_xingzhe" || got.Cast[1]["source"] != "series" {
+		t.Fatalf("series link lost: %#v", got.Cast)
 	}
 }
 
@@ -83,7 +111,7 @@ func TestFormatExistingRosterBlock(t *testing.T) {
 			Looks: []ExistingLook{{ID: "sl1", Label: "夜", Body: "反光"}},
 		}},
 	})
-	if !containsAll(s, "c1", "行者", "l1", "s1", "雨巷") {
+	if !containsAll(s, "character_id=c1", "行者", "look_id=l1", "location_id=s1", "雨巷", "scope=series") {
 		t.Fatalf("block %q", s)
 	}
 }
@@ -95,6 +123,48 @@ func containsAll(s string, parts ...string) bool {
 		}
 	}
 	return true
+}
+
+func TestRematchRegistryToExistingRoster(t *testing.T) {
+	pipe := &ScriptPipeline{
+		EntityRegistry: &EntityRegistry{
+			Characters: []RegistryCharacter{{
+				CharacterID: "tmp_xingzhe", Decision: DecisionCreate, Scope: ScopeEpisode,
+				Name: "行者", Aliases: []string{"他"},
+				Looks: []RegistryLook{{LookID: "tmp_look", Decision: DecisionCreate, Label: "默认", Wardrobe: "青衫"}},
+			}},
+			Locations: []RegistryLocation{{
+				LocationID: "tmp_rain", Decision: DecisionCreate, Scope: ScopeEpisode, Name: "雨巷",
+				Looks: []RegistryLook{{LookID: "tmp_sl", Decision: DecisionCreate, Label: "夜", Body: "湿"}},
+			}},
+		},
+		StoryMap: &StoryMap{},
+	}
+	roster := &ExistingRoster{
+		Characters: []ExistingCharacter{{
+			ID: "char_xingzhe", Name: "行者",
+			Looks: []ExistingLook{{ID: "look_default", Label: "默认", Body: "青衫芒鞋"}},
+		}},
+		Scenes: []ExistingScene{{
+			ID: "loc_rain", Name: "雨巷",
+			Looks: []ExistingLook{{ID: "sl_night", Label: "夜", Body: "青石反光"}},
+		}},
+	}
+	RematchRegistryToExistingRoster(pipe, roster)
+	c := pipe.EntityRegistry.Characters[0]
+	if c.Decision != DecisionReuse || c.ExistingCharacterID != "char_xingzhe" || c.CharacterID != "char_xingzhe" {
+		t.Fatalf("char rematch failed: %#v", c)
+	}
+	if c.Looks[0].Decision != DecisionReuse || c.Looks[0].ExistingLookID != "look_default" {
+		t.Fatalf("look rematch failed: %#v", c.Looks[0])
+	}
+	loc := pipe.EntityRegistry.Locations[0]
+	if loc.Decision != DecisionReuse || loc.ExistingLocationID != "loc_rain" || loc.LocationID != "loc_rain" {
+		t.Fatalf("loc rematch failed: %#v", loc)
+	}
+	if pipe.StoryMap.Characters[0].CharacterID != "char_xingzhe" {
+		t.Fatal("story map not synced")
+	}
 }
 
 func TestLintReuseMissingID(t *testing.T) {
@@ -114,5 +184,34 @@ func TestLintReuseMissingID(t *testing.T) {
 	}
 	if !saw {
 		t.Fatalf("expected reuse id finding: %#v", findings)
+	}
+}
+
+func TestNormalizeEntityRegistrySanitizesRoleAndKeepsOneLead(t *testing.T) {
+	reg := &EntityRegistry{Characters: []RegistryCharacter{
+		{Name: "陆沉", Role: "技术中队新来的硕士，公大电子信息工程毕业"},
+		{Name: "刘明", Role: "网安支队长"},
+		{Name: "老王", Role: ""},
+	}}
+	NormalizeEntityRegistry(reg, "zh")
+	if reg.Characters[0].Role != "protagonist" {
+		t.Fatalf("expected first character promoted to protagonist, got %q", reg.Characters[0].Role)
+	}
+	for i := 1; i < len(reg.Characters); i++ {
+		if reg.Characters[i].Role != "supporting" {
+			t.Fatalf("expected supporting, got %q", reg.Characters[i].Role)
+		}
+	}
+}
+
+func TestEnsureSingleProtagonistDemotesExtras(t *testing.T) {
+	reg := &EntityRegistry{Characters: []RegistryCharacter{
+		{Name: "A", Role: "protagonist"},
+		{Name: "B", Role: "protagonist"},
+		{Name: "C", Role: "extra"},
+	}}
+	ensureSingleProtagonist(reg)
+	if reg.Characters[0].Role != "protagonist" || reg.Characters[1].Role != "supporting" || reg.Characters[2].Role != "extra" {
+		t.Fatalf("roles %#v", reg.Characters)
 	}
 }

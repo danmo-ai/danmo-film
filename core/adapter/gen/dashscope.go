@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,7 +15,7 @@ import (
 	"github.com/danmo-ai/danmo-film/core/port"
 )
 
-// DashScope 通义万相 video-synthesis (wan2.x) — one official async API.
+// DashScope 通义万相 Wan 3.0 video-synthesis + entity image creation — official async API.
 type DashScopeProvider struct {
 	base   string // native AIGC root (no /compatible-mode, no /api/v1)
 	apiKey string
@@ -27,7 +28,7 @@ type DashScopeProvider struct {
 
 func NewDashScope(base, apiKey, model string) *DashScopeProvider {
 	if model == "" {
-		model = "wan2.2-t2v-plus"
+		model = "wan3.0-video"
 	}
 	return &DashScopeProvider{
 		base:   normalizeDashScopeBase(base),
@@ -187,6 +188,13 @@ func (p *DashScopeProvider) CreateImage(ctx context.Context, body map[string]any
 	}
 	model := first(req.Model, "qwen-image-3.0-pro")
 	prompt := req.Prompt
+	if np := strings.TrimSpace(req.NegativePrompt); np != "" {
+		// Native text2image supports negative_prompt; the multimodal route does
+		// not. Preserve the caller's exclusions instead of silently dropping them.
+		if dashUsesMultimodalImage(model) {
+			prompt += "\nExclude from the generated image: " + np
+		}
+	}
 	size := dashImageSize(req.Size)
 	refs := filterNonEmptyURLs(req.ReferenceImages)
 	if req.SourceID != "" {
@@ -218,9 +226,12 @@ func (p *DashScopeProvider) CreateImage(ctx context.Context, body map[string]any
 		return nil, fmt.Errorf("dashscope unsupported image mode %q", req.Mode)
 	}
 	payload := map[string]any{
-		"model": model,
-		"input": map[string]any{"prompt": prompt},
+		"model":      model,
+		"input":      map[string]any{"prompt": prompt},
 		"parameters": map[string]any{"size": size, "n": 1},
+	}
+	if np := strings.TrimSpace(req.NegativePrompt); np != "" {
+		payload["parameters"].(map[string]any)["negative_prompt"] = np
 	}
 	m, err := p.postJSON(ctx, "/api/v1/services/aigc/text2image/image-synthesis", payload, true)
 	if err != nil {
@@ -371,12 +382,171 @@ func dashMultimodalImageURL(m map[string]any) string {
 	return ""
 }
 
-func (p *DashScopeProvider) CreateVideo(ctx context.Context, body map[string]any) (map[string]any, error) {
-	return p.submitVideo(ctx, body)
+// CreateOmniVideo submits a typed ShotGroup job to Wan 3.0 (wan3.0-video /
+// wan3.0-video-prime). One official async endpoint; the model routes on
+// input.media types. Legacy wan2.x per-shot protocols are removed — models
+// without a verified v4 capability row fail loud in the Router before this.
+func (p *DashScopeProvider) CreateOmniVideo(ctx context.Context, req port.OmniVideoRequest) (*port.OmniTask, error) {
+	if p.apiKey == "" {
+		return nil, fmt.Errorf("dashscope API key not configured")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	model := bareOmniModel(req.ModelProfile)
+	if !strings.HasPrefix(strings.ToLower(model), "wan3.0-video") {
+		return nil, fmt.Errorf("dashscope adapter only implements Wan 3.0 (got %q); 该模型不符合 v4 原生多镜头生产契约", model)
+	}
+	payload, err := p.buildWan3OmniPayload(model, req)
+	if err != nil {
+		return nil, err
+	}
+	m, err := p.postJSON(ctx, "/api/v1/services/aigc/video-generation/video-synthesis", payload, true)
+	if err != nil {
+		return nil, err
+	}
+	tid := ""
+	if out, ok := m["output"].(map[string]any); ok {
+		tid = strVal(out["task_id"])
+	}
+	if tid == "" {
+		tid = nestedOrFlatID(m)
+	}
+	if tid == "" {
+		return nil, fmt.Errorf("dashscope video task id missing")
+	}
+	return &port.OmniTask{ID: tid, Status: "queued", Kind: "video", Raw: m}, nil
 }
 
-func (p *DashScopeProvider) EditVideo(ctx context.Context, body map[string]any) (map[string]any, error) {
-	return p.submitVideo(ctx, body)
+// CreateAudio fails loud: DashScope TTS in Film routes through audio profiles
+// (danmo-make / minimax), not the video adapter.
+func (p *DashScopeProvider) CreateAudio(_ context.Context, _ port.AudioRequest) (*port.OmniTask, error) {
+	return nil, fmt.Errorf("dashscope video adapter does not implement TTS; configure an audio profile")
+}
+
+func bareOmniModel(profileRef string) string {
+	ref := strings.TrimSpace(profileRef)
+	if i := strings.LastIndex(ref, "/"); i >= 0 && i+1 < len(ref) {
+		return strings.TrimSpace(ref[i+1:])
+	}
+	return ref
+}
+
+// buildWan3OmniPayload maps the typed group onto Wan 3.0 input.media + parameters.
+// Only the verified reference_image/video/audio branch is used: source_video
+// extension maps to reference_video. Unverified temporal frame mappings fail
+// loud instead of masquerading as reference_image.
+func (p *DashScopeProvider) buildWan3OmniPayload(model string, req port.OmniVideoRequest) (map[string]any, error) {
+	prompt := strings.TrimSpace(req.ScenePrompt)
+	if prompt == "" {
+		return nil, fmt.Errorf("wan3.0 requires scene_prompt")
+	}
+	if np := strings.TrimSpace(req.NegativePrompt); np != "" {
+		prompt += "\nAvoid: " + np
+	}
+	switch {
+	case req.GenerationSemantic == port.SemanticVideoExtend:
+		prompt = "Extend the reference video: " + prompt
+	case req.EditIntent == "refine":
+		prompt = "Edit the reference video: " + prompt
+	case req.EditIntent == "extend":
+		prompt = "Extend the reference video: " + prompt
+	}
+	input := map[string]any{"prompt": prompt}
+	media := make([]map[string]any, 0, len(req.References)+1)
+	nImage, nVideo, nAudio := 0, 0, 0
+	for _, ref := range req.References {
+		switch ref.Role {
+		case "start_frame", "end_frame":
+			return nil, fmt.Errorf("wan3.0 %s mapping is not verified in this adapter; reference_image is not a substitute for a temporal frame", ref.Role)
+		}
+		url := p.resolveStage(ref.AssetRef)
+		if url == "" {
+			return nil, fmt.Errorf("wan3.0 reference %q not staged", ref.AssetRef)
+		}
+		switch ref.Kind {
+		case "image":
+			nImage++
+			media = append(media, map[string]any{"type": "reference_image", "url": url})
+		case "video":
+			nVideo++
+			media = append(media, map[string]any{"type": "reference_video", "url": url})
+		case "audio":
+			nAudio++
+			media = append(media, map[string]any{"type": "reference_audio", "url": url})
+		default:
+			return nil, fmt.Errorf("wan3.0 unsupported reference kind %q", ref.Kind)
+		}
+	}
+	if nImage > 10 || nVideo > 5 || nAudio > 5 {
+		return nil, fmt.Errorf("wan3.0 reference limits exceeded (images %d/10, videos %d/5, audios %d/5); split the group explicitly", nImage, nVideo, nAudio)
+	}
+	if (req.EditIntent != "" || req.GenerationSemantic == port.SemanticVideoExtend) && nVideo == 0 {
+		return nil, fmt.Errorf("wan3.0 %s requires a source reference_video binding", first(req.EditIntent, string(req.GenerationSemantic)))
+	}
+	if req.GenerationSemantic == port.SemanticVideoExtend {
+		nSource := 0
+		for _, ref := range req.References {
+			if ref.Role == "source_video" {
+				nSource++
+			}
+		}
+		if nSource != 1 || nVideo != 1 {
+			return nil, fmt.Errorf("wan3.0 video_extend requires exactly one role=source_video and no ordinary reference_video ambiguity")
+		}
+	}
+	if len(media) > 0 {
+		input["media"] = media
+	}
+	params := map[string]any{
+		// Film's scene prompt is authoritative — no vendor prompt rewriting.
+		"prompt_extend": false,
+	}
+	if req.EditIntent == "refine" {
+		// Official recommendation: keep source aspect ratio and duration.
+		params["ratio"] = "adaptive"
+		params["duration"] = -1
+	} else {
+		if req.DurationSec > 0 {
+			params["duration"] = int(math.Round(req.DurationSec))
+		}
+		if len(media) > 0 {
+			params["ratio"] = "adaptive"
+		}
+	}
+	if res := dashVideoResolution(req.Resolution); res != "" {
+		params["resolution"] = res
+	}
+	return map[string]any{"model": model, "input": input, "parameters": params}, nil
+}
+
+// GetOmniTask polls the async task in typed form.
+func (p *DashScopeProvider) GetOmniTask(ctx context.Context, taskID string) (*port.OmniTask, error) {
+	m, err := p.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return omniTaskFromEnvelope(m), nil
+}
+
+func omniTaskFromEnvelope(m map[string]any) *port.OmniTask {
+	t := &port.OmniTask{
+		ID: strVal(m["id"]), Status: strVal(m["status"]), Kind: strVal(m["kind"]),
+		Error: strVal(m["error"]), Raw: m,
+	}
+	if ids, ok := m["asset_ids"].([]string); ok {
+		t.ProviderAssetIDs = ids
+	} else if arr, ok := m["asset_ids"].([]any); ok {
+		for _, v := range arr {
+			if s := strVal(v); s != "" {
+				t.ProviderAssetIDs = append(t.ProviderAssetIDs, s)
+			}
+		}
+	}
+	if cuts, ok := m["cut_points_sec"].([]float64); ok {
+		t.CutPointsSec = cuts
+	}
+	return t
 }
 
 func dashVideoResolution(res string) string {
@@ -394,185 +564,6 @@ func dashVideoResolution(res string) string {
 	default:
 		return res
 	}
-}
-
-func filterNonEmptyURLs(urls []string) []string {
-	out := make([]string, 0, len(urls))
-	for _, u := range urls {
-		u = strings.TrimSpace(u)
-		if u != "" {
-			out = append(out, u)
-		}
-	}
-	return out
-}
-
-func (p *DashScopeProvider) resolveVideoURLs(req *port.VideoRequest) {
-	if req.FirstFrame != "" {
-		req.FirstFrame = p.resolveStage(req.FirstFrame)
-	}
-	if req.LastFrame != "" {
-		req.LastFrame = p.resolveStage(req.LastFrame)
-	}
-	if req.SourceVideo != "" {
-		req.SourceVideo = p.resolveStage(req.SourceVideo)
-	}
-	for i, id := range req.ReferenceImages {
-		req.ReferenceImages[i] = p.resolveStage(id)
-	}
-	for i, id := range req.ReferenceVideos {
-		req.ReferenceVideos[i] = p.resolveStage(id)
-	}
-}
-
-func buildDashV2VMedia(videos, images []string, v2vSlot string) []map[string]any {
-	media := make([]map[string]any, 0, len(videos)+len(images))
-	if strings.EqualFold(strings.TrimSpace(v2vSlot), "first_clip") {
-		media = append(media, map[string]any{"type": "first_clip", "url": videos[0]})
-		return media
-	}
-	for _, u := range videos {
-		media = append(media, map[string]any{"type": "reference_video", "url": u})
-	}
-	for _, u := range images {
-		media = append(media, map[string]any{"type": "reference_image", "url": u})
-	}
-	return media
-}
-
-// buildDashVideoInput maps a normalized VideoRequest onto DashScope input.
-// protocol / v2vSlot come from providers.video_model_params (not model-id heuristics).
-// Task kind is derived from filled media slots.
-func buildDashVideoInput(model string, req port.VideoRequest, protocol, v2vSlot string) (map[string]any, error) {
-	_ = model
-	input := map[string]any{}
-	if req.Prompt != "" {
-		input["prompt"] = req.Prompt
-	}
-	if np := strings.TrimSpace(req.NegativePrompt); np != "" {
-		input["negative_prompt"] = np
-	}
-	kind := DeriveVideoMode(req)
-
-	switch protocol {
-	case "", "dashscope_img_url":
-		switch kind {
-		case port.VideoModeT2V:
-			return input, nil
-		case port.VideoModeI2V, port.VideoModeFLF:
-			if req.FirstFrame == "" {
-				return nil, fmt.Errorf("dashscope i2v requires source_asset_id")
-			}
-			input["img_url"] = req.FirstFrame
-			return input, nil
-		default:
-			return nil, fmt.Errorf("dashscope protocol %q does not support slot combination %s (configure video_model_params.protocol=dashscope_media)", protocol, kind)
-		}
-
-	case "dashscope_media":
-		switch kind {
-		case port.VideoModeT2V:
-			return input, nil
-		case port.VideoModeI2V:
-			input["media"] = []map[string]any{{"type": "first_frame", "url": req.FirstFrame}}
-			return input, nil
-		case port.VideoModeFLF:
-			input["media"] = []map[string]any{
-				{"type": "first_frame", "url": req.FirstFrame},
-				{"type": "last_frame", "url": req.LastFrame},
-			}
-			return input, nil
-		case port.VideoModeR2V:
-			refs := filterNonEmptyURLs(req.ReferenceImages)
-			media := make([]map[string]any, 0, len(refs)+len(req.ReferenceVideos))
-			for _, u := range refs {
-				media = append(media, map[string]any{"type": "reference_image", "url": u})
-			}
-			for _, u := range filterNonEmptyURLs(req.ReferenceVideos) {
-				media = append(media, map[string]any{"type": "reference_video", "url": u})
-			}
-			if len(media) == 0 {
-				return nil, fmt.Errorf("dashscope r2v requires reference_asset_ids")
-			}
-			input["media"] = media
-			return input, nil
-		case port.VideoModeV2V:
-			videos := filterNonEmptyURLs(req.ReferenceVideos)
-			if req.SourceVideo != "" {
-				found := false
-				for _, v := range videos {
-					if v == req.SourceVideo {
-						found = true
-						break
-					}
-				}
-				if !found {
-					videos = append([]string{req.SourceVideo}, videos...)
-				}
-			}
-			if len(videos) == 0 {
-				return nil, fmt.Errorf("dashscope v2v requires source_video_asset_id or reference_video_asset_ids")
-			}
-			input["media"] = buildDashV2VMedia(videos, filterNonEmptyURLs(req.ReferenceImages), v2vSlot)
-			return input, nil
-		default:
-			return nil, fmt.Errorf("dashscope unsupported media slot combination %q", kind)
-		}
-
-	default:
-		return nil, fmt.Errorf("dashscope unknown film_protocol %q", protocol)
-	}
-}
-
-func (p *DashScopeProvider) submitVideo(ctx context.Context, body map[string]any) (map[string]any, error) {
-	if p.apiKey == "" {
-		return nil, fmt.Errorf("dashscope API key not configured")
-	}
-	req, err := ParseVideoRequest(body)
-	if err != nil {
-		return nil, err
-	}
-	if req.Model == "" {
-		req.Model = p.model
-	}
-	protocol := filmProtocolFromBody(body)
-	if protocol == "" {
-		return nil, fmt.Errorf("dashscope model %q missing film_protocol (set providers.video_model_params)", req.Model)
-	}
-	p.resolveVideoURLs(&req)
-	input, err := buildDashVideoInput(req.Model, req, protocol, strVal(body["film_v2v_slot"]))
-	if err != nil {
-		return nil, err
-	}
-	params := map[string]any{}
-	if req.DurationSec > 0 {
-		params["duration"] = int(req.DurationSec)
-	}
-	if res := dashVideoResolution(first(req.Resolution, req.Size)); res != "" {
-		params["resolution"] = res
-	}
-	if req.Ratio != "" {
-		params["ratio"] = req.Ratio
-	}
-	if req.Seed != 0 {
-		params["seed"] = req.Seed
-	}
-	payload := map[string]any{"model": req.Model, "input": input, "parameters": params}
-	m, err := p.postJSON(ctx, "/api/v1/services/aigc/video-generation/video-synthesis", payload, true)
-	if err != nil {
-		return nil, err
-	}
-	tid := ""
-	if out, ok := m["output"].(map[string]any); ok {
-		tid = strVal(out["task_id"])
-	}
-	if tid == "" {
-		tid = nestedOrFlatID(m)
-	}
-	if tid == "" {
-		return nil, fmt.Errorf("dashscope video task id missing")
-	}
-	return taskEnvelope(tid, "queued", "video", nil), nil
 }
 
 func (p *DashScopeProvider) GetTask(ctx context.Context, taskID string) (map[string]any, error) {
@@ -594,9 +585,9 @@ func (p *DashScopeProvider) GetTask(ctx context.Context, taskID string) (map[str
 		return nil, err
 	}
 	outp, _ := m["output"].(map[string]any)
-	status := mapArkStatus(strVal(outp["task_status"]))
+	status := mapVendorTaskStatus(strVal(outp["task_status"]))
 	if status == "queued" {
-		status = mapArkStatus(strVal(m["task_status"]))
+		status = mapVendorTaskStatus(strVal(m["task_status"]))
 	}
 	url := first(strVal(outp["video_url"]), dashResultsURL(outp))
 	kind := "video"
@@ -609,6 +600,14 @@ func (p *DashScopeProvider) GetTask(ctx context.Context, taskID string) (map[str
 		kind = "image"
 	}
 	out := taskEnvelope(taskID, status, kind, nil)
+	if status == "failed" {
+		code := first(strVal(outp["code"]), strVal(m["code"]))
+		message := first(strVal(outp["message"]), strVal(m["message"]))
+		out["error"] = strings.TrimSpace(strings.TrimSpace(code + " " + message))
+		if out["error"] == "" {
+			out["error"] = "dashscope video task failed without a provider error message"
+		}
+	}
 	if status == "completed" {
 		if url == "" {
 			return nil, fmt.Errorf("dashscope completed task missing video/image url")

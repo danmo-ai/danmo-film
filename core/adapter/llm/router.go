@@ -104,7 +104,7 @@ func (r *Router) Chat(ctx context.Context, req port.LLMChatRequest) (port.LLMCha
 
 	// Protocol dialect: provider × model (this profile's model row), not model id alone.
 	proto := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(profile.Protocol), "-", "_"))
-	if proto == "openai" || proto == "openai_compatible" || proto == "local" || proto == "" {
+	if proto == "openai" {
 		if strings.TrimSpace(req.GenParams.ReasoningDialect) == "" {
 			req.GenParams.ReasoningDialect = config.ResolveReasoningDialect(profile, bare)
 		}
@@ -160,7 +160,7 @@ func clientForProfile(p config.LLMProfile) (port.LLMProvider, error) {
 		}
 	}
 	switch protocol {
-	case "openai", "openai_compatible", "local", "":
+	case "openai":
 		return NewOpenAIChatClient(p.BaseURL, p.APIKey, p.ID, defaultModel), nil
 	case "openai_responses", "responses":
 		return NewOpenAIResponsesClient(p.BaseURL, p.APIKey, p.ID, defaultModel), nil

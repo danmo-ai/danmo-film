@@ -11,7 +11,8 @@ import (
 
 // generationForBody picks the vendor client for body.model (profile_id/model_id)
 // and rewrites model to the bare upstream id. Staging must use this same client.
-// action is "image" | "video" | "video_edit" so image_profiles vs generation_profiles resolve correctly.
+// action is "image" — image_profiles resolve correctly. v4 video/audio jobs are
+// typed (OmniVideoRequest / AudioRequest) and never pass through this map path.
 func (a *App) generationForBody(body map[string]any, action string) (port.GenerationProvider, map[string]any, error) {
 	if body == nil {
 		body = map[string]any{}
@@ -19,14 +20,10 @@ func (a *App) generationForBody(body map[string]any, action string) (port.Genera
 	ref := strings.TrimSpace(fmt.Sprint(body["model"]))
 	root := a.generation()
 	if r, ok := root.(*genadapt.Router); ok {
-		var client port.GenerationProvider
-		var bare, profileID string
-		var err error
-		if action == "image" {
-			client, bare, profileID, err = r.ResolveImageModel(ref)
-		} else {
-			client, bare, profileID, err = r.ResolveVideoModel(ref)
+		if action != "image" {
+			return nil, body, fmt.Errorf("map-based %s submit is removed in v4; use the typed omni/audio contract", action)
 		}
+		client, bare, profileID, err := r.ResolveImageModel(ref)
 		if err != nil {
 			return nil, body, err
 		}
@@ -35,6 +32,7 @@ func (a *App) generationForBody(body map[string]any, action string) (port.Genera
 			cp[k] = v
 		}
 		cp["model"] = bare
+		cp = r.InjectImageCapabilities(cp, bare)
 		return &taskPrefixed{inner: client, profileID: profileID}, cp, nil
 	}
 	return root, body, nil
@@ -78,20 +76,26 @@ func (t *taskPrefixed) CreateImage(ctx context.Context, body map[string]any) (ma
 	return prefixGenTaskID(out, t.ID()), nil
 }
 
-func (t *taskPrefixed) CreateVideo(ctx context.Context, body map[string]any) (map[string]any, error) {
-	out, err := t.inner.CreateVideo(ctx, body)
+func (t *taskPrefixed) CreateOmniVideo(ctx context.Context, req port.OmniVideoRequest) (*port.OmniTask, error) {
+	task, err := t.inner.CreateOmniVideo(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	return prefixGenTaskID(out, t.ID()), nil
+	if task != nil && task.ID != "" && !strings.Contains(task.ID, ":") {
+		task.ID = t.ID() + ":" + task.ID
+	}
+	return task, nil
 }
 
-func (t *taskPrefixed) EditVideo(ctx context.Context, body map[string]any) (map[string]any, error) {
-	out, err := t.inner.EditVideo(ctx, body)
+func (t *taskPrefixed) CreateAudio(ctx context.Context, req port.AudioRequest) (*port.OmniTask, error) {
+	task, err := t.inner.CreateAudio(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	return prefixGenTaskID(out, t.ID()), nil
+	if task != nil && task.ID != "" && !strings.Contains(task.ID, ":") {
+		task.ID = t.ID() + ":" + task.ID
+	}
+	return task, nil
 }
 
 func (t *taskPrefixed) GetTask(ctx context.Context, taskID string) (map[string]any, error) {

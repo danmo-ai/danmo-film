@@ -7,14 +7,11 @@ import (
 
 // LLMModel is one selectable chat model under a provider profile.
 // Capacity/sampling live in providers.llm_model_params (by model id).
-// Legacy ContextWindow/MaxOutputTokens are read for migration only; not written back.
 type LLMModel struct {
 	ID               string `json:"id"`
 	Label            string `json:"label,omitempty"`
 	Enabled          bool   `json:"enabled"`
-	ReasoningDialect string `json:"reasoning_dialect,omitempty"` // protocol dialect (thinking wire shape)
-	ContextWindow    int    `json:"context_window,omitempty"`    // legacy migrate
-	MaxOutputTokens  int    `json:"max_output_tokens,omitempty"` // legacy migrate
+	ReasoningDialect string `json:"reasoning_dialect,omitempty"`
 }
 
 // LLMProfile is one OpenAI/Anthropic/Responses endpoint with its own models.
@@ -58,48 +55,9 @@ func DefaultLLMProfiles() []LLMProfile {
 	return []LLMProfile{p}
 }
 
-// LLMProfiles returns configured profiles, migrating from legacy providers.llm when empty.
+// LLMProfiles returns configured provider profiles.
 func LLMProfiles(s Settings) []LLMProfile {
-	raw := s.Map("providers")["llm_profiles"]
-	profiles := parseLLMProfiles(raw)
-	if len(profiles) > 0 {
-		return profiles
-	}
-	return migrateLegacyLLM(s)
-}
-
-func migrateLegacyLLM(s Settings) []LLMProfile {
-	llm := s.Map("providers", "llm")
-	protocol := FirstNonEmpty(strAny(llm["protocol"]), "openai")
-	base := FirstNonEmpty(strAny(llm["base_url"]), "https://api.openai.com/v1")
-	key := strAny(llm["api_key"])
-	model := FirstNonEmpty(strAny(llm["model"]), "gpt-4.1")
-	id := FirstNonEmpty(strAny(llm["provider"]), "openai-chat")
-	if id == "danmo-make" || id == "make" || id == "danqing" || id == "openai" {
-		id = "openai-chat"
-	}
-	label := FirstNonEmpty(strAny(llm["label"]), "OpenAI · Chat")
-	if label == "danmo-make" || label == "make" || label == "Danmo Make" || label == "OpenAI" {
-		label = "OpenAI · Chat"
-	}
-	dialect := InferReasoningDialect(model)
-	if dialect == "" {
-		dialect = DialectOpenAI
-	}
-	return []LLMProfile{{
-		ID:             id,
-		Label:          label,
-		Protocol:       protocol,
-		BaseURL:        base,
-		AuthStyle:      "bearer",
-		APIKey:         key,
-		Enabled:        true,
-		DefaultDialect: dialect,
-		PresetID:       "openai-chat",
-		Models: []LLMModel{{
-			ID: model, Label: model, Enabled: true, ReasoningDialect: dialect,
-		}},
-	}}
+	return parseLLMProfiles(s.Map("providers")["llm_profiles"])
 }
 
 func parseLLMProfiles(raw any) []LLMProfile {
@@ -156,8 +114,6 @@ func parseLLMModels(raw any) []LLMModel {
 			Label:            FirstNonEmpty(strAny(m["label"]), id),
 			Enabled:          boolAny(m["enabled"], true),
 			ReasoningDialect: strAny(m["reasoning_dialect"]),
-			ContextWindow:    intAny(m["context_window"]),
-			MaxOutputTokens:  intAny(m["max_output_tokens"]),
 		})
 	}
 	return out
@@ -175,7 +131,7 @@ func ListEnabledLLMModels(s Settings) []EnabledLLMModel {
 				continue
 			}
 			dialect := ""
-			if p.Protocol == "openai" || p.Protocol == "openai_compatible" {
+			if p.Protocol == "openai" {
 				dialect = ResolveReasoningDialect(p, m.ID)
 			}
 			rp := ResolveModelParams(s, m.ID)

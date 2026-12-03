@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/danmo-ai/danmo-film/core/port"
 )
@@ -98,6 +99,94 @@ func (s *ActivityStore) List(projectID string, f port.ActivityFilter) ([]port.Ac
 	return out, rows.Err()
 }
 
+func (s *ActivityStore) ListGeneration(f port.ActivityFilter) ([]port.ActivityEvent, error) {
+	limit, offset := f.Limit, f.Offset
+	if limit < 1 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	where := []string{"category = 'generation'"}
+	var args []any
+	if f.Phase != "" {
+		where = append(where, "phase = ?")
+		args = append(args, f.Phase)
+	}
+	if f.EventType != "" {
+		where = append(where, "event_type = ?")
+		args = append(args, f.EventType)
+	}
+	if f.TaskID != "" {
+		where = append(where, "task_id = ?")
+		args = append(args, f.TaskID)
+	}
+	args = append(args, limit, offset)
+	q := "SELECT * FROM long_video_project_activity WHERE " + strings.Join(where, " AND ") +
+		" ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	rows, err := s.db.SQL.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []port.ActivityEvent
+	for rows.Next() {
+		ev, err := scanActivity(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// ListAll supplies global model-log history without requiring a project filter.
+func (s *ActivityStore) ListAll(f port.ActivityFilter) ([]port.ActivityEvent, error) {
+	limit := f.Limit
+	if limit < 1 {
+		limit = 500
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	where := []string{"category IN ('script_parse', 'generation')"}
+	args := []any{}
+	if f.Category != "" {
+		where = append(where, "category = ?")
+		args = append(args, f.Category)
+	}
+	if f.EventType != "" {
+		where = append(where, "event_type = ?")
+		args = append(args, f.EventType)
+	}
+	if f.TaskID != "" {
+		where = append(where, "task_id = ?")
+		args = append(args, f.TaskID)
+	}
+	args = append(args, limit)
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	rows, err := s.db.SQL.Query("SELECT * FROM long_video_project_activity WHERE "+strings.Join(where, " AND ")+" ORDER BY created_at DESC, id DESC LIMIT ?", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []port.ActivityEvent{}
+	for rows.Next() {
+		ev, err := scanActivity(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
 func (s *ActivityStore) Count(projectID string, f port.ActivityFilter) (int, error) {
 	where := []string{"project_id = ?"}
 	args := []any{projectID}
@@ -150,6 +239,9 @@ func (s *ActivityStore) GetParseRun(projectID, parseRunID string) (map[string]an
 		status = "completed"
 	} else if failed != nil {
 		status = "failed"
+	} else if staleRun(events) {
+		// A process that died mid-run can never finish; do not show it as live.
+		status = "interrupted"
 	}
 	pick := started
 	if completed != nil {
@@ -184,6 +276,20 @@ func (s *ActivityStore) GetParseRun(projectID, parseRunID string) (map[string]an
 		"phases":       phases,
 		"events":       events,
 	}, nil
+}
+
+// staleRun reports a run whose last event is old enough that no live process can
+// still own it (a restart or crash left it dangling).
+func staleRun(events []port.ActivityEvent) bool {
+	if len(events) == 0 {
+		return false
+	}
+	last := events[len(events)-1].CreatedAt
+	at, err := time.Parse(time.RFC3339Nano, last)
+	if err != nil {
+		return false
+	}
+	return time.Since(at) > 15*time.Minute
 }
 
 func scanActivity(rows *sql.Rows) (port.ActivityEvent, error) {

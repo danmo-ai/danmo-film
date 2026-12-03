@@ -228,32 +228,45 @@ func (p *MakeProvider) CreateImage(ctx context.Context, body map[string]any) (ma
 	return m, err
 }
 
-func (p *MakeProvider) CreateVideo(ctx context.Context, body map[string]any) (map[string]any, error) {
-	normalized, req, err := NormalizeVideoBody(body)
-	if err != nil {
-		return nil, err
-	}
-	// Make: generations for text-only; edits when first_frame / refs / video are present.
-	path := "/api/videos/generations"
-	if HasConditionedVideoMedia(req) {
-		path = "/api/videos/edits"
-	}
-	m, _, _, err := p.doJSON(ctx, http.MethodPost, path, normalized)
-	return m, err
+// CreateOmniVideo: Danmo Make is an image/audio peer in v4. Modern video
+// (Wan 3.0 / LTX 2.5 / MiniMax H3) runs through the verified omni adapters;
+// there is no legacy per-shot Make video path. Fail loud instead of guessing.
+func (p *MakeProvider) CreateOmniVideo(ctx context.Context, req port.OmniVideoRequest) (*port.OmniTask, error) {
+	return nil, fmt.Errorf("danmo-make is not an omni video provider; configure a Wan 3.0 / LTX 2.5 / MiniMax H3 video profile")
 }
 
-func (p *MakeProvider) EditVideo(ctx context.Context, body map[string]any) (map[string]any, error) {
-	normalized, _, err := NormalizeVideoBody(body)
+// CreateAudio posts a typed TTS job to Make's audio generations API.
+func (p *MakeProvider) CreateAudio(ctx context.Context, req port.AudioRequest) (*port.OmniTask, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	body := map[string]any{
+		"model": req.Model, "input": req.Text, "format": req.Format,
+	}
+	if req.Voice != "" {
+		body["voice"] = req.Voice
+	}
+	if req.Speed > 0 {
+		body["speed"] = req.Speed
+	}
+	if len(req.Extra) > 0 {
+		body["extra"] = req.Extra
+	}
+	m, _, _, err := p.doJSON(ctx, http.MethodPost, "/api/audios/generations", body)
 	if err != nil {
 		return nil, err
 	}
-	m, _, _, err := p.doJSON(ctx, http.MethodPost, "/api/videos/edits", normalized)
-	return m, err
+	return &port.OmniTask{ID: strVal(m["task_id"]), Status: strVal(m["status"]), Raw: m}, nil
 }
 
 func (p *MakeProvider) GetTask(ctx context.Context, taskID string) (map[string]any, error) {
 	m, _, _, err := p.doJSON(ctx, http.MethodGet, "/api/tasks/"+taskID, nil)
 	return m, err
+}
+
+func (p *MakeProvider) CancelTask(ctx context.Context, taskID string) error {
+	_, _, _, err := p.doJSON(ctx, http.MethodDelete, "/api/tasks/"+taskID, nil)
+	return err
 }
 
 func (p *MakeProvider) DownloadResult(ctx context.Context, providerRef, dest string) error {

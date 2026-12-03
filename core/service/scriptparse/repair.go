@@ -30,6 +30,8 @@ type RepairTarget struct {
 // RepairPatch summarizes one field-level change for the UI diff.
 type RepairPatch struct {
 	FindingID      string `json:"finding_id"`
+	PatchID        string `json:"patch_id,omitempty"`
+	BaseVersion    string `json:"base_version,omitempty"`
 	ArtifactID     string `json:"artifact_id,omitempty"`
 	FieldPath      string `json:"field_path,omitempty"`
 	Action         string `json:"action,omitempty"`
@@ -45,6 +47,7 @@ type RepairPreviewOpts struct {
 	FindingIDs []string
 	UserNote   string
 	Model      string
+	Artifacts  ArtifactStore
 }
 
 // RepairPreviewResult is returned to the client for confirm/apply.
@@ -85,6 +88,14 @@ func CollectRepairTargets(pipe *ScriptPipeline) []RepairTarget {
 			})
 		}
 	}
+	if pipe.StoryReview != nil {
+		for _, iss := range pipe.StoryReview.Issues {
+			if iss.Status == "resolved" {
+				continue
+			}
+			out = append(out, RepairTarget{FindingID: iss.IssueID, Source: "story_review", Severity: iss.Severity, Action: firstNonEmpty(iss.Action, ActionFixValue), ArtifactID: iss.ArtifactID, SceneID: sceneIDFromArtifact(iss.ArtifactID), FieldPath: iss.FieldPath, Problem: iss.Problem, RepairInstruction: iss.RepairInstruction, EvidenceQuote: iss.EvidenceQuote, NeedsLLM: strings.TrimSpace(iss.FieldPath) != ""})
+		}
+	}
 	if pipe.AuditReport != nil {
 		for _, iss := range pipe.AuditReport.Issues {
 			if iss.Status == "resolved" {
@@ -102,6 +113,14 @@ func CollectRepairTargets(pipe *ScriptPipeline) []RepairTarget {
 	return out
 }
 
+func sceneIDFromArtifact(id string) string {
+	for _, prefix := range []string{"SCENE_BREAKDOWN_", "SCENE_ANALYSIS_"} {
+		if strings.HasPrefix(id, prefix) {
+			return strings.TrimPrefix(id, prefix)
+		}
+	}
+	return ""
+}
 func continuityArtifactID(iss ContinuityIssue) string {
 	if iss.SceneID != "" {
 		return "SCENE_BREAKDOWN_" + iss.SceneID
@@ -112,8 +131,57 @@ func continuityArtifactID(iss ContinuityIssue) string {
 	return "CONTINUITY"
 }
 
+// BuildRepairRequestPreview returns exact repair prompts without changing artifacts.
+func BuildRepairRequestPreview(pipe *ScriptPipeline, findingIDs []string, userNote string) (*ProcessPreview, error) {
+	if pipe == nil {
+		return nil, fmt.Errorf("pipeline required")
+	}
+	if len(findingIDs) == 0 {
+		return nil, fmt.Errorf("finding_ids required")
+	}
+	wanted := map[string]bool{}
+	for _, id := range findingIDs {
+		wanted[id] = true
+	}
+	groups := map[string][]RepairTarget{}
+	order := []string{}
+	for _, t := range CollectRepairTargets(pipe) {
+		if !wanted[t.FindingID] || !t.NeedsLLM || strings.TrimSpace(t.FieldPath) == "" {
+			continue
+		}
+		key := firstNonEmpty(t.ArtifactID, firstNonEmpty(t.SceneID, "PIPELINE"))
+		if _, ok := groups[key]; !ok {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], t)
+	}
+	repairStage := repairStageForFindings(pipe, findingIDs)
+	calls := []PreviewCall{}
+	blocks := []PreviewBlock{}
+	for _, key := range order {
+		prompt, err := buildRepairArtifactPrompt(pipe, groups[key], userNote)
+		if err != nil {
+			return nil, err
+		}
+		calls = append(calls, PreviewCall{
+			ID: "repair_" + key, Stage: repairStage, Label: "Field repair / 字段修复 · " + key,
+			System: RepairSystem + localeBlock(pipe.Locale), User: prompt, MaxCalls: 1,
+		})
+		blocks = append(blocks, PreviewBlock{
+			ID: "repair_target_" + key, Label: "Repair context / 修复上下文 · " + key,
+			Source: "repair_targets", Content: prompt, Bytes: len(prompt),
+		})
+	}
+	return &ProcessPreview{
+		ContractVersion: "film-run-preview-v2", Kind: repairStage, SourceHash: pipe.SourceHash,
+		Blocks: blocks, Calls: calls,
+		Policy:    PreviewPolicy{MinCalls: len(calls), MaxCalls: len(calls), MaxRepairs: 0, NoAutoCommit: true},
+		LastError: pipe.Workflow.Error,
+	}, nil
+}
+
 // RepairPreview applies local fixes and LLM repairs for selected finding IDs.
-func RepairPreview(ctx context.Context, llm port.LLMProvider, opts RepairPreviewOpts) (*RepairPreviewResult, error) {
+func RepairPreview(ctx context.Context, llm port.LLMProvider, opts RepairPreviewOpts) (_ *RepairPreviewResult, resultErr error) {
 	if opts.Pipeline == nil {
 		return nil, fmt.Errorf("pipeline required")
 	}
@@ -121,9 +189,12 @@ func RepairPreview(ctx context.Context, llm port.LLMProvider, opts RepairPreview
 		return nil, fmt.Errorf("finding_ids required")
 	}
 	pipe := clonePipeline(opts.Pipeline)
-	if pipe.RuleFindings == nil {
-		LintPipeline(pipe)
-	}
+	var callStore StageArtifactCallStore
+	var persistCallErr error
+	var patches []RepairPatch
+	calls := 0
+	repaired := false
+	stageRunID := fmt.Sprintf("repair_%d", time.Now().UnixNano())
 	wanted := map[string]bool{}
 	for _, id := range opts.FindingIDs {
 		wanted[id] = true
@@ -137,10 +208,62 @@ func RepairPreview(ctx context.Context, llm port.LLMProvider, opts RepairPreview
 	if len(selected) == 0 {
 		return nil, fmt.Errorf("no matching findings for finding_ids")
 	}
-
-	var patches []RepairPatch
-	calls := 0
-
+	repairStage := repairStageForTargets(pipe, selected)
+	impact := repairImpact(selected)
+	stageRunID = repairStage + "_" + fmt.Sprint(time.Now().UnixNano())
+	if impact == "facts" {
+		pipe.Workflow.FactsApproved = false
+		pipe.Workflow.AwaitingReview = "facts"
+	} else {
+		pipe.Workflow.AwaitingReview = "shots"
+	}
+	pipe.StageRuns = append(pipe.StageRuns, StageRun{ID: stageRunID, Stage: repairStage, Status: "running", StartedAt: time.Now().UTC().Format(time.RFC3339)})
+	if opts.Artifacts != nil {
+		var err error
+		callStore, err = RequireStageArtifactCallStore(opts.Artifacts)
+		if err != nil {
+			return nil, err
+		}
+		ctx = WithStageArtifactRecorder(ctx, func(call StageArtifactCall) {
+			if len(pipe.StageRuns) > 0 && pipe.StageRuns[len(pipe.StageRuns)-1].ID == stageRunID {
+				pipe.StageRuns[len(pipe.StageRuns)-1].RawResponse = call.RawResponse
+			}
+			if persistCallErr != nil {
+				return
+			}
+			_, persistCallErr = callStore.PersistStageCall(pipe, repairStage, stageRunID, call)
+		})
+	}
+	pipe.RepairRunID = stageRunID
+	defer func() {
+		if len(pipe.StageRuns) == 0 || pipe.StageRuns[len(pipe.StageRuns)-1].ID != stageRunID {
+			return
+		}
+		run := &pipe.StageRuns[len(pipe.StageRuns)-1]
+		run.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+		run.Status = "completed"
+		if resultErr != nil {
+			run.Status = "failed"
+			run.Error = resultErr.Error()
+		}
+		if opts.Artifacts != nil && (run.Status == "failed" || run.RawResponse != "" || repaired) {
+			manifest, err := opts.Artifacts.PersistRun(pipe, repairStage, map[string]any{
+				"finding_ids": opts.FindingIDs, "user_note": opts.UserNote, "model": opts.Model,
+				"before": opts.Pipeline,
+			}, map[string]any{"patches": patches, "pipeline": pipe, "workflow": pipe.Workflow, "error": resultErr})
+			if err != nil && resultErr == nil {
+				resultErr = err
+				return
+			}
+			if manifest != nil {
+				pipe.ArtifactRuns = append(pipe.ArtifactRuns, *manifest)
+				pipe.RepairRunID = manifest.RunID
+			}
+		}
+	}()
+	if pipe.RuleFindings == nil {
+		LintPipeline(pipe)
+	}
 	// 1) Local deterministic fixes first.
 	var llmTargets []RepairTarget
 	for _, t := range selected {
@@ -154,6 +277,7 @@ func RepairPreview(ctx context.Context, llm port.LLMProvider, opts RepairPreview
 				continue
 			}
 			patches = append(patches, RepairPatch{
+				PatchID: repairPatchID(pipe.VersionID, t.FindingID), BaseVersion: pipe.VersionID,
 				FindingID: t.FindingID, ArtifactID: t.ArtifactID, FieldPath: t.FieldPath,
 				Action: t.Action, Before: before, After: after, AppliedLocally: true,
 			})
@@ -188,29 +312,115 @@ func RepairPreview(ctx context.Context, llm port.LLMProvider, opts RepairPreview
 			ts := groups[key]
 			n, p, err := repairArtifactGroup(ctx, llm, opts.Model, pipe, ts, opts.UserNote)
 			calls += n
+			if persistCallErr != nil {
+				return nil, fmt.Errorf("persist repair call: %w", persistCallErr)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("repair %s: %w", key, err)
 			}
+			applied := map[string]bool{}
+			for i := range p {
+				patch := &p[i]
+				patch.BaseVersion = pipe.VersionID
+				patch.PatchID = repairPatchID(pipe.VersionID, patch.FindingID)
+				if patch.After != nil || patch.AppliedLocally {
+					applied[patch.FindingID] = true
+				}
+			}
 			patches = append(patches, p...)
 			for _, t := range ts {
-				markFindingResolved(pipe, t.FindingID)
+				if applied[t.FindingID] {
+					markFindingResolved(pipe, t.FindingID)
+				}
 			}
 		}
 	}
 
 	LintPipeline(pipe)
 	pipe.LLMCalls += calls
+	pipe.PendingRepairImpact = repairImpact(selected)
+	repaired = true
 	return &RepairPreviewResult{Patches: patches, ScriptPipeline: pipe, LLMCalls: calls}, nil
 }
 
-// ApplyRepairPreview bumps version_id, re-lints, and returns the confirmed pipeline.
+func repairImpact(targets []RepairTarget) string {
+	for _, target := range targets {
+		artifact := strings.ToUpper(target.ArtifactID)
+		field := strings.ToLower(target.FieldPath)
+		if target.Source == "continuity" ||
+			strings.HasPrefix(artifact, "SCENE_") || strings.HasPrefix(artifact, "CHARACTER_") ||
+			artifact == "ENTITY_REGISTRY" || artifact == "CONTINUITY" || artifact == "STORY_MAP" ||
+			strings.HasPrefix(field, "breakdown.") || strings.HasPrefix(field, "analysis.") ||
+			strings.HasPrefix(field, "entity_registry.") || strings.HasPrefix(field, "continuity.") {
+			return "facts"
+		}
+	}
+	return "shots"
+}
+
+// ApplyRepairPreview bumps version_id, invalidates downstream approvals when facts change, and re-lints.
 func ApplyRepairPreview(pipe *ScriptPipeline) (*ScriptPipeline, error) {
 	if pipe == nil {
 		return nil, fmt.Errorf("pipeline required")
 	}
+	impact := pipe.PendingRepairImpact
+	pipe.PendingRepairImpact = ""
 	pipe.VersionID = bumpVersionID(pipe.VersionID)
+	for i := range pipe.ShotList {
+		pipe.ShotList[i].ArtifactVersion = pipe.VersionID
+		pipe.ShotList[i].InputManifestHash = ""
+		pipe.ShotList[i].PlanVersion = pipe.VersionID
+		hash, err := ShotArtifactManifestHash(pipe.ShotList[i])
+		if err != nil {
+			return nil, err
+		}
+		pipe.ShotList[i].InputManifestHash = hash
+	}
+	for i := range pipe.GenPackages {
+		pipe.GenPackages[i].ArtifactVersion = pipe.VersionID
+	}
+	pipe.Workflow.ShotsApproved = false
+	pipe.AuditReport = nil
+	if impact == "facts" {
+		pipe.Workflow.FactsApproved = false
+		pipe.StoryLockHash = ""
+		pipe.StoryReview = nil
+		pipe.ShotList = nil
+		pipe.GenPackages = nil
+		pipe.EpisodeExit = nil
+		if pipe.Continuity != nil {
+			pipe.Continuity.ReviewStatus = ReviewNeedsRevision
+		}
+		pipe.Workflow.Stage = StageGate1
+		pipe.Workflow.Status = "awaiting_review"
+		pipe.Workflow.AwaitingReview = "facts"
+	} else {
+		pipe.Workflow.Stage = StageGate2
+		pipe.Workflow.Status = "awaiting_review"
+		pipe.Workflow.AwaitingReview = "shots"
+	}
+	if pipe.Workflow.FactsApproved && pipe.StoryLockHash != "" {
+		lock, err := storyLockHash(pipe)
+		if err != nil {
+			return nil, err
+		}
+		if lock != pipe.StoryLockHash {
+			return nil, fmt.Errorf("production edit changed locked story; return to Gate 1")
+		}
+	}
 	LintPipeline(pipe)
 	return pipe, nil
+}
+
+func repairPatchID(baseVersion, findingID string) string {
+	return "PATCH_" + strings.TrimSpace(firstNonEmpty(baseVersion, "ver")) + "_" + strings.TrimSpace(findingID)
+}
+
+func reviewFindingSummary(findings []ReviewFinding) string {
+	if len(findings) == 0 {
+		return ""
+	}
+	return findings[0].Category + " at " + findings[0].FieldPath
 }
 
 func bumpVersionID(cur string) string {
@@ -218,7 +428,7 @@ func bumpVersionID(cur string) string {
 	if base == "" {
 		base = "ver"
 	}
-	return fmt.Sprintf("%s_r%d", base, time.Now().Unix()%100000)
+	return fmt.Sprintf("%s_r%d", base, time.Now().UnixNano())
 }
 
 func applyLocalTarget(pipe *ScriptPipeline, t RepairTarget) (before, after any, err error) {
@@ -321,14 +531,13 @@ func indexInPath(path, marker string) int {
 	return n
 }
 
-func repairArtifactGroup(ctx context.Context, llm port.LLMProvider, model string, pipe *ScriptPipeline, targets []RepairTarget, userNote string) (int, []RepairPatch, error) {
+func buildRepairArtifactPrompt(pipe *ScriptPipeline, targets []RepairTarget, userNote string) (string, error) {
 	if len(targets) == 0 {
-		return 0, nil, nil
+		return "", nil
 	}
 	t0 := targets[0]
 	artifact, sceneID, kind := resolveArtifactJSON(pipe, t0)
 	if artifact == nil {
-		// Still allow character / registry text repair via stub object.
 		artifact = map[string]any{"artifact_id": t0.ArtifactID, "note": "partial context"}
 		kind = "generic"
 	}
@@ -343,7 +552,7 @@ func repairArtifactGroup(ctx context.Context, llm port.LLMProvider, model string
 		targetLines = append(targetLines, string(b))
 	}
 	artJSON, _ := json.MarshalIndent(artifact, "", "  ")
-	user := fmt.Sprintf(`Artifact type: %s
+	return fmt.Sprintf(`Artifact type: %s
 Artifact id: %s
 
 ## Current artifact JSON
@@ -357,9 +566,27 @@ Artifact id: %s
 
 ## User note
 %s`,
-		kind, t0.ArtifactID, string(artJSON), excerpt, strings.Join(targetLines, "\n"), strings.TrimSpace(userNote))
+		kind, t0.ArtifactID, string(artJSON), excerpt, strings.Join(targetLines, "\n"), strings.TrimSpace(userNote)), nil
+}
 
-	resp, err := invokeChat(ctx, llm, model, RepairSystem+localeBlock(pipe.Locale), user, tokenBudget(3500))
+func repairArtifactGroup(ctx context.Context, llm port.LLMProvider, model string, pipe *ScriptPipeline, targets []RepairTarget, userNote string) (int, []RepairPatch, error) {
+	if len(targets) == 0 {
+		return 0, nil, nil
+	}
+	beforePipeline := clonePipeline(pipe)
+	t0 := targets[0]
+	artifact, _, kind := resolveArtifactJSON(pipe, t0)
+	if artifact == nil {
+		// Still allow character / registry text repair via stub object.
+		artifact = map[string]any{"artifact_id": t0.ArtifactID, "note": "partial context"}
+		kind = "generic"
+	}
+	user, err := buildRepairArtifactPrompt(pipe, targets, userNote)
+	if err != nil {
+		return 0, nil, err
+	}
+
+	resp, err := invokeChat(ctx, llm, model, RepairSystem+localeBlock(pipe.Locale), user, tokenBudget(3500), "repair_"+t0.ArtifactID)
 	if err != nil {
 		return 1, nil, err
 	}
@@ -377,15 +604,30 @@ Artifact id: %s
 	if len(paths) == 0 {
 		return 1, nil, fmt.Errorf("no field_path on repair targets")
 	}
+	proposed := ArtifactPatch{
+		PatchID: repairPatchID(pipe.VersionID, t0.FindingID), BaseVersion: pipe.VersionID,
+		ArtifactID: t0.ArtifactID, GeneratedBy: "llm_repair",
+	}
+	for _, path := range paths {
+		proposed.Changes = append(proposed.Changes, ArtifactFieldChange{
+			Path: path, Before: summarizePath(beforeSnap, path), After: lookupMergedForKind(data, path, kind), Reason: t0.Problem,
+		})
+	}
+	if findings := ValidateArtifactPatch(proposed, paths); len(findings) > 0 {
+		return 1, nil, fmt.Errorf("repair patch rejected: %s", reviewFindingSummary(findings))
+	}
 	if err := mergeArtifactFields(pipe, t0, kind, beforeSnap, data, paths); err != nil {
 		return 1, nil, err
+	}
+	if findings := DetectStoryInvariantDrift(beforePipeline, pipe); len(findings) > 0 {
+		return 1, nil, fmt.Errorf("repair story invariant drift: %s", reviewFindingSummary(findings))
 	}
 	var patches []RepairPatch
 	for _, t := range targets {
 		patches = append(patches, RepairPatch{
 			FindingID: t.FindingID, ArtifactID: t.ArtifactID, FieldPath: t.FieldPath,
 			Action: t.Action, Before: summarizePath(beforeSnap, t.FieldPath),
-			After: lookupMerged(data, t.FieldPath), AppliedLocally: false,
+			After: lookupMergedForKind(data, t.FieldPath, kind), AppliedLocally: false,
 		})
 	}
 	return 1, patches, nil
@@ -422,6 +664,30 @@ func resolveArtifactJSON(pipe *ScriptPipeline, t RepairTarget) (any, string, str
 				return pipe.ShotList[i], pipe.ShotList[i].SceneID, "shot"
 			}
 		}
+	case strings.HasPrefix(aid, "LOCATION_"):
+		locationID := strings.TrimPrefix(aid, "LOCATION_")
+		if pipe.EntityRegistry != nil {
+			for i := range pipe.EntityRegistry.Locations {
+				if pipe.EntityRegistry.Locations[i].LocationID == locationID {
+					return pipe.EntityRegistry.Locations[i], t.SceneID, "location"
+				}
+			}
+		}
+	case strings.HasPrefix(aid, "GENERATION_PACKAGE_"), strings.HasPrefix(aid, "GP_"):
+		packageID := aid
+		if strings.HasPrefix(aid, "GENERATION_PACKAGE_") {
+			packageID = strings.TrimPrefix(aid, "GENERATION_PACKAGE_")
+		}
+		for i := range pipe.GenPackages {
+			pack := pipe.GenPackages[i]
+			if pack.PackageID == packageID || "GP_"+pack.PackageID == aid || "GENERATION_PACKAGE_"+pack.PackageID == aid {
+				return pack, pack.SceneID, "generation_package"
+			}
+		}
+	case aid == "STORY_GLOBAL":
+		return pipe.StoryMap, "", "story_map"
+	case aid == "CONTINUITY":
+		return pipe.Continuity, "", "continuity"
 	}
 	if t.SceneID != "" {
 		if art := pipe.SceneArtifacts[t.SceneID]; art != nil && art.Breakdown != nil {
@@ -433,11 +699,21 @@ func resolveArtifactJSON(pipe *ScriptPipeline, t RepairTarget) (any, string, str
 
 // mergeArtifactFields applies only whitelist field_paths from patch onto the live artifact.
 func mergeArtifactFields(pipe *ScriptPipeline, t RepairTarget, kind string, before any, patch map[string]any, paths []string) error {
+	proposed := ArtifactPatch{PatchID: repairPatchID(pipe.VersionID, t.FindingID), BaseVersion: pipe.VersionID, ArtifactID: t.ArtifactID, GeneratedBy: "merge"}
+	for _, path := range paths {
+		proposed.Changes = append(proposed.Changes, ArtifactFieldChange{
+			Path: path, Before: summarizePath(before, path), After: lookupMergedForKind(patch, path, kind),
+		})
+	}
+	if findings := ValidateArtifactPatch(proposed, paths); len(findings) > 0 {
+		return fmt.Errorf("repair patch rejected: %s", reviewFindingSummary(findings))
+	}
 	base, _ := toMap(before)
 	if base == nil {
 		base = map[string]any{}
 	}
 	merged := shallowCopyMap(base)
+	appliedAny := false
 	for _, path := range paths {
 		val, ok := lookupPath(patch, path)
 		if !ok {
@@ -448,6 +724,10 @@ func mergeArtifactFields(pipe *ScriptPipeline, t RepairTarget, kind string, befo
 			continue
 		}
 		setPath(merged, stripArtifactPrefix(path, kind), val)
+		appliedAny = true
+	}
+	if !appliedAny {
+		return fmt.Errorf("repair patch applied no field_paths for %s", t.FindingID)
 	}
 	raw, err := json.Marshal(merged)
 	if err != nil {
@@ -508,6 +788,49 @@ func mergeArtifactFields(pipe *ScriptPipeline, t RepairTarget, kind string, befo
 			return err
 		}
 		pipe.EntityRegistry = &reg
+	case "location":
+		var location RegistryLocation
+		if err := json.Unmarshal(raw, &location); err != nil {
+			return err
+		}
+		if pipe.EntityRegistry == nil {
+			return fmt.Errorf("entity registry missing")
+		}
+		locationID := strings.TrimPrefix(t.ArtifactID, "LOCATION_")
+		for i := range pipe.EntityRegistry.Locations {
+			if pipe.EntityRegistry.Locations[i].LocationID == locationID {
+				if location.LocationID == "" {
+					location.LocationID = locationID
+				}
+				pipe.EntityRegistry.Locations[i] = location
+				return nil
+			}
+		}
+		return fmt.Errorf("location not found")
+	case "generation_package":
+		var pack GenerationPackage
+		if err := json.Unmarshal(raw, &pack); err != nil {
+			return err
+		}
+		for i := range pipe.GenPackages {
+			if pipe.GenPackages[i].PackageID == pack.PackageID || "GENERATION_PACKAGE_"+pipe.GenPackages[i].PackageID == t.ArtifactID || "GP_"+pipe.GenPackages[i].PackageID == t.ArtifactID {
+				if pack.PackageID == "" {
+					pack.PackageID = pipe.GenPackages[i].PackageID
+				}
+				pipe.GenPackages[i] = pack
+				return nil
+			}
+		}
+		return fmt.Errorf("generation package not found")
+	case "continuity":
+		var report ContinuityReport
+		if err := json.Unmarshal(raw, &report); err != nil {
+			return err
+		}
+		if report.ArtifactID == "" && pipe.Continuity != nil {
+			report.ArtifactID = pipe.Continuity.ArtifactID
+		}
+		pipe.Continuity = &report
 	case "shot":
 		var sh ShotListItem
 		if err := json.Unmarshal(raw, &sh); err != nil {
@@ -558,13 +881,12 @@ func shallowCopyMap(m map[string]any) map[string]any {
 
 func stripArtifactPrefix(path, kind string) string {
 	p := strings.TrimSpace(path)
-	prefixes := []string{"breakdown.", "analysis.", "entity_registry.", "shot_list[].", "shot."}
+	prefixes := []string{"breakdown.", "analysis.", "entity_registry.", "location.", "generation_package.", "continuity.", "continuity_report.", "shot_list[].", "shot."}
 	for _, pre := range prefixes {
 		if strings.HasPrefix(p, pre) {
 			return strings.TrimPrefix(p, pre)
 		}
 	}
-	_ = kind
 	return p
 }
 
@@ -665,10 +987,14 @@ func parsePathPart(part string) (key string, idx int) {
 }
 
 func lookupMerged(patch map[string]any, path string) any {
+	return lookupMergedForKind(patch, path, "")
+}
+
+func lookupMergedForKind(patch map[string]any, path, kind string) any {
 	if v, ok := lookupPath(patch, path); ok {
 		return v
 	}
-	if v, ok := lookupPath(patch, stripArtifactPrefix(path, "")); ok {
+	if v, ok := lookupPath(patch, stripArtifactPrefix(path, kind)); ok {
 		return v
 	}
 	return nil
@@ -710,19 +1036,48 @@ func summarizePath(artifact any, fieldPath string) any {
 	if fieldPath == "" {
 		return nil
 	}
-	// Best-effort leaf peek for UI; full before is large.
-	parts := strings.Split(fieldPath, ".")
-	leaf := parts[len(parts)-1]
-	if strings.Contains(leaf, "[") {
-		leaf = leaf[:strings.Index(leaf, "[")]
-	}
-	if v, ok := m[leaf]; ok {
+	if v, ok := lookupPath(m, fieldPath); ok {
 		return v
 	}
-	return fieldPath
+	if v, ok := lookupPath(m, stripArtifactPrefix(fieldPath, "")); ok {
+		return v
+	}
+	return nil
+}
+
+func repairStageForTargets(pipe *ScriptPipeline, targets []RepairTarget) string {
+	if pipe != nil && (pipe.Workflow.AwaitingReview == "facts" || !pipe.Workflow.FactsApproved) {
+		return StageStoryRepair
+	}
+	for _, t := range targets {
+		if t.Source == "story_review" || isStoryArtifact(t.ArtifactID, t.FieldPath) {
+			return StageStoryRepair
+		}
+	}
+	return StageDirectionRepair
+}
+func repairStageForFindings(pipe *ScriptPipeline, findingIDs []string) string {
+	wanted := map[string]bool{}
+	for _, id := range findingIDs {
+		wanted[id] = true
+	}
+	var selected []RepairTarget
+	for _, t := range CollectRepairTargets(pipe) {
+		if wanted[t.FindingID] {
+			selected = append(selected, t)
+		}
+	}
+	return repairStageForTargets(pipe, selected)
 }
 
 func markFindingResolved(pipe *ScriptPipeline, id string) {
+	if pipe.StoryReview != nil {
+		for i := range pipe.StoryReview.Issues {
+			if pipe.StoryReview.Issues[i].IssueID == id {
+				pipe.StoryReview.Issues[i].Status = "resolved"
+			}
+		}
+	}
 	for i := range pipe.RuleFindings {
 		if pipe.RuleFindings[i].FindingID == id {
 			pipe.RuleFindings[i].Status = "resolved"

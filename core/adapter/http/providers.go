@@ -1,12 +1,13 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 
-	genadapt "github.com/danmo-ai/danmo-film/core/adapter/gen"
+	"github.com/danmo-ai/danmo-film/core/port"
 	"github.com/danmo-ai/danmo-film/core/service/ingest"
 )
 
@@ -16,7 +17,8 @@ func (a *App) registerProviders(r *gin.Engine) {
 	g.GET("/models", a.listModels)
 	g.POST("/proxy/images/generations", a.proxy("image"))
 	g.POST("/proxy/videos/generations", a.proxy("video"))
-	g.POST("/proxy/videos/edits", a.proxy("video_edit"))
+	g.POST("/proxy/videos/edits", a.proxy("video"))
+	g.POST("/proxy/audios/generations", a.proxy("audio"))
 	g.GET("/proxy/tasks/:task_id", a.getTask)
 }
 
@@ -36,50 +38,72 @@ func (a *App) providersStatus(c *gin.Context) {
 func (a *App) proxy(action string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
-			Body map[string]any `json:"body"`
+			Body json.RawMessage `json:"body"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			fail(c, 400, err)
 			return
 		}
-		if req.Body == nil {
-			req.Body = map[string]any{}
-		}
-		kind := action
-		if action == "video_edit" {
-			kind = "video"
-		}
-		gen, body, err := a.generationForBody(req.Body, kind)
-		if err != nil {
-			fail(c, 400, err)
-			return
-		}
-		if action == "video" || action == "video_edit" {
-			if _, err := genadapt.ParseVideoRequest(body); err != nil {
+		switch action {
+		case "image":
+			var body map[string]any
+			if err := json.Unmarshal(req.Body, &body); err != nil {
+				fail(c, 400, fmt.Errorf("JSON object required"))
+				return
+			}
+			gen, stagedBody, err := a.generationForBody(body, "image")
+			if err != nil {
 				fail(c, 400, err)
 				return
 			}
-		}
-		staged, err := ingest.RewriteBodyAssetRefs(c.Request.Context(), body, gen, a.Assets)
-		if err != nil {
-			fail(c, 502, err)
-			return
-		}
-		var out map[string]any
-		switch action {
-		case "image":
-			out, err = gen.CreateImage(c.Request.Context(), staged)
+			staged, err := ingest.RewriteBodyAssetRefs(c.Request.Context(), stagedBody, gen, a.Assets)
+			if err != nil {
+				fail(c, 502, err)
+				return
+			}
+			out, err := gen.CreateImage(c.Request.Context(), staged)
+			if err != nil {
+				fail(c, 502, err)
+				return
+			}
+			c.JSON(http.StatusOK, out)
 		case "video":
-			out, err = gen.CreateVideo(c.Request.Context(), staged)
-		case "video_edit":
-			out, err = gen.EditVideo(c.Request.Context(), staged)
+			var omni port.OmniVideoRequest
+			if err := json.Unmarshal(req.Body, &omni); err != nil {
+				fail(c, 400, fmt.Errorf("typed omni video request required: %w", err))
+				return
+			}
+			gen, client, bare, profileID, err := a.omniVideoClient(omni.ModelProfile)
+			if err != nil {
+				fail(c, 400, err)
+				return
+			}
+			omni.ModelProfile = profileID + "/" + bare
+			staged, err := a.stageOmniRequest(c.Request.Context(), omni, client)
+			if err != nil {
+				fail(c, 502, err)
+				return
+			}
+			task, err := gen.CreateOmniVideo(c.Request.Context(), staged)
+			if err != nil {
+				fail(c, 502, err)
+				return
+			}
+			c.JSON(http.StatusOK, omniTaskEnvelope(task))
+		case "audio":
+			var audio port.AudioRequest
+			if err := json.Unmarshal(req.Body, &audio); err != nil {
+				fail(c, 400, fmt.Errorf("typed audio request required: %w", err))
+				return
+			}
+			task, err := a.generation().CreateAudio(c.Request.Context(), audio)
+			if err != nil {
+				fail(c, 502, err)
+				return
+			}
+			c.JSON(http.StatusOK, omniTaskEnvelope(task))
 		default:
-			err = fmt.Errorf("unknown action")
+			fail(c, 400, fmt.Errorf("unknown proxy action %q", action))
 		}
-		if err != nil {
-			fail(c, 502, err)
-			return
-		}
-		c.JSON(http.StatusOK, out)
 	}
 }

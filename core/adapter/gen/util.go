@@ -134,3 +134,43 @@ func fileDataURI(path, mime string) (string, error) {
 	}
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(b), nil
 }
+
+// stagedFile is an ephemeral job input staging entry (never ownership transfer).
+type stagedFile struct {
+	Path string
+	MIME string
+	URI  string
+}
+
+// mapVendorTaskStatus normalizes async vendor task states to Film's canonical
+// queued | running | completed | failed | cancelled.
+func mapVendorTaskStatus(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "succeeded", "success", "completed":
+		return "completed"
+	case "failed", "error":
+		return "failed"
+	case "cancelled", "canceled":
+		return "cancelled"
+	case "running", "processing":
+		return "running"
+	case "pending", "queued", "queueing", "submitted":
+		return "queued"
+	default:
+		if s == "" {
+			return "queued"
+		}
+		return strings.ToLower(s)
+	}
+}
+
+func filterNonEmptyURLs(urls []string) []string {
+	out := make([]string, 0, len(urls))
+	for _, u := range urls {
+		u = strings.TrimSpace(u)
+		if u != "" {
+			out = append(out, u)
+		}
+	}
+	return out
+}

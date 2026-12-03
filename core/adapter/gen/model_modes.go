@@ -7,23 +7,8 @@ import (
 	"github.com/danmo-ai/danmo-film/core/port"
 )
 
-// AssertVideoModeSupported fails loud when model row advertises modes[] without mode.
-// Empty modes → allow (caller may have already checked settings catalog).
-func AssertVideoModeSupported(modelConfig map[string]any, mode port.VideoMode) error {
-	modes := modelModesList(modelConfig)
-	if len(modes) == 0 {
-		return nil
-	}
-	want := string(mode)
-	for _, m := range modes {
-		if strings.EqualFold(m, want) {
-			return nil
-		}
-	}
-	return fmt.Errorf("model does not support video mode %q (supports: %s)", mode, strings.Join(modes, ", "))
-}
-
-// AssertImageModeSupported mirrors AssertVideoModeSupported for images.
+// AssertImageModeSupported fails loud when a model row advertises modes[] without mode.
+// Images only create entity reference assets; video mode catalogs are removed in v4.
 func AssertImageModeSupported(modelConfig map[string]any, mode port.ImageMode) error {
 	modes := modelModesList(modelConfig)
 	if len(modes) == 0 {
@@ -94,17 +79,4 @@ func modelParams(modelConfig map[string]any) map[string]any {
 		return p
 	}
 	return modelConfig
-}
-
-func filmProtocolFromBody(body map[string]any) string {
-	if body == nil {
-		return ""
-	}
-	if s := strings.TrimSpace(strVal(body["film_protocol"])); s != "" {
-		return s
-	}
-	if s := strings.TrimSpace(strVal(body["protocol"])); s != "" {
-		return s
-	}
-	return ""
 }

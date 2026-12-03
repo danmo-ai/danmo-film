@@ -6,7 +6,9 @@ import (
 )
 
 // KnownGenVendors are adapter presets (not unique instance ids).
-var KnownGenVendors = []string{"danmo-make", "volcengine", "dashscope", "minimax"}
+// v4 video: Wan 3.0 (dashscope), MiniMax H3 (minimax), LTX 2.5 (ltx).
+// danmo-make stays an image/audio peer. Legacy volcengine/Seedance is removed.
+var KnownGenVendors = []string{"danmo-make", "dashscope", "minimax", "ltx"}
 
 // GenModel is one enabled/disabled model row on a video profile.
 type GenModel struct {
@@ -20,7 +22,7 @@ type GenModel struct {
 type GenProfile struct {
 	ID      string     `json:"id"`
 	Label   string     `json:"label,omitempty"`
-	Vendor  string     `json:"vendor"` // adapter kind: danmo-make|volcengine|dashscope|minimax
+	Vendor  string     `json:"vendor"` // adapter kind: danmo-make|dashscope|minimax|ltx
 	BaseURL string     `json:"base_url"`
 	APIKey  string     `json:"api_key,omitempty"`
 	Enabled bool       `json:"enabled"`
@@ -50,12 +52,12 @@ type EnabledGenModel struct {
 // GenVendorLabel returns a short default display name for a vendor preset.
 func GenVendorLabel(id string) string {
 	switch NormalizeGenVendorID(id) {
-	case "volcengine":
-		return "火山引擎"
 	case "dashscope":
 		return "阿里云"
 	case "minimax":
 		return "MiniMax"
+	case "ltx":
+		return "LTX"
 	case "danmo-make":
 		return "Danmo Make"
 	default:
@@ -68,12 +70,12 @@ func GenVendorDefaultBaseURL(vendor string) string {
 	switch NormalizeGenVendorID(vendor) {
 	case "danmo-make":
 		return "http://127.0.0.1:7800"
-	case "volcengine":
-		return "https://ark.cn-beijing.volces.com"
 	case "dashscope":
 		return "https://dashscope.aliyuncs.com"
 	case "minimax":
 		return "https://api.minimax.chat"
+	case "ltx":
+		return "https://api.ltx.io"
 	default:
 		return ""
 	}
@@ -91,30 +93,14 @@ func IsKnownGenVendor(id string) bool {
 }
 
 // GenerationProfiles returns configured video provider instances.
-// Migrates legacy string[] ids + providers.<vendor> blocks when needed.
 func GenerationProfiles(s Settings) []GenProfile {
-	raw := s.Map("providers")["generation_profiles"]
-	if profiles, ok := parseGenProfileObjects(raw); ok && len(profiles) > 0 {
-		return profiles
-	}
-	return migrateLegacyGenProfiles(s, raw)
+	return parseGenProfileObjects(s.Map("providers")["generation_profiles"])
 }
 
-func parseGenProfileObjects(raw any) ([]GenProfile, bool) {
+func parseGenProfileObjects(raw any) []GenProfile {
 	arr, ok := raw.([]any)
-	if !ok || len(arr) == 0 {
-		return nil, false
-	}
-	// Detect object list vs legacy string list.
-	hasObj := false
-	for _, v := range arr {
-		if _, ok := v.(map[string]any); ok {
-			hasObj = true
-			break
-		}
-	}
-	if !hasObj {
-		return nil, false
+	if !ok {
+		return nil
 	}
 	out := make([]GenProfile, 0, len(arr))
 	seen := map[string]bool{}
@@ -124,193 +110,70 @@ func parseGenProfileObjects(raw any) ([]GenProfile, bool) {
 			continue
 		}
 		p := parseGenProfileMap(m)
-		if p.ID == "" || seen[p.ID] {
-			continue
-		}
-		if !IsKnownGenVendor(p.Vendor) {
+		if p.ID == "" || seen[p.ID] || !IsKnownGenVendor(p.Vendor) {
 			continue
 		}
 		seen[p.ID] = true
 		out = append(out, p)
 	}
-	return out, len(out) > 0
+	return out
 }
 
 func parseGenProfileMap(m map[string]any) GenProfile {
 	id := strings.TrimSpace(strAny(m["id"]))
-	vendor := NormalizeGenVendorID(FirstNonEmpty(strAny(m["vendor"]), strAny(m["preset_id"]), id))
+	vendor := NormalizeGenVendorID(strAny(m["vendor"]))
 	label := strings.TrimSpace(strAny(m["label"]))
 	if label == "" {
 		label = GenVendorLabel(vendor)
 	}
-	p := GenProfile{
+	baseURL := strings.TrimSpace(strAny(m["base_url"]))
+	if baseURL == "" {
+		baseURL = GenVendorDefaultBaseURL(vendor)
+	}
+	return GenProfile{
 		ID:      id,
 		Label:   label,
 		Vendor:  vendor,
-		BaseURL: strings.TrimSpace(strAny(m["base_url"])),
+		BaseURL: baseURL,
 		APIKey:  SanitizeAPIKey(strAny(m["api_key"])),
 		Enabled: boolAny(m["enabled"], true),
 		Models:  parseGenModels(m),
 	}
-	if p.BaseURL == "" {
-		p.BaseURL = GenVendorDefaultBaseURL(vendor)
-	}
-	if len(p.Models) == 0 {
-		legacy := strings.TrimSpace(strAny(m["model"]))
-		if legacy != "" {
-			p.Models = []GenModel{{ID: legacy, Label: legacy, Enabled: true}}
-		}
-	}
-	return p
 }
 
-func migrateLegacyGenProfiles(s Settings, raw any) []GenProfile {
-	known := map[string]bool{}
-	for _, id := range KnownGenVendors {
-		known[id] = true
-	}
-	var ids []string
-	seen := map[string]bool{}
-	if arr, ok := raw.([]any); ok {
-		for _, v := range arr {
-			id := NormalizeGenVendorID(fmt.Sprint(v))
-			if !known[id] || seen[id] {
-				continue
-			}
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		active := NormalizeGenVendorID(s.String("providers", "generation", "provider"))
-		if active != "" && known[active] {
-			ids = append(ids, active)
-			seen[active] = true
-		}
-		for _, id := range KnownGenVendors {
-			if seen[id] {
-				continue
-			}
-			block := legacyVendorBlock(s, id)
-			if strings.TrimSpace(strAny(block["api_key"])) != "" {
-				ids = append(ids, id)
-				seen[id] = true
-				continue
-			}
-			models := parseGenModels(block)
-			for _, m := range models {
-				if m.Enabled && strings.TrimSpace(m.ID) != "" {
-					ids = append(ids, id)
-					seen[id] = true
-					break
-				}
-			}
-		}
-	}
-	out := make([]GenProfile, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, profileFromLegacyBlock(s, id))
-	}
-	return out
-}
-
-func legacyVendorBlock(s Settings, vendor string) map[string]any {
-	vendor = NormalizeGenVendorID(vendor)
-	m := s.Map("providers", vendor)
-	if vendor == "danmo-make" && len(m) == 0 {
-		m = s.Map("providers", "generation")
-	}
-	return m
-}
-
-func profileFromLegacyBlock(s Settings, vendor string) GenProfile {
-	vendor = NormalizeGenVendorID(vendor)
-	m := legacyVendorBlock(s, vendor)
-	p := GenProfile{
-		ID:      vendor,
-		Label:   GenVendorLabel(vendor),
-		Vendor:  vendor,
-		BaseURL: strings.TrimSpace(strAny(m["base_url"])),
-		APIKey:  strings.TrimSpace(strAny(m["api_key"])),
-		Enabled: true,
-		Models:  parseGenModels(m),
-	}
-	if _, ok := m["enabled"]; ok {
-		p.Enabled = boolAny(m["enabled"], true)
-	}
-	if vendor == "danmo-make" {
-		if p.BaseURL == "" {
-			p.BaseURL = strings.TrimSpace(s.String("providers", "generation", "base_url"))
-		}
-		if p.APIKey == "" {
-			p.APIKey = strings.TrimSpace(s.String("providers", "generation", "api_key"))
-		}
-	}
-	if p.BaseURL == "" {
-		p.BaseURL = GenVendorDefaultBaseURL(vendor)
-	}
-	if len(p.Models) == 0 {
-		legacy := strings.TrimSpace(strAny(m["model"]))
-		if legacy == "" && vendor == NormalizeGenVendorID(s.String("providers", "generation", "provider")) {
-			legacy = strings.TrimSpace(s.String("providers", "generation", "model"))
-		}
-		if legacy != "" {
-			p.Models = []GenModel{{ID: legacy, Label: legacy, Enabled: true}}
-		}
-	}
-	return p
-}
-
-// NormalizeGenVendorID maps aliases / legacy labels to a known vendor preset id.
 func NormalizeGenVendorID(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	switch s {
-	case "volcengine", "bytedance", "seedance", "ark", "火山引擎":
-		return "volcengine"
-	case "dashscope", "alibaba", "ali", "wanxiang", "阿里云":
+	case "dashscope":
 		return "dashscope"
-	case "minimax", "hailuo", "minimax hailuo":
+	case "minimax":
 		return "minimax"
-	case "danmo-make", "make", "danqing", "danmo make":
+	case "ltx":
+		return "ltx"
+	case "danmo-make":
 		return "danmo-make"
 	default:
-		return strings.TrimSpace(raw)
+		return ""
 	}
 }
 
 // FindGenProfile returns a profile by instance id.
 func FindGenProfile(s Settings, profileID string) (GenProfile, bool) {
 	profileID = strings.TrimSpace(profileID)
-	if profileID == "" {
-		return GenProfile{}, false
-	}
 	for _, p := range GenerationProfiles(s) {
-		if p.ID == profileID {
+		if profileID != "" && p.ID == profileID {
 			return p, true
-		}
-	}
-	// Legacy: profile id equals vendor id before multi-profile migration ran.
-	if IsKnownGenVendor(profileID) {
-		for _, p := range GenerationProfiles(s) {
-			if p.Vendor == NormalizeGenVendorID(profileID) && p.ID == NormalizeGenVendorID(profileID) {
-				return p, true
-			}
 		}
 	}
 	return GenProfile{}, false
 }
 
-// GenVendorConfig loads runtime vendor binding for a profile id (legacy name kept).
-func GenVendorConfig(s Settings, profileID string) GenVendor {
+// GenVendorConfig loads runtime vendor binding for a configured profile id.
+func GenVendorConfig(s Settings, profileID string) (GenVendor, bool) {
 	if p, ok := FindGenProfile(s, profileID); ok {
-		return profileToVendor(p)
+		return profileToVendor(p), true
 	}
-	// Fall back to synthesizing from legacy vendor block.
-	vendor := NormalizeGenVendorID(profileID)
-	if IsKnownGenVendor(vendor) {
-		return profileToVendor(profileFromLegacyBlock(s, vendor))
-	}
-	return GenVendor{ID: profileID, Vendor: vendor}
+	return GenVendor{}, false
 }
 
 func profileToVendor(p GenProfile) GenVendor {
@@ -397,22 +260,6 @@ func DefaultGenerationModelID(s Settings) string {
 				return m.Ref
 			}
 		}
-		// Accept legacy bare model id if unique among enabled.
-		if !strings.Contains(def, "/") {
-			var hit string
-			for _, m := range enabled {
-				if m.ID == def {
-					if hit != "" && hit != m.Ref {
-						hit = ""
-						break
-					}
-					hit = m.Ref
-				}
-			}
-			if hit != "" {
-				return hit
-			}
-		}
 	}
 	if len(enabled) > 0 {
 		return enabled[0].Ref
@@ -431,28 +278,8 @@ func FindGenVendorForModel(s Settings, ref string) (GenVendor, string, error) {
 	}
 	providerID, modelID, err := ParseLLMModelRef(ref)
 	if err != nil {
-		// Legacy bare model: unique match among enabled.
-		if !strings.Contains(ref, "/") {
-			var matchProvider, matchModel string
-			hits := 0
-			for _, m := range ListEnabledGenModels(s) {
-				if m.ID == ref {
-					hits++
-					matchProvider, matchModel = m.ProviderID, m.ID
-				}
-			}
-			if hits == 1 {
-				providerID, modelID = matchProvider, matchModel
-			} else if hits > 1 {
-				return GenVendor{}, "", fmt.Errorf("ambiguous bare model %q; use provider_id/model_id", ref)
-			} else {
-				return GenVendor{}, "", err
-			}
-		} else {
-			return GenVendor{}, "", err
-		}
+		return GenVendor{}, "", err
 	}
-	// profile id is opaque — do not NormalizeGenVendorID (would collapse volcengine-work).
 	p, ok := FindGenProfile(s, providerID)
 	if !ok {
 		return GenVendor{}, "", fmt.Errorf("generation provider %q not found", providerID)

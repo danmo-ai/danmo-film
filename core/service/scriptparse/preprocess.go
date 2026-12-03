@@ -61,10 +61,7 @@ func Preprocess(scriptText, title string) (*ScriptPipeline, error) {
 		},
 		SceneIndex:     scenes,
 		SceneArtifacts: map[string]*SceneArtifact{},
-		Workflow: WorkflowState{
-			Stage:  StageR0,
-			Status: "completed",
-		},
+		Workflow:       WorkflowState{Stage: StageSource, Status: "completed"},
 	}
 	for _, sc := range scenes {
 		pipe.SceneArtifacts[sc.SceneID] = &SceneArtifact{
@@ -223,7 +220,9 @@ func DiffSceneIndex(prev, curr []SceneIndexEntry) []SceneChange {
 			continue
 		}
 		if p, ok := prevByHash[c.SourceHash]; ok && !usedPrev[p.SceneID] {
-			changes = append(changes, SceneChange{SceneID: c.SceneID, Status: "moved"})
+			changes = append(changes, SceneChange{
+				SceneID: c.SceneID, PreviousSceneID: p.SceneID, Status: "moved",
+			})
 			usedPrev[p.SceneID] = true
 			continue
 		}

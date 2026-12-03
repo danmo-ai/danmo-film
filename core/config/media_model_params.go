@@ -5,45 +5,61 @@ import (
 	"strings"
 )
 
-// Wire protocols for video adapters (settings-driven; no vendor version heuristics in adapters).
-const (
-	VideoProtocolDashMedia     = "dashscope_media"   // wan2.7+ / wan3 input.media
-	VideoProtocolDashImgURL    = "dashscope_img_url" // wan2.6- input.img_url
-	VideoProtocolMiniMaxH3     = "minimax_h3_content"
-	VideoProtocolVolcContent   = "volcengine_content"
-	VideoProtocolMakeNative    = "danmo_make"
-)
-
-// VideoModelParams is per-model video capability (providers.video_model_params).
-type VideoModelParams struct {
-	Modes              []string `json:"modes,omitempty"` // t2v|i2v|flf|r2v|v2v
-	Protocol           string   `json:"protocol,omitempty"`
-	// V2VSlot selects vendor media type for v2v: reference_video (default) | first_clip (wan2.7).
-	V2VSlot            string  `json:"v2v_slot,omitempty"`
-	MaxReferenceImages int     `json:"max_reference_images,omitempty"`
-	MaxReferenceVideos int     `json:"max_reference_videos,omitempty"`
-	MaxDurationSec     float64 `json:"max_duration_sec,omitempty"`
+// OmniCapabilityRow is the verified v4 video capability catalog entry
+// (providers.video_model_params). Capabilities are configuration-owned facts,
+// never guessed from model names. Legacy per-shot mode catalogs are removed.
+type OmniCapabilityRow struct {
+	OmniMultishot        bool      `json:"omni_multishot,omitempty"`
+	ReferenceGroup       bool      `json:"reference_group,omitempty"`
+	AudioDriven          bool      `json:"audio_driven,omitempty"`
+	NativeAudio          bool      `json:"native_audio,omitempty"`
+	ReferenceImage       bool      `json:"reference_image,omitempty"`
+	ReferenceVideo       bool      `json:"reference_video,omitempty"`
+	ReferenceAudio       bool      `json:"reference_audio,omitempty"`
+	KeyframedShot        bool      `json:"keyframed_shot,omitempty"`
+	FirstFrame           bool      `json:"first_frame,omitempty"`
+	LastFrame            bool      `json:"last_frame,omitempty"`
+	VideoExtend          bool      `json:"video_extend,omitempty"`
+	MaxGroupDuration     float64   `json:"max_group_duration,omitempty"`
+	MinGroupDuration     float64   `json:"min_group_duration,omitempty"`
+	MaxReferences        int       `json:"max_references,omitempty"`
+	SupportedResolutions []string  `json:"supported_resolutions,omitempty"`
+	FPS                  []float64 `json:"fps,omitempty"`
 }
 
-// ImageModelParams is per-model image capability (providers.image_model_params).
-type ImageModelParams struct {
-	Modes              []string `json:"modes,omitempty"` // t2i|i2i|edit|inpaint
-	Protocol           string   `json:"protocol,omitempty"`
-	MaxReferenceImages int      `json:"max_reference_images,omitempty"`
+// OmniCapabilityMap returns providers.video_model_params keyed by bare model id.
+func OmniCapabilityMap(s Settings) map[string]OmniCapabilityRow {
+	return parseOmniCapabilityMap(s.Map("providers")["video_model_params"])
 }
 
-// VideoModelParamsMap returns providers.video_model_params keyed by bare model id.
-func VideoModelParamsMap(s Settings) map[string]VideoModelParams {
-	return parseVideoModelParamsMap(s.Map("providers")["video_model_params"])
+// ResolveOmniCapability returns the verified row for a model ref; fails loud
+// when the model has no capability entry (no name-based guessing).
+func ResolveOmniCapability(s Settings, modelRef string) (OmniCapabilityRow, error) {
+	bare := bareModelID(modelRef)
+	if bare == "" {
+		return OmniCapabilityRow{}, fmt.Errorf("empty model ref")
+	}
+	row, ok := OmniCapabilityMap(s)[bare]
+	if !ok {
+		return OmniCapabilityRow{}, fmt.Errorf("model %q has no verified v4 capability row; add providers.video_model_params (Wan 3.0 / LTX 2.5 / MiniMax H3)", bare)
+	}
+	if !row.OmniMultishot && !row.ReferenceGroup && !row.AudioDriven && !row.KeyframedShot && !row.VideoExtend {
+		return OmniCapabilityRow{}, fmt.Errorf("model %q 不符合 v4 原生多镜头生产契约 (no omni_multishot/reference_group/audio_driven capability)", bare)
+	}
+	if row.MaxGroupDuration <= 0 {
+		return OmniCapabilityRow{}, fmt.Errorf("model %q capability requires max_group_duration", bare)
+	}
+	return row, nil
 }
 
-// ImageModelParamsMap returns providers.image_model_params keyed by bare model id.
-func ImageModelParamsMap(s Settings) map[string]ImageModelParams {
-	return parseImageModelParamsMap(s.Map("providers")["image_model_params"])
+// HasVerifiedOmniCapability reports whether the model has a usable v4 row.
+func HasVerifiedOmniCapability(s Settings, modelRef string) bool {
+	_, err := ResolveOmniCapability(s, modelRef)
+	return err == nil
 }
 
-func parseVideoModelParamsMap(raw any) map[string]VideoModelParams {
-	out := map[string]VideoModelParams{}
+func parseOmniCapabilityMap(raw any) map[string]OmniCapabilityRow {
+	out := map[string]OmniCapabilityRow{}
 	m, ok := raw.(map[string]any)
 	if !ok || m == nil {
 		return out
@@ -54,19 +70,199 @@ func parseVideoModelParamsMap(raw any) map[string]VideoModelParams {
 		if !ok || id == "" {
 			continue
 		}
-		p := VideoModelParams{
-			Modes:              stringSliceAny(row["modes"]),
-			Protocol:           strings.TrimSpace(strAny(row["protocol"])),
-			V2VSlot:            strings.TrimSpace(strAny(row["v2v_slot"])),
-			MaxReferenceImages: intAny(row["max_reference_images"]),
-			MaxReferenceVideos: intAny(row["max_reference_videos"]),
+		c := OmniCapabilityRow{
+			OmniMultishot:        boolAny(row["omni_multishot"], false),
+			ReferenceGroup:       boolAny(row["reference_group"], false),
+			AudioDriven:          boolAny(row["audio_driven"], false),
+			NativeAudio:          boolAny(row["native_audio"], false),
+			ReferenceImage:       boolAny(row["reference_image"], false),
+			ReferenceVideo:       boolAny(row["reference_video"], false),
+			ReferenceAudio:       boolAny(row["reference_audio"], false),
+			KeyframedShot:        boolAny(row["keyframed_shot"], false),
+			FirstFrame:           boolAny(row["first_frame"], false),
+			LastFrame:            boolAny(row["last_frame"], false),
+			VideoExtend:          boolAny(row["video_extend"], false),
+			MaxReferences:        intAny(row["max_references"]),
+			SupportedResolutions: stringSliceAny(row["supported_resolutions"]),
 		}
-		if f, ok := asFloat(row["max_duration_sec"]); ok {
-			p.MaxDurationSec = f
+		if f, ok := asFloat(row["max_group_duration"]); ok {
+			c.MaxGroupDuration = f
 		}
-		out[id] = p
+		if f, ok := asFloat(row["min_group_duration"]); ok {
+			c.MinGroupDuration = f
+		}
+		c.FPS = floatSliceAny(row["fps"])
+		out[id] = c
 	}
 	return out
+}
+
+// OmniCapabilityToAny serializes the capability catalog for settings JSON.
+func OmniCapabilityToAny(m map[string]OmniCapabilityRow) map[string]any {
+	out := make(map[string]any, len(m))
+	for id, c := range m {
+		row := map[string]any{
+			"omni_multishot": c.OmniMultishot, "reference_group": c.ReferenceGroup,
+			"audio_driven": c.AudioDriven, "native_audio": c.NativeAudio,
+			"reference_image": c.ReferenceImage, "reference_video": c.ReferenceVideo,
+			"reference_audio": c.ReferenceAudio, "keyframed_shot": c.KeyframedShot,
+			"first_frame": c.FirstFrame, "last_frame": c.LastFrame, "video_extend": c.VideoExtend,
+		}
+		if c.MaxGroupDuration > 0 {
+			row["max_group_duration"] = c.MaxGroupDuration
+		}
+		if c.MinGroupDuration > 0 {
+			row["min_group_duration"] = c.MinGroupDuration
+		}
+		if c.MaxReferences > 0 {
+			row["max_references"] = c.MaxReferences
+		}
+		if len(c.SupportedResolutions) > 0 {
+			row["supported_resolutions"] = stringsToAny(c.SupportedResolutions)
+		}
+		if len(c.FPS) > 0 {
+			fps := make([]any, len(c.FPS))
+			for i, f := range c.FPS {
+				fps[i] = f
+			}
+			row["fps"] = fps
+		}
+		out[id] = row
+	}
+	return out
+}
+
+// ApplyOmniCapabilityToModelRow merges verified capabilities into a registry row.
+func ApplyOmniCapabilityToModelRow(row map[string]any, c OmniCapabilityRow) map[string]any {
+	out := map[string]any{}
+	for k, v := range row {
+		out[k] = v
+	}
+	capability := map[string]any{
+		"omni_multishot": c.OmniMultishot, "reference_group": c.ReferenceGroup,
+		"audio_driven": c.AudioDriven, "native_audio": c.NativeAudio,
+		"reference_image": c.ReferenceImage, "reference_video": c.ReferenceVideo,
+		"reference_audio": c.ReferenceAudio, "keyframed_shot": c.KeyframedShot,
+		"first_frame": c.FirstFrame, "last_frame": c.LastFrame, "video_extend": c.VideoExtend,
+	}
+	if c.MaxGroupDuration > 0 {
+		capability["max_group_duration"] = c.MaxGroupDuration
+	}
+	if c.MinGroupDuration > 0 {
+		capability["min_group_duration"] = c.MinGroupDuration
+	}
+	if c.MaxReferences > 0 {
+		capability["max_references"] = c.MaxReferences
+	}
+	if len(c.SupportedResolutions) > 0 {
+		capability["supported_resolutions"] = stringsToAny(c.SupportedResolutions)
+	}
+	if len(c.FPS) > 0 {
+		fps := make([]any, len(c.FPS))
+		for i, f := range c.FPS {
+			fps[i] = f
+		}
+		capability["fps"] = fps
+	}
+	out["capability"] = capability
+	return out
+}
+
+// SeedOmniCapabilities — verified Wan 3.0 / LTX 2.5 / MiniMax H3 rows only.
+// Sources: Wan3.0 video generation API reference (2–30s, ≤10 ref images / ≤5 ref
+// videos / ≤5 ref audios, 480P/720P/1080P, native audio, edit/extend via
+// reference_video); LTX-2.5 support matrix (fast 6–20s @720p/1080p 24/25fps,
+// pro 6–10s, audio-to-video length follows audio); MiniMax H3 V2 API
+// (4–15s, 480P/768P/2K, ≤9 ref images / ≤3 ref videos / ≤3 ref audios,
+// generate_audio flag, no native multishot promise).
+func SeedOmniCapabilities() map[string]OmniCapabilityRow {
+	wan := OmniCapabilityRow{
+		OmniMultishot: true, ReferenceGroup: true, VideoExtend: true, NativeAudio: true,
+		ReferenceImage: true, ReferenceVideo: true, ReferenceAudio: true,
+		MaxGroupDuration: 30, MinGroupDuration: 2, MaxReferences: 20,
+		SupportedResolutions: []string{"480P", "720P", "1080P"},
+		FPS:                  []float64{30},
+	}
+	h3 := OmniCapabilityRow{
+		ReferenceGroup: true, NativeAudio: true,
+		ReferenceImage: true, ReferenceVideo: true, ReferenceAudio: true,
+		MaxGroupDuration: 15, MinGroupDuration: 4, MaxReferences: 15,
+		SupportedResolutions: []string{"480P", "768P", "2K"},
+	}
+	h3Fast := h3
+	h3Fast.SupportedResolutions = []string{"480P", "768P"}
+	h3Max := h3Fast
+	h3Max.MinGroupDuration = 5
+	ltxFast := OmniCapabilityRow{
+		OmniMultishot: true, AudioDriven: true, KeyframedShot: true, FirstFrame: true, NativeAudio: true,
+		ReferenceImage:   true,
+		MaxGroupDuration: 20, MinGroupDuration: 6, MaxReferences: 1,
+		SupportedResolutions: []string{
+			"1280x720", "720x1280", "720x720", "1080x720", "720x1080",
+			"1920x1080", "1080x1920", "1080x1080", "1620x1080", "1080x1620",
+			"2560x1440", "1440x2560", "1440x1440", "2160x1440", "1440x2160",
+			"3840x2160", "2160x3840", "2160x2160", "3240x2160", "2160x3240",
+		},
+		FPS: []float64{24, 25, 48, 50},
+	}
+	ltxPro := ltxFast
+	ltxPro.MaxGroupDuration = 10
+	return map[string]OmniCapabilityRow{
+		"wan3.0-video":         wan,
+		"wan3.0-video-prime":   wan,
+		"MiniMax-H3":           h3,
+		"MiniMax-H3-Highspeed": h3Fast,
+		"MiniMax-H3-Lite":      h3Fast,
+		"MiniMax-H3-NC":        h3Fast,
+		"MiniMax-H3-Max":       h3Max,
+		"MiniMax-H3-Max-Turbo": h3Max,
+		"MiniMax-H3-MG": func() OmniCapabilityRow {
+			r := h3
+			r.SupportedResolutions = []string{"768P", "2K"}
+			return r
+		}(),
+		"ltx-2-5-fast": ltxFast,
+		"ltx-2-5-pro":  ltxPro,
+	}
+}
+
+// ensureOmniCapabilitySeeds fills missing keys from verified rows (never
+// overwrites user rows) and drops legacy per-shot catalog entries.
+func ensureOmniCapabilitySeeds(s Settings) {
+	providers := s.Map("providers")
+	caps := parseOmniCapabilityMap(providers["video_model_params"])
+	if caps == nil {
+		caps = map[string]OmniCapabilityRow{}
+	}
+	changed := providers["video_model_params"] == nil
+	for id, c := range SeedOmniCapabilities() {
+		if _, ok := caps[id]; !ok {
+			caps[id] = c
+			changed = true
+		}
+	}
+	for id, c := range caps {
+		if !c.OmniMultishot && !c.ReferenceGroup && !c.AudioDriven && !c.KeyframedShot && !c.VideoExtend {
+			delete(caps, id) // legacy modes/protocol rows are hard-cut, not migrated
+			changed = true
+		}
+	}
+	if changed {
+		providers["video_model_params"] = OmniCapabilityToAny(caps)
+	}
+}
+
+// ImageModelParams is per-model image capability (providers.image_model_params).
+// Images only create versioned entity reference assets.
+type ImageModelParams struct {
+	Modes              []string `json:"modes,omitempty"` // t2i|i2i|edit|inpaint
+	Protocol           string   `json:"protocol,omitempty"`
+	MaxReferenceImages int      `json:"max_reference_images,omitempty"`
+}
+
+// ImageModelParamsMap returns providers.image_model_params keyed by bare model id.
+func ImageModelParamsMap(s Settings) map[string]ImageModelParams {
+	return parseImageModelParamsMap(s.Map("providers")["image_model_params"])
 }
 
 func parseImageModelParamsMap(raw any) map[string]ImageModelParams {
@@ -115,37 +311,27 @@ func stringSliceAny(v any) []string {
 	}
 }
 
-// VideoModelParamsToAny serializes the catalog for settings JSON.
-func VideoModelParamsToAny(m map[string]VideoModelParams) map[string]any {
-	out := make(map[string]any, len(m))
-	for id, p := range m {
-		row := map[string]any{}
-		if len(p.Modes) > 0 {
-			modes := make([]any, len(p.Modes))
-			for i, s := range p.Modes {
-				modes[i] = s
+func floatSliceAny(v any) []float64 {
+	switch t := v.(type) {
+	case []float64:
+		return append([]float64(nil), t...)
+	case []any:
+		out := make([]float64, 0, len(t))
+		for _, raw := range t {
+			if f, ok := asFloat(raw); ok && f > 0 {
+				out = append(out, f)
 			}
-			row["modes"] = modes
 		}
-		if p.Protocol != "" {
-			row["protocol"] = p.Protocol
-		}
-		if p.V2VSlot != "" {
-			row["v2v_slot"] = p.V2VSlot
-		}
-		if p.MaxReferenceImages > 0 {
-			row["max_reference_images"] = p.MaxReferenceImages
-		}
-		if p.MaxReferenceVideos > 0 {
-			row["max_reference_videos"] = p.MaxReferenceVideos
-		}
-		if p.MaxDurationSec > 0 {
-			row["max_duration_sec"] = p.MaxDurationSec
-		}
-		if len(row) == 0 {
-			continue
-		}
-		out[id] = row
+		return out
+	default:
+		return nil
+	}
+}
+
+func stringsToAny(in []string) []any {
+	out := make([]any, len(in))
+	for i, s := range in {
+		out[i] = s
 	}
 	return out
 }
@@ -156,11 +342,7 @@ func ImageModelParamsToAny(m map[string]ImageModelParams) map[string]any {
 	for id, p := range m {
 		row := map[string]any{}
 		if len(p.Modes) > 0 {
-			modes := make([]any, len(p.Modes))
-			for i, s := range p.Modes {
-				modes[i] = s
-			}
-			row["modes"] = modes
+			row["modes"] = stringsToAny(p.Modes)
 		}
 		if p.Protocol != "" {
 			row["protocol"] = p.Protocol
@@ -174,15 +356,6 @@ func ImageModelParamsToAny(m map[string]ImageModelParams) map[string]any {
 		out[id] = row
 	}
 	return out
-}
-
-// ResolveVideoModelParams looks up bare model id (also accepts profile/model refs).
-func ResolveVideoModelParams(s Settings, modelRef string) VideoModelParams {
-	bare := bareModelID(modelRef)
-	if bare == "" {
-		return VideoModelParams{}
-	}
-	return VideoModelParamsMap(s)[bare]
 }
 
 // ResolveImageModelParams looks up bare model id.
@@ -205,31 +378,6 @@ func bareModelID(ref string) string {
 	return ref
 }
 
-// SupportsVideoMode reports whether params.Modes includes mode (empty Modes = unknown).
-func (p VideoModelParams) SupportsVideoMode(mode string) bool {
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	if mode == "" || len(p.Modes) == 0 {
-		return len(p.Modes) == 0 // unknown → caller may allow vendor fail-loud
-	}
-	for _, m := range p.Modes {
-		if strings.EqualFold(strings.TrimSpace(m), mode) {
-			return true
-		}
-	}
-	return false
-}
-
-// AssertSupportsVideoMode fails when modes are configured and mode is absent.
-func (p VideoModelParams) AssertSupportsVideoMode(mode string) error {
-	if len(p.Modes) == 0 {
-		return nil
-	}
-	if p.SupportsVideoMode(mode) {
-		return nil
-	}
-	return fmt.Errorf("model does not support video mode %q (supports: %s)", mode, strings.Join(p.Modes, ", "))
-}
-
 // AssertSupportsImageMode fails when modes are configured and mode is absent.
 func (p ImageModelParams) AssertSupportsImageMode(mode string) error {
 	mode = strings.ToLower(strings.TrimSpace(mode))
@@ -243,66 +391,6 @@ func (p ImageModelParams) AssertSupportsImageMode(mode string) error {
 		}
 	}
 	return fmt.Errorf("model does not support image mode %q (supports: %s)", mode, strings.Join(p.Modes, ", "))
-}
-
-// HasConfiguredVideoParams is true when the model has an explicit catalog row.
-func HasConfiguredVideoParams(s Settings, modelRef string) bool {
-	bare := bareModelID(modelRef)
-	_, ok := VideoModelParamsMap(s)[bare]
-	return ok
-}
-
-// ApplyVideoParamsToModelRow merges catalog capabilities into a registry/list row.
-func ApplyVideoParamsToModelRow(row map[string]any, p VideoModelParams) map[string]any {
-	if len(p.Modes) == 0 && p.Protocol == "" && p.MaxReferenceImages == 0 {
-		return row
-	}
-	out := map[string]any{}
-	for k, v := range row {
-		out[k] = v
-	}
-	if len(p.Modes) > 0 {
-		out["modes"] = append([]string{}, p.Modes...)
-	}
-	if p.Protocol != "" {
-		out["protocol"] = p.Protocol
-	}
-	params, _ := out["parameters"].(map[string]any)
-	if params == nil {
-		params = map[string]any{}
-	} else {
-		cp := map[string]any{}
-		for k, v := range params {
-			cp[k] = v
-		}
-		params = cp
-	}
-	if len(p.Modes) > 0 {
-		params["modes"] = append([]string{}, p.Modes...)
-		params["supports_r2v"] = modeListContains(p.Modes, "r2v")
-		params["supports_v2v"] = modeListContains(p.Modes, "v2v")
-		params["supports_first_last"] = modeListContains(p.Modes, "flf")
-		params["supports_flf"] = modeListContains(p.Modes, "flf")
-		params["supports_t2v"] = modeListContains(p.Modes, "t2v")
-		params["supports_i2v"] = modeListContains(p.Modes, "i2v")
-	}
-	if p.MaxReferenceImages > 0 {
-		params["max_reference_images"] = p.MaxReferenceImages
-	}
-	if p.MaxReferenceVideos > 0 {
-		params["max_reference_videos"] = p.MaxReferenceVideos
-	}
-	if p.MaxDurationSec > 0 {
-		params["max_duration_sec"] = p.MaxDurationSec
-	}
-	if p.Protocol != "" {
-		params["protocol"] = p.Protocol
-	}
-	if p.V2VSlot != "" {
-		params["v2v_slot"] = p.V2VSlot
-	}
-	out["parameters"] = params
-	return out
 }
 
 // ApplyImageParamsToModelRow merges image catalog into a registry row.
@@ -357,68 +445,32 @@ func modeListContains(modes []string, want string) bool {
 	return false
 }
 
-// SeedVideoModelParamsFromPresets — known video model capabilities (editable in settings).
-func SeedVideoModelParamsFromPresets() map[string]VideoModelParams {
-	all := []string{"t2v", "i2v", "flf", "r2v", "v2v"}
-	i2vFlf := []string{"t2v", "i2v", "flf"}
-	i2vOnly := []string{"t2v", "i2v"}
-	return map[string]VideoModelParams{
-		// DashScope Wan
-		"wan3.0-video":       {Modes: all, Protocol: VideoProtocolDashMedia, MaxReferenceImages: 10, MaxReferenceVideos: 5, MaxDurationSec: 30},
-		"wan3.0-video-prime": {Modes: all, Protocol: VideoProtocolDashMedia, MaxReferenceImages: 10, MaxReferenceVideos: 5, MaxDurationSec: 30},
-		"wan2.7-i2v": {Modes: []string{"t2v", "i2v", "flf", "v2v"}, Protocol: VideoProtocolDashMedia, V2VSlot: "first_clip", MaxDurationSec: 15},
-		"wan2.7-t2v": {Modes: []string{"t2v"}, Protocol: VideoProtocolDashMedia, MaxDurationSec: 15},
-		"wan2.6-i2v":         {Modes: i2vOnly, Protocol: VideoProtocolDashImgURL},
-		"wan2.6-t2v":         {Modes: []string{"t2v"}, Protocol: VideoProtocolDashImgURL},
-		"wan2.5-i2v-preview": {Modes: i2vOnly, Protocol: VideoProtocolDashImgURL},
-		"wan2.2-i2v-plus":    {Modes: i2vOnly, Protocol: VideoProtocolDashImgURL},
-		"wan2.2-kf2v-flash":  {Modes: i2vFlf, Protocol: VideoProtocolDashImgURL},
-		"wan2.1-i2v-plus":    {Modes: i2vOnly, Protocol: VideoProtocolDashImgURL},
-		// MiniMax H3+
-		"MiniMax-H3":     {Modes: all, Protocol: VideoProtocolMiniMaxH3, MaxReferenceImages: 9, MaxReferenceVideos: 3, MaxDurationSec: 15},
-		"MiniMax-H3-Max": {Modes: all, Protocol: VideoProtocolMiniMaxH3, MaxReferenceImages: 9, MaxReferenceVideos: 3, MaxDurationSec: 15},
-		// Volcengine Seedance (content roles)
-		"doubao-seedance-1-0-pro-250528": {Modes: i2vFlf, Protocol: VideoProtocolVolcContent},
-		"doubao-seedance-2-0":            {Modes: all, Protocol: VideoProtocolVolcContent, MaxReferenceImages: 9, MaxReferenceVideos: 3},
-		"doubao-seedance-2-0-260128":     {Modes: all, Protocol: VideoProtocolVolcContent, MaxReferenceImages: 9, MaxReferenceVideos: 3},
-	}
-}
-
 // SeedImageModelParamsFromPresets — known image model capabilities.
 func SeedImageModelParamsFromPresets() map[string]ImageModelParams {
 	t2i := []string{"t2i"}
 	t2iI2i := []string{"t2i", "i2i"}
 	t2iI2iEdit := []string{"t2i", "i2i", "edit"}
 	return map[string]ImageModelParams{
-		"qwen-image-3.0-pro":   {Modes: t2iI2iEdit, MaxReferenceImages: 4},
-		"qwen-image":           {Modes: t2iI2i, MaxReferenceImages: 4},
-		"wan2.7-image":         {Modes: t2iI2i, MaxReferenceImages: 4},
-		"wan2.6-image":         {Modes: t2iI2i, MaxReferenceImages: 4},
-		"z-image-turbo":        {Modes: t2iI2iEdit, MaxReferenceImages: 4},
-		"image-01":             {Modes: t2i},
-		"gpt-image-1":          {Modes: t2i},
-		"doubao-seedream-3-0-t2i-250415": {Modes: t2i},
+		"qwen-image-3.0-pro": {Modes: t2iI2iEdit, MaxReferenceImages: 4},
+		"qwen-image":         {Modes: t2iI2i, MaxReferenceImages: 4},
+		"wan2.7-image":       {Modes: t2iI2i, MaxReferenceImages: 4},
+		"wan2.6-image":       {Modes: t2iI2i, MaxReferenceImages: 4},
+		"z-image-turbo":      {Modes: t2iI2iEdit, MaxReferenceImages: 4},
+		"image-01":           {Modes: t2i},
+		"gpt-image-1":        {Modes: t2i},
 	}
 }
 
-// ensureMediaModelParamsSeeds fills missing keys from seed catalogs (does not overwrite user rows).
+// ensureMediaModelParamsSeeds fills missing image keys from seed catalogs and
+// replaces the video catalog with verified v4 capability rows.
 func ensureMediaModelParamsSeeds(s Settings) {
 	providers := s.Map("providers")
-	vid := parseVideoModelParamsMap(providers["video_model_params"])
-	if vid == nil {
-		vid = map[string]VideoModelParams{}
-	}
+	ensureOmniCapabilitySeeds(s)
 	img := parseImageModelParamsMap(providers["image_model_params"])
 	if img == nil {
 		img = map[string]ImageModelParams{}
 	}
-	changed := providers["video_model_params"] == nil || providers["image_model_params"] == nil
-	for id, p := range SeedVideoModelParamsFromPresets() {
-		if _, ok := vid[id]; !ok {
-			vid[id] = p
-			changed = true
-		}
-	}
+	changed := providers["image_model_params"] == nil
 	for id, p := range SeedImageModelParamsFromPresets() {
 		if _, ok := img[id]; !ok {
 			img[id] = p
@@ -426,7 +478,6 @@ func ensureMediaModelParamsSeeds(s Settings) {
 		}
 	}
 	if changed {
-		providers["video_model_params"] = VideoModelParamsToAny(vid)
 		providers["image_model_params"] = ImageModelParamsToAny(img)
 	}
 }

@@ -16,15 +16,70 @@ func NewSeriesStore(db *DB) *SeriesStore { return &SeriesStore{db: db} }
 func parseSeriesState(raw string) map[string]any {
 	var data map[string]any
 	if json.Unmarshal([]byte(raw), &data) != nil || data == nil {
-		return map[string]any{"version": 1, "characters": []any{}, "scenes": []any{}}
-	}
-	if _, ok := data["characters"].([]any); !ok {
-		data["characters"] = []any{}
-	}
-	if _, ok := data["scenes"].([]any); !ok {
-		data["scenes"] = []any{}
+		return map[string]any{"version": port.V4SchemaVersion, "seasons": defaultSeasons()}
 	}
 	return data
+}
+
+func defaultSeasons() []any {
+	return []any{
+		map[string]any{"id": "seas_1", "season_number": 1, "title": "第 1 季"},
+	}
+}
+
+func normalizeSeasons(raw any) []any {
+	list, ok := raw.([]any)
+	if !ok || len(list) == 0 {
+		return defaultSeasons()
+	}
+	out := make([]any, 0, len(list))
+	seen := map[int]bool{}
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		num := intFromAny(m["season_number"])
+		if num < 1 || seen[num] {
+			continue
+		}
+		seen[num] = true
+		id := strings.TrimSpace(str(m["id"]))
+		if id == "" {
+			id = fmt.Sprintf("seas_%d", num)
+		}
+		title := strings.TrimSpace(str(m["title"]))
+		if title == "" {
+			title = fmt.Sprintf("第 %d 季", num)
+		}
+		out = append(out, map[string]any{
+			"id": id, "season_number": num, "title": title,
+		})
+	}
+	if len(out) == 0 {
+		return defaultSeasons()
+	}
+	return out
+}
+
+func intFromAny(v any) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	case json.Number:
+		i, _ := n.Int64()
+		return int(i)
+	case string:
+		var i int
+		_, _ = fmt.Sscanf(strings.TrimSpace(n), "%d", &i)
+		return i
+	default:
+		return 0
+	}
 }
 
 func (s *SeriesStore) List(limit int) ([]port.SeriesSummary, error) {
@@ -37,7 +92,7 @@ func (s *SeriesStore) List(limit int) ([]port.SeriesSummary, error) {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	rows, err := s.db.SQL.Query(`
-SELECT s.id, s.title, s.created_at, s.updated_at,
+SELECT s.id, s.title, s.state_json, s.created_at, s.updated_at,
        (SELECT COUNT(*) FROM film_series_episodes e WHERE e.series_id = s.id) AS episode_count
 FROM film_series s
 ORDER BY s.updated_at DESC
@@ -48,13 +103,15 @@ LIMIT ?`, limit)
 	defer rows.Close()
 	var out []port.SeriesSummary
 	for rows.Next() {
-		var id, title, created, updated string
+		var id, title, stateJSON, created, updated string
 		var count int
-		if err := rows.Scan(&id, &title, &created, &updated, &count); err != nil {
+		if err := rows.Scan(&id, &title, &stateJSON, &created, &updated, &count); err != nil {
 			return nil, err
 		}
+		st := parseSeriesState(stateJSON)
 		out = append(out, port.SeriesSummary{
-			ID: id, Title: title, EpisodeCount: count, CreatedAt: created, UpdatedAt: updated,
+			ID: id, Title: title, SchemaVersion: intFromAny(st["version"]), Incompatible: !port.IsV4State(st),
+			EpisodeCount: count, CreatedAt: created, UpdatedAt: updated,
 		})
 	}
 	return out, rows.Err()
@@ -72,7 +129,11 @@ func (s *SeriesStore) Get(id string) (*port.SeriesDetail, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &port.SeriesDetail{ID: sid, Title: title, State: parseSeriesState(stateJSON), CreatedAt: created, UpdatedAt: updated}, nil
+	st := parseSeriesState(stateJSON)
+	return &port.SeriesDetail{
+		ID: sid, Title: title, SchemaVersion: intFromAny(st["version"]), Incompatible: !port.IsV4State(st),
+		State: st, CreatedAt: created, UpdatedAt: updated,
+	}, nil
 }
 
 func (s *SeriesStore) Create(title string, state map[string]any) (*port.SeriesDetail, error) {
@@ -82,15 +143,11 @@ func (s *SeriesStore) Create(title string, state map[string]any) (*port.SeriesDe
 	if state == nil {
 		state = map[string]any{}
 	}
-	if _, ok := state["version"]; !ok {
-		state["version"] = 1
+	if v, ok := state["version"]; ok && !port.IsV4State(state) {
+		return nil, port.NewIncompatibleError("series", str(v))
 	}
-	if _, ok := state["characters"]; !ok {
-		state["characters"] = []any{}
-	}
-	if _, ok := state["scenes"]; !ok {
-		state["scenes"] = []any{}
-	}
+	state["version"] = port.V4SchemaVersion
+	state["seasons"] = normalizeSeasons(state["seasons"])
 	sid := newID("lvs_", 10)
 	now := nowLocal()
 	raw, _ := json.Marshal(state)
@@ -101,13 +158,16 @@ func (s *SeriesStore) Create(title string, state map[string]any) (*port.SeriesDe
 	if err != nil {
 		return nil, err
 	}
-	return &port.SeriesDetail{ID: sid, Title: title, State: state, CreatedAt: now, UpdatedAt: now}, nil
+	return &port.SeriesDetail{ID: sid, Title: title, SchemaVersion: port.V4SchemaVersion, State: state, CreatedAt: now, UpdatedAt: now}, nil
 }
 
 func (s *SeriesStore) Update(id string, title *string, state map[string]any) (*port.SeriesDetail, error) {
 	existing, err := s.Get(id)
 	if err != nil || existing == nil {
 		return existing, err
+	}
+	if existing.Incompatible {
+		return nil, port.NewIncompatibleError("series", id)
 	}
 	now := nowLocal()
 	newTitle := existing.Title
@@ -116,6 +176,9 @@ func (s *SeriesStore) Update(id string, title *string, state map[string]any) (*p
 	}
 	newState := existing.State
 	if state != nil {
+		if !port.IsV4State(state) {
+			return nil, port.NewIncompatibleError("series", id)
+		}
 		if clientRev, ok := clientSentRevision(state); ok {
 			serverRev := stateRevision(existing.State)
 			if clientRev != serverRev {
@@ -126,6 +189,8 @@ func (s *SeriesStore) Update(id string, title *string, state map[string]any) (*p
 			}
 		}
 		newState = state
+		newState["version"] = port.V4SchemaVersion
+		newState["seasons"] = normalizeSeasons(newState["seasons"])
 		bumpRevision(newState)
 	}
 	raw, _ := json.Marshal(newState)
@@ -136,7 +201,7 @@ func (s *SeriesStore) Update(id string, title *string, state map[string]any) (*p
 	if err != nil {
 		return nil, err
 	}
-	return &port.SeriesDetail{ID: id, Title: newTitle, State: newState, CreatedAt: existing.CreatedAt, UpdatedAt: now}, nil
+	return &port.SeriesDetail{ID: id, Title: newTitle, SchemaVersion: port.V4SchemaVersion, State: newState, CreatedAt: existing.CreatedAt, UpdatedAt: now}, nil
 }
 
 func (s *SeriesStore) Delete(id string) (bool, error) {
@@ -161,12 +226,12 @@ func (s *SeriesStore) ListEpisodes(seriesID string) ([]port.SeriesEpisodeSummary
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	rows, err := s.db.SQL.Query(`
-SELECT e.series_id, e.episode_project_id, e.episode_number, e.title, e.created_at, e.updated_at,
+SELECT e.series_id, e.episode_project_id, e.season_number, e.episode_number, e.title, e.created_at, e.updated_at,
        COALESCE(p.state_json, '{}'), COALESCE(p.updated_at, e.updated_at), COALESCE(p.title, '')
 FROM film_series_episodes e
 LEFT JOIN long_video_projects p ON p.id = e.episode_project_id
 WHERE e.series_id = ?
-ORDER BY e.episode_number ASC`, seriesID)
+ORDER BY e.season_number ASC, e.episode_number ASC`, seriesID)
 	if err != nil {
 		return nil, err
 	}
@@ -174,13 +239,15 @@ ORDER BY e.episode_number ASC`, seriesID)
 	var out []port.SeriesEpisodeSummary
 	for rows.Next() {
 		var seriesIDOut, projectID, epTitle, created, updated, stateJSON, projectUpdated, projectTitle string
-		var num int
-		if err := rows.Scan(&seriesIDOut, &projectID, &num, &epTitle, &created, &updated, &stateJSON, &projectUpdated, &projectTitle); err != nil {
+		var seasonNum, num int
+		if err := rows.Scan(&seriesIDOut, &projectID, &seasonNum, &num, &epTitle, &created, &updated, &stateJSON, &projectUpdated, &projectTitle); err != nil {
 			return nil, err
 		}
+		if seasonNum < 1 {
+			seasonNum = 1
+		}
 		st := parseState(stateJSON)
-		shots, kf, seg, fin := shotStats(st)
-		// Prefer live project title (制作设置) over denormalized episode row.
+		shots, seg, fin := v4Stats(st)
 		title := strings.TrimSpace(projectTitle)
 		if title == "" {
 			title = strings.TrimSpace(str(st["title"]))
@@ -192,19 +259,25 @@ ORDER BY e.episode_number ASC`, seriesID)
 			title = fmt.Sprintf("Episode %d", num)
 		}
 		out = append(out, port.SeriesEpisodeSummary{
-			SeriesID: seriesIDOut, EpisodeProjectID: projectID, EpisodeNumber: num, Title: title,
-			ShotCount: shots, KeyframeCount: kf, SegmentCount: seg, HasFinal: fin,
+			SeriesID: seriesIDOut, EpisodeProjectID: projectID, SeasonNumber: seasonNum, EpisodeNumber: num, Title: title,
+			Incompatible: !port.IsV4State(st), ShotCount: shots, SegmentCount: seg, HasFinal: fin,
 			CreatedAt: created, UpdatedAt: projectUpdated,
 		})
 	}
 	return out, rows.Err()
 }
 
-func (s *SeriesStore) NextEpisodeNumber(seriesID string) (int, error) {
+func (s *SeriesStore) NextEpisodeNumber(seriesID string, seasonNumber int) (int, error) {
+	if seasonNumber < 1 {
+		seasonNumber = 1
+	}
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	var max sql.NullInt64
-	err := s.db.SQL.QueryRow(`SELECT MAX(episode_number) FROM film_series_episodes WHERE series_id = ?`, seriesID).Scan(&max)
+	err := s.db.SQL.QueryRow(
+		`SELECT MAX(episode_number) FROM film_series_episodes WHERE series_id = ? AND season_number = ?`,
+		seriesID, seasonNumber,
+	).Scan(&max)
 	if err != nil {
 		return 0, err
 	}
@@ -214,12 +287,33 @@ func (s *SeriesStore) NextEpisodeNumber(seriesID string) (int, error) {
 	return int(max.Int64) + 1, nil
 }
 
-func (s *SeriesStore) AddEpisode(seriesID, projectID, title string, episodeNumber int) (*port.SeriesEpisodeSummary, error) {
+// requireV4Series blocks episode writes into legacy series (hard cutover).
+func (s *SeriesStore) requireV4Series(seriesID string) error {
+	row, err := s.Get(seriesID)
+	if err != nil {
+		return err
+	}
+	if row == nil {
+		return fmt.Errorf("series %s not found", seriesID)
+	}
+	if row.Incompatible {
+		return port.NewIncompatibleError("series", seriesID)
+	}
+	return nil
+}
+
+func (s *SeriesStore) AddEpisode(seriesID, projectID, title string, seasonNumber, episodeNumber int) (*port.SeriesEpisodeSummary, error) {
 	if seriesID == "" || projectID == "" {
 		return nil, fmt.Errorf("series_id and episode_project_id required")
 	}
+	if err := s.requireV4Series(seriesID); err != nil {
+		return nil, err
+	}
+	if seasonNumber < 1 {
+		seasonNumber = 1
+	}
 	if episodeNumber < 1 {
-		n, err := s.NextEpisodeNumber(seriesID)
+		n, err := s.NextEpisodeNumber(seriesID, seasonNumber)
 		if err != nil {
 			return nil, err
 		}
@@ -229,14 +323,14 @@ func (s *SeriesStore) AddEpisode(seriesID, projectID, title string, episodeNumbe
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	_, err := s.db.SQL.Exec(`
-INSERT INTO film_series_episodes (series_id, episode_project_id, episode_number, title, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?)`, seriesID, projectID, episodeNumber, title, now, now)
+INSERT INTO film_series_episodes (series_id, episode_project_id, season_number, episode_number, title, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)`, seriesID, projectID, seasonNumber, episodeNumber, title, now, now)
 	if err != nil {
 		return nil, err
 	}
 	_, _ = s.db.SQL.Exec(`UPDATE film_series SET updated_at = ? WHERE id = ?`, now, seriesID)
 	return &port.SeriesEpisodeSummary{
-		SeriesID: seriesID, EpisodeProjectID: projectID, EpisodeNumber: episodeNumber, Title: title,
+		SeriesID: seriesID, EpisodeProjectID: projectID, SeasonNumber: seasonNumber, EpisodeNumber: episodeNumber, Title: title,
 		CreatedAt: now, UpdatedAt: now,
 	}, nil
 }
@@ -255,15 +349,20 @@ func (s *SeriesStore) UpdateEpisodeTitle(seriesID, projectID, title string) (*po
 		return nil, nil
 	}
 	_, _ = s.db.SQL.Exec(`UPDATE film_series SET updated_at = ? WHERE id = ?`, now, seriesID)
-	var num int
+	var seasonNum, num int
 	var created string
-	err = s.db.SQL.QueryRow(`SELECT episode_number, created_at FROM film_series_episodes WHERE series_id = ? AND episode_project_id = ?`,
-		seriesID, projectID).Scan(&num, &created)
+	err = s.db.SQL.QueryRow(
+		`SELECT season_number, episode_number, created_at FROM film_series_episodes WHERE series_id = ? AND episode_project_id = ?`,
+		seriesID, projectID,
+	).Scan(&seasonNum, &num, &created)
 	if err != nil {
 		return nil, err
 	}
+	if seasonNum < 1 {
+		seasonNum = 1
+	}
 	return &port.SeriesEpisodeSummary{
-		SeriesID: seriesID, EpisodeProjectID: projectID, EpisodeNumber: num, Title: title,
+		SeriesID: seriesID, EpisodeProjectID: projectID, SeasonNumber: seasonNum, EpisodeNumber: num, Title: title,
 		CreatedAt: created, UpdatedAt: now,
 	}, nil
 }
@@ -286,15 +385,15 @@ func (s *SeriesStore) FindSeriesByEpisode(projectID string) (*port.SeriesDetail,
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	row := s.db.SQL.QueryRow(`
-SELECT e.series_id, e.episode_project_id, e.episode_number, e.title, e.created_at, e.updated_at,
+SELECT e.series_id, e.episode_project_id, e.season_number, e.episode_number, e.title, e.created_at, e.updated_at,
        s.title, s.state_json, s.created_at, s.updated_at
 FROM film_series_episodes e
 JOIN film_series s ON s.id = e.series_id
 WHERE e.episode_project_id = ?`, projectID)
 	var seriesID, epProjectID, epTitle, epCreated, epUpdated string
 	var seriesTitle, stateJSON, seriesCreated, seriesUpdated string
-	var num int
-	err := row.Scan(&seriesID, &epProjectID, &num, &epTitle, &epCreated, &epUpdated,
+	var seasonNum, num int
+	err := row.Scan(&seriesID, &epProjectID, &seasonNum, &num, &epTitle, &epCreated, &epUpdated,
 		&seriesTitle, &stateJSON, &seriesCreated, &seriesUpdated)
 	if err == sql.ErrNoRows {
 		return nil, nil, nil
@@ -302,11 +401,15 @@ WHERE e.episode_project_id = ?`, projectID)
 	if err != nil {
 		return nil, nil, err
 	}
+	if seasonNum < 1 {
+		seasonNum = 1
+	}
+	st := parseSeriesState(stateJSON)
 	return &port.SeriesDetail{
-			ID: seriesID, Title: seriesTitle, State: parseSeriesState(stateJSON),
-			CreatedAt: seriesCreated, UpdatedAt: seriesUpdated,
+			ID: seriesID, Title: seriesTitle, SchemaVersion: intFromAny(st["version"]), Incompatible: !port.IsV4State(st),
+			State: st, CreatedAt: seriesCreated, UpdatedAt: seriesUpdated,
 		}, &port.SeriesEpisodeSummary{
-			SeriesID: seriesID, EpisodeProjectID: epProjectID, EpisodeNumber: num, Title: epTitle,
+			SeriesID: seriesID, EpisodeProjectID: epProjectID, SeasonNumber: seasonNum, EpisodeNumber: num, Title: epTitle,
 			CreatedAt: epCreated, UpdatedAt: epUpdated,
 		}, nil
 }
@@ -316,36 +419,6 @@ func jsonContainsAssetID(raw, assetID string) bool {
 		return false
 	}
 	return strings.Contains(raw, assetID)
-}
-
-func jsonContainsLibraryEntityID(raw, entityID string) bool {
-	if entityID == "" || raw == "" {
-		return false
-	}
-	return strings.Contains(raw, entityID)
-}
-
-func (s *SeriesStore) LibraryReferenced(entityID string) (bool, string, error) {
-	if entityID == "" {
-		return false, "", nil
-	}
-	s.db.mu.Lock()
-	defer s.db.mu.Unlock()
-	rows, err := s.db.SQL.Query(`SELECT id, title, state_json FROM film_series`)
-	if err != nil {
-		return false, "", err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, title, stateJSON string
-		if err := rows.Scan(&id, &title, &stateJSON); err != nil {
-			return false, "", err
-		}
-		if jsonContainsLibraryEntityID(stateJSON, entityID) {
-			return true, fmt.Sprintf("series %s (%s)", title, id), nil
-		}
-	}
-	return false, "", rows.Err()
 }
 
 func (s *SeriesStore) AssetReferenced(assetID string) (bool, string, error) {
@@ -387,5 +460,24 @@ func (s *SeriesStore) AssetReferenced(assetID string) (bool, string, error) {
 			return true, fmt.Sprintf("project %s (%s)", title, id), nil
 		}
 	}
-	return false, "", prows.Err()
+	if err := prows.Err(); err != nil {
+		return false, "", err
+	}
+
+	// v4 lineage: assets referenced by takes/bindings cannot be deleted.
+	var n int
+	if err := s.db.SQL.QueryRow(`SELECT COUNT(*) FROM film_v4_lineage WHERE from_id = ? OR to_id = ?`, assetID, assetID).Scan(&n); err != nil {
+		return false, "", err
+	}
+	if n > 0 {
+		return true, fmt.Sprintf("v4 lineage (%d edge(s))", n), nil
+	}
+	var idx int
+	if err := s.db.SQL.QueryRow(`SELECT COUNT(*) FROM film_v4_artifact_index WHERE hash = ? OR artifact_id = ?`, assetID, assetID).Scan(&idx); err != nil {
+		return false, "", err
+	}
+	if idx > 0 {
+		return true, "v4 artifact index", nil
+	}
+	return false, "", nil
 }

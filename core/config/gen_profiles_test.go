@@ -1,37 +1,68 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDefaultGenerationModelID(t *testing.T) {
 	s := Hydrate(Settings{
 		"providers": map[string]any{
 			"generation_profiles": []any{
 				map[string]any{
-					"id": "volcengine", "vendor": "volcengine", "enabled": true,
+					"id": "dashscope", "vendor": "dashscope", "enabled": true,
 					"models": []any{
-						map[string]any{"id": "doubao-seedance-1-0-pro-250528", "enabled": true},
+						map[string]any{"id": "wan3.0-video", "enabled": true},
 					},
 				},
 				map[string]any{
 					"id": "minimax", "vendor": "minimax", "enabled": true,
 					"models": []any{
-						map[string]any{"id": "MiniMax-Hailuo-02", "enabled": true},
+						map[string]any{"id": "MiniMax-H3", "enabled": true},
 					},
 				},
 			},
-			"generation_default_model": "minimax/MiniMax-Hailuo-02",
+			"generation_default_model": "minimax/MiniMax-H3",
 		},
 	})
 	got := DefaultGenerationModelID(s)
-	if got != "minimax/MiniMax-Hailuo-02" {
+	if got != "minimax/MiniMax-H3" {
 		t.Fatalf("default=%q", got)
 	}
-	v, bare, err := FindGenVendorForModel(s, "volcengine/doubao-seedance-1-0-pro-250528")
+	v, bare, err := FindGenVendorForModel(s, "dashscope/wan3.0-video")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.ID != "volcengine" || v.Vendor != "volcengine" || bare != "doubao-seedance-1-0-pro-250528" {
+	if v.ID != "dashscope" || v.Vendor != "dashscope" || bare != "wan3.0-video" {
 		t.Fatalf("vendor=%+v bare=%q", v, bare)
+	}
+}
+
+func TestLegacyGenVendorsHardCut(t *testing.T) {
+	s := Hydrate(Settings{
+		"providers": map[string]any{
+			"generation_profiles": []any{
+				map[string]any{
+					"id": "volcengine", "vendor": "volcengine", "enabled": true,
+					"models": []any{map[string]any{"id": "doubao-seedance-1-0-pro-250528", "enabled": true}},
+				},
+				map[string]any{
+					"id": "minimax", "vendor": "minimax", "enabled": true,
+					"models": []any{map[string]any{"id": "MiniMax-Hailuo-02", "enabled": true}},
+				},
+			},
+		},
+	})
+	// Legacy volcengine profiles are dropped at parse time (hard cutover).
+	if len(GenerationProfiles(s)) != 1 {
+		t.Fatalf("legacy volcengine profile must be dropped: %+v", GenerationProfiles(s))
+	}
+	if _, _, err := FindGenVendorForModel(s, "volcengine/doubao-seedance-1-0-pro-250528"); err == nil {
+		t.Fatal("legacy seedance must fail loud")
+	}
+	// Model ids stay vendor-owned (live refresh), but capabilities gate v4 jobs.
+	if HasVerifiedOmniCapability(s, "minimax/MiniMax-Hailuo-02") {
+		t.Fatal("legacy Hailuo has no verified v4 capability")
 	}
 }
 
@@ -40,7 +71,7 @@ func TestFindGenVendorBareAmbiguous(t *testing.T) {
 		"providers": map[string]any{
 			"generation_profiles": []any{
 				map[string]any{
-					"id": "volcengine", "vendor": "volcengine", "enabled": true,
+					"id": "minimax", "vendor": "minimax", "enabled": true,
 					"models": []any{map[string]any{"id": "same-id", "enabled": true}},
 				},
 				map[string]any{
@@ -61,14 +92,14 @@ func TestMultiProfileSameVendor(t *testing.T) {
 		"providers": map[string]any{
 			"generation_profiles": []any{
 				map[string]any{
-					"id": "volc-api", "label": "火山 API", "vendor": "volcengine",
+					"id": "dash-api", "label": "阿里 API", "vendor": "dashscope",
 					"enabled": true, "api_key": "k1",
-					"models": []any{map[string]any{"id": "m1", "enabled": true}},
+					"models": []any{map[string]any{"id": "wan3.0-video", "enabled": true}},
 				},
 				map[string]any{
-					"id": "volc-plan", "label": "火山 Plan", "vendor": "volcengine",
+					"id": "dash-plan", "label": "阿里 Plan", "vendor": "dashscope",
 					"enabled": true, "api_key": "k2",
-					"models": []any{map[string]any{"id": "m1", "enabled": true}},
+					"models": []any{map[string]any{"id": "wan3.0-video", "enabled": true}},
 				},
 			},
 		},
@@ -77,47 +108,24 @@ func TestMultiProfileSameVendor(t *testing.T) {
 	if len(enabled) != 2 {
 		t.Fatalf("enabled=%d", len(enabled))
 	}
-	v, bare, err := FindGenVendorForModel(s, "volc-plan/m1")
+	v, bare, err := FindGenVendorForModel(s, "dash-plan/wan3.0-video")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.ID != "volc-plan" || v.Vendor != "volcengine" || bare != "m1" || v.APIKey != "k2" {
+	if v.ID != "dash-plan" || v.Vendor != "dashscope" || bare != "wan3.0-video" || v.APIKey != "k2" {
 		t.Fatalf("got %+v bare=%q", v, bare)
 	}
 	// Must not collapse custom profile id to vendor kind.
-	if _, _, err := FindGenVendorForModel(s, "volcengine/m1"); err == nil {
-		t.Fatal("expected missing profile volcengine")
+	if _, _, err := FindGenVendorForModel(s, "dashscope/wan3.0-video"); err == nil {
+		t.Fatal("expected missing profile dashscope")
 	}
 }
 
-func TestMigrateLegacyStringProfiles(t *testing.T) {
-	s := Hydrate(Settings{
-		"providers": map[string]any{
-			"generation_profiles": []any{"volcengine", "minimax"},
-			"volcengine": map[string]any{
-				"enabled": true,
-				"api_key": "vk",
-				"models":  []any{map[string]any{"id": "seedance", "enabled": true}},
-			},
-			"minimax": map[string]any{
-				"enabled": true,
-				"api_key": "mk",
-				"models":  []any{map[string]any{"id": "hailuo", "enabled": true}},
-			},
-		},
-	})
-	profiles := GenerationProfiles(s)
-	if len(profiles) != 2 {
-		t.Fatalf("profiles=%d", len(profiles))
+func TestLTXVendorRegistered(t *testing.T) {
+	if !IsKnownGenVendor("ltx") || !strings.Contains(GenVendorDefaultBaseURL("ltx"), "ltx") {
+		t.Fatal("ltx vendor preset missing")
 	}
-	if profiles[0].ID != "volcengine" || profiles[0].Vendor != "volcengine" {
-		t.Fatalf("p0=%+v", profiles[0])
-	}
-	if profiles[1].APIKey != "mk" {
-		t.Fatalf("p1 key=%q", profiles[1].APIKey)
-	}
-	ref := DefaultGenerationModelID(s)
-	if ref != "volcengine/seedance" {
-		t.Fatalf("default=%q", ref)
+	if IsKnownGenVendor("volcengine") {
+		t.Fatal("volcengine must be removed from v4 video vendors")
 	}
 }
