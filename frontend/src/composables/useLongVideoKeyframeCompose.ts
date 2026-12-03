@@ -11,8 +11,10 @@ import {
 import { $mn } from '@/utils/i18n';
 
 export type KeyframeComposeParams = {
-  steps: number;
-  guidance: number;
+  // Omitted unless the user sets them; vendors then apply their registry
+  // defaults (e.g. z-image-turbo natively runs 8 steps).
+  steps?: number;
+  guidance?: number;
   seed: string;
   strength: number;
   negative_prompt: string;
@@ -29,8 +31,8 @@ export type KeyframeComposeParams = {
 
 function defaultParams(): KeyframeComposeParams {
   return {
-    steps: 28,
-    guidance: 4,
+    steps: undefined,
+    guidance: undefined,
     seed: '',
     strength: 0.65,
     negative_prompt: '',

@@ -270,8 +270,8 @@ import {
 } from '@/utils/registryParamSchema';
 
 export type ComposerAdvancedParams = {
-  steps: number;
-  guidance: number;
+  steps?: number;
+  guidance?: number;
   seed: string;
   strength: number;
   negative_prompt: string;
