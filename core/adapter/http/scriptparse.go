@@ -109,9 +109,10 @@ func (a *App) saveProjectPipeline(projectID string, pipe *scriptparse.ScriptPipe
 		return nil, fmt.Errorf("long video project not found")
 	}
 	project.State["script_pipeline"] = pipe
-	// Gate 2 hands shots to the storyboard timeline. Persist the projection so
-	// the workbench, API clients and other tabs see the same episodes without
-	// requiring a client round-trip; existing media refs are preserved.
+	// The blueprint hands shots to the storyboard timeline. Persist the
+	// projection so the workbench, API clients and other tabs see the same
+	// episodes without requiring a client round-trip; existing media refs are
+	// preserved.
 	if pipe != nil && pipe.Workflow.FactsApproved && len(pipe.ShotList) > 0 {
 		project.State["shots"] = mergeProjectShots(project.State["shots"], scriptparse.ShotsFromPipeline(pipe))
 	}
@@ -143,7 +144,7 @@ func (a *App) saveProjectPipeline(projectID string, pipe *scriptparse.ScriptPipe
 		return nil, fmt.Errorf("long video project not found")
 	}
 	// Bind the workbench authority into the v4 production aggregates so the
-	// media phase consumes exactly this pipeline's Gate 2 lock. The service
+	// media phase consumes exactly this pipeline's blueprint lock. The service
 	// rejects a changed script cut on produced episodes (locked_vnext only).
 	if a.V4 != nil && a.Series != nil && strings.TrimSpace(asStringState(project.State["series_id"])) != "" {
 		if err := a.productionService().AdoptWorkbenchPipeline(projectID, pipe); err != nil {
@@ -151,6 +152,49 @@ func (a *App) saveProjectPipeline(projectID string, pipe *scriptparse.ScriptPipe
 		}
 	}
 	return updated, nil
+}
+
+// syncProjectProjection mirrors the authoritative pipeline into the project
+// state without re-adopting the script lock. Used after blueprint run/approve,
+// where the lock (novel or manual) already exists and must not be rebound.
+func (a *App) syncProjectProjection(projectID string, pipe *scriptparse.ScriptPipeline) error {
+	if strings.TrimSpace(projectID) == "" || a.Projects == nil {
+		return fmt.Errorf("project_id required")
+	}
+	project, err := a.Projects.Get(projectID)
+	if err != nil || project == nil {
+		return fmt.Errorf("long video project not found")
+	}
+	project.State["script_pipeline"] = pipe
+	if pipe != nil && pipe.Workflow.FactsApproved && len(pipe.ShotList) > 0 {
+		project.State["shots"] = mergeProjectShots(project.State["shots"], scriptparse.ShotsFromPipeline(pipe))
+	}
+	if pipe != nil && pipe.EntityRegistry != nil {
+		var seriesState map[string]any
+		if a.Series != nil {
+			if series, getErr := a.Series.Get(asStringState(project.State["series_id"])); getErr != nil {
+				return getErr
+			} else if series != nil {
+				seriesState = series.State
+			}
+		}
+		attach := scriptparse.AttachRosterToEpisode(pipe, project.State, seriesState)
+		project.State["characters"] = attach.Characters
+		project.State["scenes"] = attach.Scenes
+		project.State["cast"] = attach.Cast
+		project.State["scene_cast"] = attach.SceneCast
+		project.State["character_links"] = attach.CharacterLinks
+		project.State["scene_links"] = attach.SceneLinks
+	}
+	title := project.Title
+	updated, err := a.Projects.Update(projectID, &title, project.State)
+	if err != nil {
+		return err
+	}
+	if updated == nil {
+		return fmt.Errorf("long video project not found")
+	}
+	return nil
 }
 
 func asStringState(v any) string { s, _ := v.(string); return s }

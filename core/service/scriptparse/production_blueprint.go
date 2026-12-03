@@ -17,6 +17,11 @@ func (s *ProductionService) RunProductionBlueprint(ctx context.Context, episodeI
 	if pipe.Workflow.ShotsApproved && len(pipe.ShotList) > 0 {
 		return s.snapshot(agg)
 	}
+	// Idempotency: a complete revalidated candidate awaiting the single human
+	// confirmation is returned as-is; re-running must not overwrite it.
+	if pipe.Workflow.AwaitingReview == "blueprint" && pipe.StoryReview != nil && pipe.StoryReview.Reviewed && pipe.AuditReport != nil && len(pipe.ShotList) > 0 {
+		return s.snapshot(agg)
+	}
 	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, agg.Revision, "direction_running", nil, "", ""); err != nil {
 		return nil, err
 	}

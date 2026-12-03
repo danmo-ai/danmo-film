@@ -26,6 +26,12 @@
 .long-video-page .lv-series-task-pane { overflow-y: auto; padding: 24px; }
 .long-video-page .lv-editor-pane--storyboard { overflow: hidden; padding: 16px 16px 0; }
 
+/* The script pane stacks the story artifacts panel above the source editor;
+   both keep their natural height and the pane scrolls, so neither collapses
+   and spills over the other. */
+.long-video-page .lv-editor-pane--script { overflow-y: auto; padding: 16px; gap: 16px; }
+.long-video-page .lv-editor-pane--script > * { flex: 0 0 auto; }
+
 .long-video-page .lv-series-detail .lv-ep-sheet { width: 100%; margin: 0; display: flex; flex-direction: column; gap: 24px; }
 .long-video-page .lv-settings { width: 100%; }
 .long-video-page .lv-settings .dq-pref-pane { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: none; overflow: hidden; }

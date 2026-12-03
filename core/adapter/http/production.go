@@ -289,7 +289,7 @@ func (a *App) syncWorkbenchProjection(c *gin.Context, episodeID string) {
 		productionFail(c, err)
 		return
 	}
-	if _, err := a.saveProjectPipeline(episodeID, pipe); err != nil {
+	if err := a.syncProjectProjection(episodeID, pipe); err != nil {
 		productionFail(c, err)
 	}
 }

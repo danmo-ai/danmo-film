@@ -3262,7 +3262,8 @@
     "size": "大小",
     "action": "操作",
     "default": "默认",
-    "setDefault": "设为默认"
+    "setDefault": "设为默认",
+    "close": "关闭"
   },
   "runtimeSetup": {
     "title": "运行时环境",

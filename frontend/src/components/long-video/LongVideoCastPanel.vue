@@ -823,6 +823,7 @@ async function generateDialogueAudio() {
 }
 
 onMounted(() => { void loadAudioProfiles(); });
+watch(() => props.projectId, (id) => { if (id) void loadAudioProfiles(); });
 
 function characterSource(ch: CastPanelCharacter | null | undefined): EpisodeCastSource {
   return ch?.source === 'series' ? 'series' : 'episode';

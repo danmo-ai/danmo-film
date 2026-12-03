@@ -3261,7 +3261,8 @@
     "size": "Size",
     "action": "Action",
     "default": "Default",
-    "setDefault": "Set Default"
+    "setDefault": "Set Default",
+    "close": "Close"
   },
   "runtimeSetup": {
     "title": "Runtime environment",
