@@ -418,10 +418,71 @@ func (p *DashScopeProvider) CreateOmniVideo(ctx context.Context, req port.OmniVi
 	return &port.OmniTask{ID: tid, Status: "queued", Kind: "video", Raw: m}, nil
 }
 
-// CreateAudio fails loud: DashScope TTS in Film routes through audio profiles
-// (danmo-make / minimax), not the video adapter.
-func (p *DashScopeProvider) CreateAudio(_ context.Context, _ port.AudioRequest) (*port.OmniTask, error) {
-	return nil, fmt.Errorf("dashscope video adapter does not implement TTS; configure an audio profile")
+// CreateAudio submits a Qwen-Audio-TTS job (Token Plan SpeechSynthesizer face).
+// The response carries a time-limited audio URL; it is cached as a completed
+// local task so the generic ingest path downloads the bytes into Film assets.
+func (p *DashScopeProvider) CreateAudio(ctx context.Context, req port.AudioRequest) (*port.OmniTask, error) {
+	if p.apiKey == "" {
+		return nil, fmt.Errorf("dashscope API key not configured")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	format := first(req.Format, "wav")
+	payload := map[string]any{
+		"model": req.Model,
+		"input": map[string]any{
+			"text": req.Text, "voice": req.Voice, "format": format, "sample_rate": 24000,
+		},
+	}
+	m, err := p.postJSON(ctx, "/api/v1/services/audio/tts/SpeechSynthesizer", payload, false)
+	if err != nil {
+		return nil, err
+	}
+	url := ""
+	if out, ok := m["output"].(map[string]any); ok {
+		if audio, ok := out["audio"].(map[string]any); ok {
+			url = strVal(audio["url"])
+		}
+	}
+	if url == "" {
+		return nil, fmt.Errorf("dashscope TTS response missing output.audio.url: %v", m)
+	}
+	tid := fmt.Sprintf("tts_%d", time.Now().UnixNano())
+	p.mu.Lock()
+	p.urls[tid] = url
+	p.mu.Unlock()
+	return &port.OmniTask{ID: tid, Status: "completed", Kind: "audio", Raw: m}, nil
+}
+
+// qwenTTSVoices is the documented system voice catalog for
+// qwen-audio-3.0-tts-plus (vendor voice list, not a model catalog).
+var qwenTTSVoices = []map[string]any{
+	{"voice_id": "longanlingxin", "name": "龙安灵心 · 知心温暖音", "type": "female"},
+	{"voice_id": "longanlufeng", "name": "龙安鲁风 · 明亮开朗音", "type": "male"},
+	{"voice_id": "longanfengyue", "name": "龙安风悦 · 自然亲切音", "type": "female"},
+	{"voice_id": "longanyuanfei", "name": "龙安元妃 · 高傲妃子音", "type": "female"},
+	{"voice_id": "longanlingxi", "name": "龙安灵希 · 可爱甜美音", "type": "female"},
+	{"voice_id": "longanxiaoxin", "name": "龙安小昕 · 亲切活泼音", "type": "female"},
+	{"voice_id": "longanhuan", "name": "龙安欢 · 天真男童", "type": "female"},
+	{"voice_id": "longjielidou", "name": "龙杰力豆 · 软糯可爱音", "type": "male"},
+	{"voice_id": "longpaopao", "name": "龙泡泡 · 顽皮少年音", "type": "female"},
+	{"voice_id": "longhuohuo", "name": "龙火火 · 川普大叔音", "type": "male"},
+	{"voice_id": "longchuanshu", "name": "龙川叔 · 温暖英音", "type": "male"},
+	{"voice_id": "loongmary", "name": "Mary · 高智美音", "type": "female"},
+	{"voice_id": "loongeva", "name": "Eva · 沉稳亲切美音", "type": "female"},
+	{"voice_id": "loongjohn", "name": "John · 美音男声", "type": "male"},
+}
+
+// ListVoices returns the documented Qwen-Audio-TTS system voices. Cloned
+// voices are entered manually by their vendor voice id.
+func (p *DashScopeProvider) ListVoices(_ context.Context) ([]map[string]any, error) {
+	if p.apiKey == "" {
+		return nil, fmt.Errorf("dashscope API key not configured")
+	}
+	out := make([]map[string]any, len(qwenTTSVoices))
+	copy(out, qwenTTSVoices)
+	return out, nil
 }
 
 func bareOmniModel(profileRef string) string {
@@ -588,11 +649,15 @@ func dashVideoResolution(res string) string {
 }
 
 func (p *DashScopeProvider) GetTask(ctx context.Context, taskID string) (map[string]any, error) {
-	// Sync multimodal image tasks are cached locally (no /tasks poll).
+	// Sync image/TTS results are cached locally (no /tasks poll).
 	p.mu.Lock()
 	if u := p.urls[taskID]; u != "" && strings.HasPrefix(taskID, "img_") {
 		p.mu.Unlock()
 		return taskEnvelope(taskID, "completed", "image", map[string]any{"asset_ids": []string{u}}), nil
+	}
+	if u := p.urls[taskID]; u != "" && strings.HasPrefix(taskID, "tts_") {
+		p.mu.Unlock()
+		return taskEnvelope(taskID, "completed", "audio", map[string]any{"asset_ids": []string{u}}), nil
 	}
 	p.mu.Unlock()
 

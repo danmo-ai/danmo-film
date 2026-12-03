@@ -7,7 +7,7 @@ import (
 
 // KnownAudioVendors are TTS adapter presets. Audio jobs are typed port.AudioRequest;
 // voice ids come from the versioned voice registry — never a cross-vendor default.
-var KnownAudioVendors = []string{"danmo-make", "minimax"}
+var KnownAudioVendors = []string{"danmo-make", "minimax", "dashscope"}
 
 // AudioProfile is one audio provider instance (same shape as GenProfile / LLM).
 type AudioProfile = GenProfile
@@ -18,6 +18,8 @@ func AudioVendorLabel(id string) string {
 		return "Danmo Make"
 	case "minimax":
 		return "MiniMax"
+	case "dashscope":
+		return "阿里云百炼"
 	default:
 		return id
 	}
@@ -29,6 +31,8 @@ func AudioVendorDefaultBaseURL(vendor string) string {
 		return "http://127.0.0.1:7800"
 	case "minimax":
 		return "https://api.minimax.chat"
+	case "dashscope":
+		return "https://dashscope.aliyuncs.com"
 	default:
 		return ""
 	}
@@ -51,6 +55,8 @@ func NormalizeAudioVendorID(raw string) string {
 		return "danmo-make"
 	case "minimax":
 		return "minimax"
+	case "dashscope":
+		return "dashscope"
 	default:
 		return ""
 	}
