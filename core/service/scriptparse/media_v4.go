@@ -404,9 +404,12 @@ func (s *ProductionService) IngestGroupTake(ctx context.Context, episodeID, grou
 		return nil, err
 	}
 	task := omniTaskFromMap(envelope)
-	if task.Status == "failed" {
+	if task.Status == "failed" || task.Status == "cancelled" {
 		state := cloneState(row.State)
 		state["last_error"] = task.Error
+		if task.Error == "" {
+			state["last_error"] = task.Status
+		}
 		if _, updateErr := s.V4.UpdateAggregate(port.AggShotGroup, row.ID, row.Revision, "needs_revision", state, "", ""); updateErr != nil {
 			return nil, updateErr
 		}
