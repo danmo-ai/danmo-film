@@ -592,6 +592,24 @@ func (r *Router) CreateOmniVideo(ctx context.Context, req port.OmniVideoRequest)
 	return task, nil
 }
 
+// ListVoices queries one audio profile's live vendor voice catalog. Vendors
+// without a verified voice-list endpoint fail loud instead of guessing.
+func (r *Router) ListVoices(ctx context.Context, profileID string) ([]map[string]any, error) {
+	r.mu.RLock()
+	c := r.audioClients[profileID]
+	r.mu.RUnlock()
+	if c == nil {
+		return nil, fmt.Errorf("audio profile %q is not loaded", profileID)
+	}
+	lister, ok := c.(interface {
+		ListVoices(context.Context) ([]map[string]any, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("audio profile %q vendor does not expose a voice list", profileID)
+	}
+	return lister.ListVoices(ctx)
+}
+
 // CreateAudio routes a typed TTS job through audio profiles.
 func (r *Router) CreateAudio(ctx context.Context, req port.AudioRequest) (*port.OmniTask, error) {
 	ref := strings.TrimSpace(req.Model)

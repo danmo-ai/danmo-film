@@ -235,6 +235,34 @@ func (p *MakeProvider) CreateOmniVideo(ctx context.Context, req port.OmniVideoRe
 	return nil, fmt.Errorf("danmo-make is not an omni video provider; configure a Wan 3.0 / LTX 2.5 / MiniMax H3 video profile")
 }
 
+// ListVoices queries Make's live local voice catalog.
+func (p *MakeProvider) ListVoices(ctx context.Context) ([]map[string]any, error) {
+	m, _, _, err := p.doJSON(ctx, http.MethodGet, "/api/voices", nil)
+	if err != nil {
+		return nil, fmt.Errorf("danmo-make voice list unavailable: %w", err)
+	}
+	rows, _ := m["items"].([]any)
+	if rows == nil {
+		rows, _ = m["voices"].([]any)
+	}
+	var out []map[string]any
+	for _, it := range rows {
+		row, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		id := first(strVal(row["voice_id"]), strVal(row["id"]))
+		if id == "" {
+			continue
+		}
+		out = append(out, map[string]any{"voice_id": id, "name": first(strVal(row["name"]), strVal(row["label"])), "type": "local"})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("danmo-make /api/voices returned no voices")
+	}
+	return out, nil
+}
+
 // CreateAudio posts a typed TTS job to Make's audio generations API.
 func (p *MakeProvider) CreateAudio(ctx context.Context, req port.AudioRequest) (*port.OmniTask, error) {
 	if err := req.Validate(); err != nil {

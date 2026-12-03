@@ -115,5 +115,8 @@ type AudioPlan struct {
 	// AmbienceAssetRef binds a real Film audio asset for the ambience bed;
 	// the prose description alone never synthesizes sound.
 	AmbienceAssetRef string `json:"ambience_asset_ref,omitempty"`
-	Mode             string `json:"mode"` // native_audio|post_tts_lipsync_pending|silent
+	// MusicNote is the direction-layer BGM suggestion (mood/segment); the
+	// actual music comes from a bound episode audio asset, never prose.
+	MusicNote string `json:"music_note,omitempty"`
+	Mode      string `json:"mode"` // native_audio|post_tts_lipsync_pending|silent
 }

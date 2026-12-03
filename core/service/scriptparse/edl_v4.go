@@ -37,7 +37,7 @@ func (s *ProductionService) CompileEpisodeEDL(episodeID string, opts EDLCompileO
 		return nil, err
 	}
 	if !pipe.Workflow.ShotsApproved {
-		return nil, fmt.Errorf("Gate 2 direction lock required before EDL compilation")
+		return nil, fmt.Errorf("blueprint direction lock required before EDL compilation")
 	}
 	groups, err := s.V4.ListAggregates(port.AggShotGroup, agg.SeriesID, agg.EpisodeID, 1000)
 	if err != nil {
@@ -92,14 +92,31 @@ func (s *ProductionService) CompileEpisodeEDL(episodeID string, opts EDLCompileO
 			}
 			if assetID := strings.TrimSpace(opts.DialogueAssets[line.OccurrenceID]); assetID != "" {
 				dp.AssetRef = assetID
+			} else if strings.TrimSpace(line.AudioAssetID) != "" {
+				// Deterministic TTS compile already bound the occurrence audio.
+				dp.AssetRef = line.AudioAssetID
 			}
 			pl.Dialogue = append(pl.Dialogue, dp)
 		}
 		shots = append(shots, pl)
 	}
+	// The episode music bed binding fills the music track automatically unless
+	// the caller already supplied an explicit music bed edit.
+	beds := opts.AudioBeds
+	if assetID, gain := episodeMusicBed(agg); assetID != "" {
+		hasMusic := false
+		for _, bed := range beds {
+			if bed.Kind == edl.TrackMusic {
+				hasMusic = true
+			}
+		}
+		if !hasMusic {
+			beds = append(beds, edl.AudioAsset{AssetRef: assetID, Kind: edl.TrackMusic, Gain: gain, LoopToEnd: true})
+		}
+	}
 	timeline, err := edl.Compile(edl.CompileInput{
 		ProductionRef: agg.ID, FPS: opts.FPS, Width: opts.Width, Height: opts.Height,
-		Shots: shots, Takes: takes, Audio: opts.AudioBeds,
+		Shots: shots, Takes: takes, Audio: beds,
 	})
 	if err != nil {
 		return nil, err

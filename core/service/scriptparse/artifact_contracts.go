@@ -80,6 +80,8 @@ var ProductionFieldConsumers = []FieldConsumer{
 	{Artifact: "shot_execution", Field: "start_frame_asset_ref", Kind: ConsumerCompiler, Consumer: "keyframed_shot first-frame condition", UIPath: "storyboard.execution"},
 	{Artifact: "shot_execution", Field: "end_frame_asset_ref", Kind: ConsumerCompiler, Consumer: "keyframed_shot tail-frame condition", UIPath: "storyboard.execution"},
 	{Artifact: "shot_execution", Field: "acceptance", Kind: ConsumerReview, Consumer: "media QA semantic acceptance clauses", UIPath: "storyboard.takes"},
+	{Artifact: "shot_task", Field: "audio_plan.ambience_asset_ref", Kind: ConsumerEDL, Consumer: "animatic and EDL ambience bed from a bound Film asset", UIPath: "delivery.timeline"},
+	{Artifact: "shot_task", Field: "audio_plan.music_note", Kind: ConsumerReview, Consumer: "BGM selection guidance; the bed itself is a bound episode asset", UIPath: "delivery.music"},
 	{Artifact: "shot_group", Field: "shot_specs", Kind: ConsumerCompiler, Consumer: "typed provider request", UIPath: "storyboard.request"},
 	{Artifact: "media_take", Field: "qa_card", Kind: ConsumerReview, Consumer: "automatic or human take acceptance", UIPath: "storyboard.takes"},
 	{Artifact: "episode_edl", Field: "tracks", Kind: ConsumerEDL, Consumer: "deterministic ffmpeg render", UIPath: "delivery.timeline"},

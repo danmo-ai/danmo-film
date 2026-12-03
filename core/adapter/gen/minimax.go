@@ -563,3 +563,37 @@ func minimaxImageURL(m map[string]any) string {
 	}
 	return ""
 }
+
+// ListVoices queries the vendor's live TTS voice catalog (system + cloning).
+func (p *MiniMaxProvider) ListVoices(ctx context.Context) ([]map[string]any, error) {
+	if p.apiKey == "" {
+		return nil, fmt.Errorf("minimax API key not configured")
+	}
+	var out []map[string]any
+	for _, voiceType := range []string{"system", "voice_cloning"} {
+		m, err := p.postJSON(ctx, "/v1/get_voice", map[string]any{"voice_type": voiceType})
+		if err != nil {
+			return nil, fmt.Errorf("minimax get_voice (%s): %w", voiceType, err)
+		}
+		for _, key := range []string{"system_voice", "voice_cloning"} {
+			arr, _ := m[key].([]any)
+			for _, it := range arr {
+				row, ok := it.(map[string]any)
+				if !ok {
+					continue
+				}
+				id := strVal(row["voice_id"])
+				if id == "" {
+					continue
+				}
+				out = append(out, map[string]any{
+					"voice_id": id, "name": first(strVal(row["voice_name"]), strVal(row["name"])), "type": key,
+				})
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("minimax get_voice returned no voices")
+	}
+	return out, nil
+}

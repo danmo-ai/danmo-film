@@ -95,7 +95,11 @@ func (s *ProductionService) GenerateAnimatic(episodeID string, assets port.Asset
 		return nil, fmt.Errorf("select at least one preview frame before compiling an Animatic")
 	}
 	timeline.DurationSec = cursor
-	timeline.Tracks = []edl.Track{video, dialogue, {Kind: edl.TrackVoiceover, Order: 2}, ambience, {Kind: edl.TrackMusic, Order: 4}, subtitles}
+	music, err := musicBedTrack(agg, cursor, paths, assets)
+	if err != nil {
+		return nil, err
+	}
+	timeline.Tracks = []edl.Track{video, dialogue, {Kind: edl.TrackVoiceover, Order: 2}, ambience, music, subtitles}
 	hash, err := edl.HashTimeline(timeline)
 	if err != nil {
 		return nil, err

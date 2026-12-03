@@ -468,10 +468,10 @@ func stripStoryCanonMetaV4(v any) {
 			"scene_id", "artifact_id", "artifact_version", "version_id",
 			"source_start_line", "source_end_line", "occurrence_id",
 			"beat_id", "heading", "scene_ids",
-			// Human-bound master assets are production decisions (asset_binding
-			// aggregates), not story canon: binding a reference must never
-			// re-open Gate 1 or invalidate carried story facts.
-			"reference_asset_id",
+			// Human-bound master assets and voices are production decisions
+			// (asset_binding / voice aggregates), not story canon: binding them
+			// must never re-open the blueprint or invalidate carried story facts.
+			"reference_asset_id", "voice_id",
 		} {
 			delete(t, key)
 		}

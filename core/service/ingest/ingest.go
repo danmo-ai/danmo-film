@@ -87,8 +87,11 @@ func IngestProviderAsset(ctx context.Context, gen port.GenerationProvider, store
 		return cached, nil
 	}
 	suffix := ".mp4"
-	if kind == "image" {
+	switch kind {
+	case "image":
 		suffix = ".png"
+	case "audio":
+		suffix = ".wav"
 	}
 	tmp, err := os.CreateTemp("", "film_ingest_*"+suffix)
 	if err != nil {
@@ -104,9 +107,12 @@ func IngestProviderAsset(ctx context.Context, gen port.GenerationProvider, store
 		mt = mime.TypeByExtension(filepath.Ext(tmp.Name()))
 	}
 	if mt == "" {
-		if kind == "image" {
+		switch kind {
+		case "image":
 			mt = "image/png"
-		} else {
+		case "audio":
+			mt = "audio/wav"
+		default:
 			mt = "video/mp4"
 		}
 	}
