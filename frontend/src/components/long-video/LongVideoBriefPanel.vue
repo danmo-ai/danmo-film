@@ -4,8 +4,8 @@
         <div class="lv-script-studio__composer">
         <div class="lv-script-studio__composer-bar">
           <button type="button" class="lv-script-studio__composer-toggle" :aria-expanded="composerOpen" @click="toggleComposer">
-            <svg class="lv-script-studio__composer-caret" :class="{ 'is-open': composerOpen }" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
-              <path d="M4 2 L9 6 L4 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            <svg class="lv-script-studio__composer-caret" :class="{ 'is-open': composerOpen }" viewBox="0 0 10 10" width="9" height="9" aria-hidden="true">
+              <path d="M3 1.5 L8.5 5 L3 8.5 Z" fill="currentColor" />
             </svg>
             <span class="lv-script-studio__composer-title">{{ locale.startsWith('zh') ? '剧本原文' : 'Source script' }}</span>
             <span v-if="editorFootStat" class="lv-script-studio__composer-stat">{{ editorFootStat }}</span>
@@ -99,7 +99,7 @@ const composerUserToggled = ref(false);
 const composerOpen = ref(!props.scriptPipeline);
 watch(() => props.scriptPipeline, (pipe) => {
   if (!composerUserToggled.value && pipe) composerOpen.value = false;
-});
+}, { immediate: true });
 function toggleComposer() {
   composerUserToggled.value = true;
   composerOpen.value = !composerOpen.value;
@@ -148,7 +148,7 @@ async function onFileSelected(event: Event) {
 .lv-script-studio__composer-bar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
 .lv-script-studio__composer-toggle { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .lv-script-studio__composer-toggle:hover .lv-script-studio__composer-title { color: var(--dq-primary); }
-.lv-script-studio__composer-caret { width: 12px; height: 12px; flex: 0 0 12px; color: var(--dq-text-secondary); transition: transform .15s ease; }
+.lv-script-studio__composer-caret { width: 9px; height: 9px; flex: 0 0 9px; color: var(--dq-text-secondary); transition: transform .15s ease; }
 .lv-script-studio__composer-caret.is-open { transform: rotate(90deg); }
 .lv-script-studio__composer-title { font-size: 15px; font-weight: 600; }
 .lv-script-studio__composer-stat { color: var(--dq-text-secondary); font-size: 12px; white-space: nowrap; }
