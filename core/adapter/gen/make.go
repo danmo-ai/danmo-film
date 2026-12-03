@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -228,11 +229,104 @@ func (p *MakeProvider) CreateImage(ctx context.Context, body map[string]any) (ma
 	return m, err
 }
 
-// CreateOmniVideo: Danmo Make is an image/audio peer in v4. Modern video
-// (Wan 3.0 / LTX 2.5 / MiniMax H3) runs through the verified omni adapters;
-// there is no legacy per-shot Make video path. Fail loud instead of guessing.
+// CreateOmniVideo submits a typed ShotGroup job to Make's LTX 2.5 family.
+// Reference groups use /api/videos/generations with media_references; a
+// keyframed shot uses /api/videos/edits with the versioned first frame as the
+// source image. End frames and source-video extension are not supported by
+// the local LTX 2.5 family and fail loud.
 func (p *MakeProvider) CreateOmniVideo(ctx context.Context, req port.OmniVideoRequest) (*port.OmniTask, error) {
-	return nil, fmt.Errorf("danmo-make is not an omni video provider; configure a Wan 3.0 / LTX 2.5 / MiniMax H3 video profile")
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	model := bareOmniModel(req.ModelProfile)
+	if model == "" {
+		return nil, fmt.Errorf("make video model id is required")
+	}
+	startFrame := ""
+	var refs []map[string]any
+	for _, ref := range req.References {
+		switch ref.Role {
+		case "start_frame":
+			if ref.Kind != "image" {
+				return nil, fmt.Errorf("make ltx start_frame must be an image, got %q", ref.Kind)
+			}
+			startFrame = ref.AssetRef
+			continue
+		case "end_frame":
+			return nil, fmt.Errorf("make ltx 2.5 does not support end_frame; the tail frame cannot be dropped silently")
+		case "source_video":
+			return nil, fmt.Errorf("make ltx 2.5 does not support source_video extension")
+		}
+		if ref.Kind != "image" && ref.Kind != "audio" {
+			return nil, fmt.Errorf("make ltx 2.5 accepts image/audio references only (got %q)", ref.Kind)
+		}
+		refs = append(refs, map[string]any{"kind": ref.Kind, "asset_id": ref.AssetRef})
+	}
+	prompt := strings.TrimSpace(req.ScenePrompt)
+	if prompt == "" {
+		return nil, fmt.Errorf("make video requires scene_prompt")
+	}
+	body := map[string]any{
+		"model": model, "prompt": prompt,
+		"negative_prompt": strings.TrimSpace(req.NegativePrompt),
+	}
+	if size := makeVideoSize(req.Resolution); size != "" {
+		body["size"] = size
+	}
+	fps := int(math.Round(req.FPS))
+	if fps <= 0 {
+		fps = 24
+	}
+	body["fps"] = fps
+	if req.DurationSec > 0 {
+		// LTX uses 8n+1 frame counts; keep whole seconds within the 20s cap.
+		frames := int(math.Round(req.DurationSec)) * fps
+		if frames < 9 {
+			frames = 9
+		}
+		frames = ((frames - 1) / 8) * 8 + 1
+		body["num_frames"] = frames
+	}
+	path := "/api/videos/generations"
+	if req.GenerationSemantic == port.SemanticKeyframedShot {
+		if startFrame == "" {
+			return nil, fmt.Errorf("keyframed_shot requires a start_frame asset")
+		}
+		path = "/api/videos/edits"
+		body["source_asset_id"] = startFrame
+	} else if len(refs) > 0 {
+		body["media_references"] = refs
+	}
+	m, _, _, err := p.doJSON(ctx, http.MethodPost, path, body)
+	if err != nil {
+		return nil, err
+	}
+	id := first(strVal(m["id"]), strVal(m["task_id"]))
+	if id == "" {
+		return nil, fmt.Errorf("make video task id missing: %v", m)
+	}
+	return &port.OmniTask{ID: id, Status: first(strVal(m["status"]), "queued"), Kind: "video", Raw: m}, nil
+}
+
+// makeVideoSize maps Film resolution labels onto Make "WxH" sizes.
+func makeVideoSize(res string) string {
+	r := strings.ToLower(strings.TrimSpace(res))
+	if r == "" {
+		return ""
+	}
+	if strings.Contains(r, "x") {
+		return r
+	}
+	switch {
+	case strings.Contains(r, "1080"):
+		return "1920x1080"
+	case strings.Contains(r, "720"):
+		return "1280x720"
+	case strings.Contains(r, "480"):
+		return "832x480"
+	default:
+		return ""
+	}
 }
 
 // ListVoices queries Make's live local voice catalog.

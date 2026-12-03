@@ -223,9 +223,21 @@ func SeedOmniCapabilities() map[string]OmniCapabilityRow {
 		SupportedResolutions: []string{"480P", "720P", "1080P"},
 		FPS:                  []float64{24},
 	}
+	// Danmo Make local LTX 2.5: Ref2VA reference groups (≤5 images, ≤2 audios,
+	// audio needs a subject image), first-frame image-to-video, synchronized
+	// native audio, ≤20s, single-shot only (no native multishot promise).
+	ltxMake := OmniCapabilityRow{
+		ReferenceGroup: true, NativeAudio: true,
+		ReferenceImage: true, ReferenceAudio: true,
+		KeyframedShot: true, FirstFrame: true,
+		MaxGroupDuration: 20, MinGroupDuration: 1, MaxReferences: 5,
+		SupportedResolutions: []string{"1280x720", "720x1280", "1920x1080", "1080x1920"},
+		FPS:                  []float64{24, 25},
+	}
 	return map[string]OmniCapabilityRow{
 		"wan3.0-video":         wan,
 		"wan3.0-video-prime":   wan,
+		"ltx-2.5-distilled":    ltxMake,
 		"doubao-seedance-1-0-pro-250528": seedancePro,
 		"MiniMax-H3":           h3,
 		"MiniMax-H3-Highspeed": h3Fast,
