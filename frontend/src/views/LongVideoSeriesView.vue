@@ -1098,6 +1098,10 @@ onMounted(async () => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--dq-radius-group);
+  background: var(--panel);
+  box-sizing: border-box;
 }
 
 .lv-series-episodes__empty {
