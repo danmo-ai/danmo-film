@@ -4,7 +4,9 @@
         <div class="lv-script-studio__composer">
         <div class="lv-script-studio__composer-bar">
           <button type="button" class="lv-script-studio__composer-toggle" :aria-expanded="composerOpen" @click="composerOpen = !composerOpen">
-            <span class="lv-script-studio__composer-caret" :class="{ 'is-open': composerOpen }">▸</span>
+            <svg class="lv-script-studio__composer-caret" :class="{ 'is-open': composerOpen }" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+              <path d="M4 2 L9 6 L4 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
             <span class="lv-script-studio__composer-title">{{ locale.startsWith('zh') ? '剧本原文' : 'Source script' }}</span>
             <span v-if="editorFootStat" class="lv-script-studio__composer-stat">{{ editorFootStat }}</span>
             <span v-if="expandHint" class="lv-script-studio__composer-hint">{{ expandHint }}</span>
@@ -36,6 +38,11 @@
         </DqAlert>
         </template>
       </div>
+      <section v-if="seriesEpisode && scriptPipeline" class="lv-script-exit">
+        <label for="lv-script-ending-summary">{{ $tt('video.longVideoEpisodeExitSummary') }}</label>
+        <textarea id="lv-script-ending-summary" v-model="endingSummaryDraft" class="dq-input" rows="2" :disabled="blueprintApproved" />
+        <DqButton size="sm" :disabled="endingSummarySaved || parseLoading || blueprintApproved" @click="saveEndingSummary">{{ $tt('video.longVideoSaveStepScript') }}</DqButton>
+      </section>
       <section v-if="awaitingBlueprint" class="lv-script-review" aria-label="Script review">
         <div class="lv-script-review__copy">
           <span class="lv-script-review__eyebrow">{{ locale.startsWith('zh') ? '复验后的制作蓝图' : 'Revalidated production blueprint' }}</span>
@@ -48,11 +55,6 @@
           @click="emit('approve-blueprint')">{{ locale.startsWith('zh') ? '确认当前蓝图版本' : 'Approve this blueprint version' }}</DqButton>
           <DqButton size="sm" type="text" :disabled="parseLoading" @click="emit('open-task-center')">{{ $tt('video.filmTaskReview') }}</DqButton>
         </div>
-      </section>
-      <section v-if="seriesEpisode && scriptPipeline" class="lv-script-exit">
-        <label for="lv-script-ending-summary">{{ $tt('video.longVideoEpisodeExitSummary') }}</label>
-        <textarea id="lv-script-ending-summary" v-model="endingSummaryDraft" class="dq-input" rows="2" :disabled="blueprintApproved" />
-        <DqButton size="sm" :disabled="endingSummarySaved || parseLoading || blueprintApproved" @click="saveEndingSummary">{{ $tt('video.longVideoSaveStepScript') }}</DqButton>
       </section>
     </div>
   </section>
@@ -150,7 +152,7 @@ function saveEndingSummary() {
 .lv-script-studio__composer-bar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
 .lv-script-studio__composer-toggle { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .lv-script-studio__composer-toggle:hover .lv-script-studio__composer-title { color: var(--dq-primary); }
-.lv-script-studio__composer-caret { font-size: 11px; color: var(--dq-text-secondary); transition: transform .15s ease; }
+.lv-script-studio__composer-caret { width: 12px; height: 12px; flex: 0 0 12px; color: var(--dq-text-secondary); transition: transform .15s ease; }
 .lv-script-studio__composer-caret.is-open { transform: rotate(90deg); }
 .lv-script-studio__composer-title { font-size: 15px; font-weight: 600; }
 .lv-script-studio__composer-stat { color: var(--dq-text-secondary); font-size: 12px; white-space: nowrap; }
@@ -166,7 +168,7 @@ function saveEndingSummary() {
 .lv-script-review__eyebrow { color: var(--dq-primary); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
 .lv-script-review__actions { justify-content: flex-end; }
 .lv-script-review__issues { color: var(--dq-warning) !important; }
-.lv-script-exit { display: grid; gap: 8px; padding: 16px; border-top: 1px solid var(--dq-border); }
+.lv-script-exit { display: grid; gap: 8px; padding: 16px 20px; border: 1px solid var(--dq-border); border-radius: 12px; background: var(--dq-bg-container); }
 .lv-script-exit label { font-weight: 600; }
 .lv-script-exit button { justify-self: end; }
 @media (max-width: 760px) { .lv-script-review { align-items: stretch; flex-direction: column; } .lv-script-review__actions { justify-content: flex-start; } .lv-script-studio__composer-bar { align-items: flex-start; flex-direction: column; } }
