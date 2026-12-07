@@ -2,6 +2,7 @@
   <div class="settings-panel">
     <header class="settings-panel__head">
       <h2>{{ $tt('settings.llmProvider') }}</h2>
+      <slot name="head-action" />
     </header>
 
     <DqPrefPane class="settings-grouped-form settings-pref-pane-form film-llm-default">
@@ -33,8 +34,9 @@
         </div>
         <DqButton
           size="sm"
-          type="text"
-          class="settings-group-heading__delete"
+          type="default"
+          plain
+          class="settings-group-heading__delete dq-btn--danger-text"
           :disabled="profiles.length <= 1"
           :aria-label="`${$tt('settings.llmRemoveProvider')} ${profile.label}`"
           @click="emit('remove-profile', pIdx)"
@@ -300,10 +302,12 @@ function onModelDialect(profile: FilmLlmProfile, modelId: string, v: unknown) {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 7px 0;
-  font-size: 13px;
+  padding: 10px 20px;
+  font-size: var(--film-text-sm);
   color: var(--dq-label-primary);
 }
+
+.film-llm-catalog__row:hover { background: var(--dq-fill-secondary); }
 
 .film-llm-catalog__row + .film-llm-catalog__row {
   border-top: 1px solid var(--dq-border-subtle);
@@ -324,7 +328,7 @@ function onModelDialect(profile: FilmLlmProfile, modelId: string, v: unknown) {
 }
 
 .film-llm-catalog__id {
-  font-size: 11px;
+  font-size: var(--film-text-2xs);
   color: var(--dq-label-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;

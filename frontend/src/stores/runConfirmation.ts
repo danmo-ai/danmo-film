@@ -12,7 +12,7 @@ export interface ScriptParseRunParameters {
   onChange: (patch: { targetDurationSec?: number; segmentDurationSec?: number }) => void;
 }
 
-export interface ProjectRunConfirmation {
+export interface EpisodeRunConfirmation {
   title: string;
   confirmLabel?: string;
   modelLabel?: string;
@@ -27,9 +27,9 @@ export interface ProjectRunConfirmation {
 }
 
 export const useRunConfirmationStore = defineStore('runConfirmation', () => {
-  const pending = ref<ProjectRunConfirmation | null>(null);
+  const pending = ref<EpisodeRunConfirmation | null>(null);
 
-  function open(request: ProjectRunConfirmation) {
+  function open(request: EpisodeRunConfirmation) {
     pending.value = request;
   }
 

@@ -108,13 +108,7 @@ func (c *OpenAIChatClient) Chat(ctx context.Context, req port.LLMChatRequest) (p
 	}
 	answer, reasoningOut := normalizeChatCompletionsReasoning(content, reasoning, "", dialect)
 	out := port.LLMChatResponse{Content: answer, ReasoningContent: reasoningOut, Done: true}
-	if u, ok := data["usage"].(map[string]any); ok {
-		out.Usage = &port.LLMUsage{
-			PromptTokens:     asInt(u["prompt_tokens"]),
-			CompletionTokens: asInt(u["completion_tokens"]),
-			TotalTokens:      asInt(u["total_tokens"]),
-		}
-	}
+	out.Usage = usageFromMap(data["usage"])
 	return out, nil
 }
 

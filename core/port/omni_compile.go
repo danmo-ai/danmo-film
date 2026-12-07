@@ -2,7 +2,7 @@ package port
 
 // This file is the canonical Go counterpart of frontend/src/utils/omniRequestCompile.ts.
 // Both sides must change together; contract tests use the same effective inputs.
-// The v4 compiler turns a locked ShotGroup into a typed OmniVideoRequest; legacy
+// The compiler turns a locked ShotGroup into a typed OmniVideoRequest; legacy
 // per-shot slot compilation (t2v/i2v/flf/r2v/v2v render plans) is removed.
 
 import (
@@ -22,6 +22,7 @@ type OmniDialogueInput struct {
 	OccurrenceID string  `json:"occurrence_id,omitempty"`
 	Text         string  `json:"text"`
 	SpeakerRef   string  `json:"speaker_ref,omitempty"`
+	SpeakerName  string  `json:"speaker_name,omitempty"`
 	StartSec     float64 `json:"start_sec,omitempty"`
 	EndSec       float64 `json:"end_sec,omitempty"`
 	Delivery     string  `json:"delivery,omitempty"` // on_camera|offscreen|voiceover|reaction
@@ -30,12 +31,24 @@ type OmniDialogueInput struct {
 
 // OmniShotInput is one Gate 2 logical shot (narrative unit, not a provider job).
 type OmniShotInput struct {
-	ShotRef         string              `json:"shot_ref"`
-	SceneRef        string              `json:"scene_ref"`
-	DurationSec     float64             `json:"duration_sec"`
-	Framing         string              `json:"framing,omitempty"`
-	Action          string              `json:"action,omitempty"`
-	Camera          string              `json:"camera,omitempty"`
+	ShotRef     string  `json:"shot_ref"`
+	SceneRef    string  `json:"scene_ref"`
+	DurationSec float64 `json:"duration_sec"`
+	Framing     string  `json:"framing,omitempty"`
+	Action      string  `json:"action,omitempty"`
+	Camera      string  `json:"camera,omitempty"`
+	Composition string  `json:"composition,omitempty"`
+	// Blocking is the vendor-facing rendering of the locked spatial arrangement:
+	// viewer-relative screen sides, facing, hand props, anchors and exit state.
+	Blocking string `json:"blocking,omitempty"`
+	// Enters / Exits carry on-screen presence transitions by character name.
+	Enters          []string            `json:"enters,omitempty"`
+	Exits           []string            `json:"exits,omitempty"`
+	Lighting        string              `json:"lighting,omitempty"`
+	Performance     string              `json:"performance,omitempty"`
+	EntryState      string              `json:"entry_state,omitempty"`
+	ExitState       string              `json:"exit_state,omitempty"`
+	Continuity      string              `json:"continuity,omitempty"`
 	Dialogue        []OmniDialogueInput `json:"dialogue,omitempty"`
 	AudioIntent     string              `json:"audio_intent,omitempty"` // native_audio|silent
 	Ambience        string              `json:"ambience,omitempty"`
@@ -61,6 +74,7 @@ type OmniGroupInput struct {
 	ScenePrompt    string          `json:"scene_prompt,omitempty"`
 	NegativePrompt string          `json:"negative_prompt,omitempty"`
 	Resolution     string          `json:"resolution,omitempty"`
+	AspectRatio    string          `json:"aspect_ratio,omitempty"`
 	FPS            float64         `json:"fps,omitempty"`
 	EditIntent     string          `json:"edit_intent,omitempty"`
 	// Optional group-level bindings for a single-shot controlled-video group.
@@ -244,8 +258,8 @@ func CompileOmniGroup(input OmniGroupInput, semantic GenerationSemantic, modelPr
 	if strings.TrimSpace(input.InputManifest) == "" {
 		return nil, fmt.Errorf("shot group requires input_manifest_hash from Gate 2")
 	}
-	if len(input.Shots) == 0 {
-		return nil, fmt.Errorf("shot group %s has no shots", input.GroupID)
+	if len(input.Shots) != 1 {
+		return nil, fmt.Errorf("shot group %s must contain exactly one continuous editorial shot, got %d", input.GroupID, len(input.Shots))
 	}
 	if _, err := ParseGenerationSemantic(string(semantic)); err != nil {
 		return nil, err
@@ -284,8 +298,8 @@ func CompileOmniGroup(input OmniGroupInput, semantic GenerationSemantic, modelPr
 				return nil, fmt.Errorf("shot %s dialogue text is empty", shot.ShotRef)
 			}
 			row := OmniDialogue{
-				OccurrenceID: line.OccurrenceID, SpeakerRef: line.SpeakerRef, Text: line.Text,
-				StartSec: cursor + line.StartSec, EndSec: cursor + line.EndSec, Delivery: line.Delivery,
+				OccurrenceID: line.OccurrenceID, SpeakerRef: line.SpeakerRef, SpeakerName: line.SpeakerName,
+				Text: line.Text, StartSec: cursor + line.StartSec, EndSec: cursor + line.EndSec, Delivery: line.Delivery,
 			}
 			if line.EndSec <= line.StartSec {
 				row.StartSec, row.EndSec = 0, 0
@@ -302,6 +316,8 @@ func CompileOmniGroup(input OmniGroupInput, semantic GenerationSemantic, modelPr
 		specs = append(specs, OmniShotSpec{
 			ShotRef: shot.ShotRef, StartSec: roundOmniSec(cursor), EndSec: roundOmniSec(cursor + dur),
 			Framing: shot.Framing, Action: shot.Action, Dialogue: dialogue, Camera: shot.Camera,
+			Composition: shot.Composition, Blocking: shot.Blocking, Lighting: shot.Lighting, Performance: shot.Performance,
+			EntryState: shot.EntryState, ExitState: shot.ExitState, Continuity: shot.Continuity,
 		})
 		cursor += dur
 	}
@@ -358,11 +374,7 @@ func CompileOmniGroup(input OmniGroupInput, semantic GenerationSemantic, modelPr
 			refs = append(refs, OmniReference{AssetRef: bindings[binding.role], Kind: binding.kind, Role: binding.role})
 		}
 	}
-	sort.SliceStable(refs, func(i, j int) bool {
-		a, _ := canonicalOmniJSON(refs[i])
-		b, _ := canonicalOmniJSON(refs[j])
-		return a < b
-	})
+	SortOmniReferences(refs)
 	for i := range refs {
 		if refs[i].PromptAlias == "" {
 			refs[i].PromptAlias = omniDefaultAlias(refs, i)
@@ -370,8 +382,11 @@ func CompileOmniGroup(input OmniGroupInput, semantic GenerationSemantic, modelPr
 	}
 
 	scenePrompt := strings.TrimSpace(input.ScenePrompt)
+	shotPrompt := compileOmniShotPrompt(input, specs)
 	if scenePrompt == "" {
 		scenePrompt = compileOmniScenePrompt(input, specs, refs)
+	} else if shotPrompt != "" {
+		scenePrompt += "\n\n" + shotPrompt
 	}
 	if note := strings.TrimSpace(input.RepairNote); note != "" {
 		scenePrompt += "\nRepair direction (fix only these findings; keep everything else unchanged): " + note
@@ -387,6 +402,7 @@ func CompileOmniGroup(input OmniGroupInput, semantic GenerationSemantic, modelPr
 		GenerateAudio:      generateAudio,
 		DurationSec:        duration,
 		Resolution:         input.Resolution,
+		AspectRatio:        input.AspectRatio,
 		FPS:                input.FPS,
 		ModelProfile:       profile,
 		CapabilitySnapshot: capability,
@@ -402,7 +418,7 @@ func CompileOmniGroup(input OmniGroupInput, semantic GenerationSemantic, modelPr
 		"model_profile": profile, "capability_hash": capability.SnapshotHash(),
 		"shot_specs": specs, "references": refs, "scene_prompt": req.ScenePrompt,
 		"negative_prompt": req.NegativePrompt, "duration_sec": req.DurationSec,
-		"generate_audio": req.GenerateAudio, "resolution": req.Resolution, "fps": req.FPS,
+		"generate_audio": req.GenerateAudio, "resolution": req.Resolution, "aspect_ratio": req.AspectRatio, "fps": req.FPS,
 	}
 	if req.AudioTrack != nil {
 		manifest["audio_track"] = req.AudioTrack
@@ -429,6 +445,16 @@ func CompileOmniGroup(input OmniGroupInput, semantic GenerationSemantic, modelPr
 func roundOmniSec(v float64) float64 { return math.Round(v*1000) / 1000 }
 
 // omniDefaultAlias assigns vendor-neutral per-kind ordinals: image 1, video 1, audio 1…
+// SortOmniReferences is the deterministic reference order used both for the
+// request hash and for prompt image numbering (图1/图2/...).
+func SortOmniReferences(refs []OmniReference) {
+	sort.SliceStable(refs, func(i, j int) bool {
+		a, _ := canonicalOmniJSON(refs[i])
+		b, _ := canonicalOmniJSON(refs[j])
+		return a < b
+	})
+}
+
 func omniDefaultAlias(refs []OmniReference, index int) string {
 	count := 0
 	for i := 0; i <= index; i++ {
@@ -451,28 +477,128 @@ func compileOmniScenePrompt(input OmniGroupInput, specs []OmniShotSpec, refs []O
 			fmt.Fprintf(&b, " %s=%s(%s)", ref.PromptAlias, ref.Role, ref.AssetRef)
 		}
 	}
+	if shots := compileOmniShotPrompt(input, specs); shots != "" {
+		b.WriteString("\n\n")
+		b.WriteString(shots)
+	}
+	return b.String()
+}
+
+// compileOmniShotPrompt renders the actual shot-by-shot prompt: time range,
+// framing, camera, action, ambience and dialogue. Entity facts alone are not a
+// video prompt; this section is what tells the model what happens in each shot.
+func compileOmniShotPrompt(input OmniGroupInput, specs []OmniShotSpec) string {
+	if len(specs) == 0 {
+		return ""
+	}
+	zh := hasHanText(input.ScenePrompt)
+	for _, shot := range input.Shots {
+		if hasHanText(shot.Action) || hasHanText(shot.Blocking) {
+			zh = true
+			break
+		}
+	}
+	var b strings.Builder
 	for i, spec := range specs {
 		shot := input.Shots[i]
-		fmt.Fprintf(&b, "\n[%gs-%gs] %s", spec.StartSec, spec.EndSec, spec.ShotRef)
+		if zh {
+			fmt.Fprintf(&b, "镜头 %d（%.1f-%.1fs）", i+1, spec.StartSec, spec.EndSec)
+		} else {
+			fmt.Fprintf(&b, "Shot %d (%.1f-%.1fs)", i+1, spec.StartSec, spec.EndSec)
+		}
+		var tags []string
 		if spec.Framing != "" {
-			fmt.Fprintf(&b, " | framing: %s", spec.Framing)
+			tags = append(tags, spec.Framing)
 		}
 		if spec.Camera != "" {
-			fmt.Fprintf(&b, " | camera: %s", spec.Camera)
+			tags = append(tags, spec.Camera)
+		}
+		if len(tags) > 0 {
+			b.WriteString("｜" + strings.Join(tags, " · "))
+		}
+		b.WriteString("\n")
+		if spec.Composition != "" {
+			if zh {
+				fmt.Fprintf(&b, "构图：%s\n", spec.Composition)
+			} else {
+				fmt.Fprintf(&b, "Composition: %s\n", spec.Composition)
+			}
+		}
+		if spec.Blocking != "" {
+			if zh {
+				fmt.Fprintf(&b, "站位约束（画面左右以观众视角为准）：\n%s\n", spec.Blocking)
+			} else {
+				fmt.Fprintf(&b, "Blocking (screen sides are viewer-relative):\n%s\n", spec.Blocking)
+			}
 		}
 		if spec.Action != "" {
-			fmt.Fprintf(&b, " | action: %s", spec.Action)
+			if zh {
+				fmt.Fprintf(&b, "动作：%s\n", spec.Action)
+			} else {
+				fmt.Fprintf(&b, "Action: %s\n", spec.Action)
+			}
+		}
+		if spec.Performance != "" {
+			if zh {
+				fmt.Fprintf(&b, "表演：%s\n", spec.Performance)
+			} else {
+				fmt.Fprintf(&b, "Performance: %s\n", spec.Performance)
+			}
+		}
+		if spec.Lighting != "" {
+			if zh {
+				fmt.Fprintf(&b, "光线：%s\n", spec.Lighting)
+			} else {
+				fmt.Fprintf(&b, "Lighting: %s\n", spec.Lighting)
+			}
+		}
+		if spec.EntryState != "" || spec.ExitState != "" {
+			if zh {
+				fmt.Fprintf(&b, "起止：%s → %s\n", spec.EntryState, spec.ExitState)
+			} else {
+				fmt.Fprintf(&b, "Entry / exit: %s → %s\n", spec.EntryState, spec.ExitState)
+			}
+		}
+		if spec.Continuity != "" {
+			if zh {
+				fmt.Fprintf(&b, "连续性：%s\n", spec.Continuity)
+			} else {
+				fmt.Fprintf(&b, "Continuity: %s\n", spec.Continuity)
+			}
 		}
 		if shot.Ambience != "" {
-			fmt.Fprintf(&b, " | sound: %s", shot.Ambience)
+			if zh {
+				fmt.Fprintf(&b, "环境声：%s\n", shot.Ambience)
+			} else {
+				fmt.Fprintf(&b, "Sound: %s\n", shot.Ambience)
+			}
 		}
 		for _, line := range spec.Dialogue {
-			speaker := line.SpeakerRef
+			speaker := strings.TrimSpace(line.SpeakerName)
+			if speaker == "" {
+				speaker = strings.TrimSpace(line.SpeakerRef)
+			}
 			if speaker == "" {
 				speaker = "voice"
 			}
-			fmt.Fprintf(&b, "\n  dialogue (%s): %s", speaker, line.Text)
+			if zh {
+				fmt.Fprintf(&b, "台词（%s）：%s\n", speaker, line.Text)
+			} else {
+				fmt.Fprintf(&b, "Dialogue (%s): %s\n", speaker, line.Text)
+			}
+		}
+		if i < len(specs)-1 {
+			b.WriteString("\n")
 		}
 	}
-	return b.String()
+	return strings.TrimSpace(b.String())
+}
+
+func hasHanText(text string) bool {
+	for _, r := range text {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			return true
+		}
+	}
+	return false
 }

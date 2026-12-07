@@ -14,7 +14,7 @@ assert(impactOverview(null) === null, 'missing report → null');
 assert(impactOverview(undefined) === null, 'undefined report → null');
 
 const empty: ImpactReport = {
-  production_id: 'prod_ep1', episode_id: 'ep1', from_lock_ref: ref, to_lock_ref: { ...ref, version: 'v2' },
+  production_id: 'prod_ep1', episode_id: 'ep1', from_lock_ref: ref, to_lock_ref: { ...ref, artifact_id: 'lock_2' },
   story_impact: 'none', scene_changes: null, rerun_scene_ids: null, reused_scene_ids: null,
   affected_shot_ids: null, invalidated_group_ids: null, reusable_group_ids: null,
   invalidated_take_ids: null, reusable_take_ids: null, stale_downstream: null, created_at: 't',

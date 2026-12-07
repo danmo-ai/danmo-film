@@ -6,7 +6,7 @@ import type {
   EpisodeContinuityBridge,
   EpisodeExitState,
   LongVideoGenerationAttempt,
-  LongVideoProjectState,
+  LongVideoEpisodeState,
   LongVideoRenderManifest,
   LongVideoTimeline,
   LongVideoTimelineClip,
@@ -19,11 +19,11 @@ function newId(prefix: string): string {
 
 /** Build a video track from shot order using selected (or latest) segment takes. */
 export function buildTimelineFromShots(
-  project: Pick<LongVideoProjectState, 'shots' | 'timeline'>,
+  episode: Pick<LongVideoEpisodeState, 'shots' | 'timeline'>,
 ): LongVideoTimeline {
   const clips: LongVideoTimelineClip[] = [];
-  for (let i = 0; i < (project.shots ?? []).length; i++) {
-    const shot = project.shots[i]!;
+  for (let i = 0; i < (episode.shots ?? []).length; i++) {
+    const shot = episode.shots[i]!;
     const selectedTake =
       (shot.segment_takes ?? []).find((t) => t.take_id === shot.selected_segment_take_id)
       || (shot.segment_takes ?? []).find((t) => t.selected)
@@ -69,12 +69,12 @@ export function buildTimelineFromShots(
 
 /** After reorder/trim, recompute neighbor first/last frame dependencies on shots. */
 export function recomputeNeighborFrameDeps(
-  project: LongVideoProjectState,
+  episode: LongVideoEpisodeState,
   timeline: LongVideoTimeline,
-): LongVideoProjectState {
+): LongVideoEpisodeState {
   const video = timeline.tracks.find((t) => t.kind === 'video');
-  if (!video?.clips.length) return { ...project, timeline };
-  const byId = new Map(project.shots.map((s) => [s.id, { ...s }]));
+  if (!video?.clips.length) return { ...episode, timeline };
+  const byId = new Map(episode.shots.map((s) => [s.id, { ...s }]));
   const ordered = [...video.clips].sort((a, b) => a.order - b.order);
   for (let i = 0; i < ordered.length; i++) {
     const cur = byId.get(ordered[i]!.shot_id);
@@ -89,14 +89,14 @@ export function recomputeNeighborFrameDeps(
     byId.set(cur.id, cur);
   }
   return {
-    ...project,
+    ...episode,
     timeline,
-    shots: project.shots.map((s) => byId.get(s.id) ?? s),
+    shots: episode.shots.map((s) => byId.get(s.id) ?? s),
   };
 }
 
 export function buildRenderManifest(opts: {
-  project: LongVideoProjectState;
+  episode: LongVideoEpisodeState;
   kind: 'animatic' | 'final';
   resolution?: string;
   fps?: number;
@@ -104,7 +104,7 @@ export function buildRenderManifest(opts: {
   outputAssetId?: string;
 }): LongVideoRenderManifest {
   const shotTakes: Record<string, string> = {};
-  for (const s of opts.project.shots ?? []) {
+  for (const s of opts.episode.shots ?? []) {
     const tid =
       opts.kind === 'animatic'
         ? s.selected_keyframe_take_id || s.selected_segment_take_id
@@ -115,76 +115,75 @@ export function buildRenderManifest(opts: {
     manifest_id: newId('rm_'),
     created_at: new Date().toISOString(),
     kind: opts.kind,
-    resolution: opts.resolution || opts.project.output_size || '1280x720',
-    fps: opts.fps ?? opts.project.timeline?.fps ?? 24,
+    resolution: opts.resolution || opts.episode.output_size || '1280x720',
+    fps: opts.fps ?? opts.episode.timeline?.fps ?? 24,
     codec: opts.kind === 'animatic' ? 'h264_draft' : 'h264',
     loudness_lufs: -14,
     include_native_audio: true,
-    timeline_revision: opts.project.timeline?.revised_at,
+    timeline_revision: opts.episode.timeline?.revised_at,
     shot_take_ids: shotTakes,
-    parse_revision: opts.project.revision,
     output_asset_id: opts.outputAssetId,
     locked: opts.locked ?? opts.kind === 'final',
   };
 }
 
 export function recordGenerationAttempt(
-  project: LongVideoProjectState,
+  episode: LongVideoEpisodeState,
   attempt: Omit<LongVideoGenerationAttempt, 'attempt_id' | 'created_at'> & {
     attempt_id?: string;
     created_at?: string;
   },
-): LongVideoProjectState {
+): LongVideoEpisodeState {
   const row: LongVideoGenerationAttempt = {
     ...attempt,
     attempt_id: attempt.attempt_id || newId('ga_'),
     created_at: attempt.created_at || new Date().toISOString(),
   };
   return {
-    ...project,
-    generation_attempts: [...(project.generation_attempts ?? []), row].slice(-200),
+    ...episode,
+    generation_attempts: [...(episode.generation_attempts ?? []), row].slice(-200),
   };
 }
 
 export function approvedEpisodeExit(
-  project: Pick<LongVideoProjectState, 'script_pipeline'>,
+  episode: Pick<LongVideoEpisodeState, 'script_pipeline'>,
 ): EpisodeExitState | undefined {
-  return project.script_pipeline?.workflow?.status === 'completed'
-    ? project.script_pipeline.episode_exit
+  return episode.script_pipeline?.workflow?.status === 'completed'
+    ? episode.script_pipeline.episode_exit
     : undefined;
 }
 
 export function continuityBridgeForParse(
-  project: Pick<LongVideoProjectState, 'project_id' | 'continuity_bridge'>,
+  episode: Pick<LongVideoEpisodeState, 'episode_id' | 'continuity_bridge'>,
 ): EpisodeContinuityBridge | undefined {
-  const bridge = project.continuity_bridge;
+  const bridge = episode.continuity_bridge;
   if (!bridge) return undefined;
-  return { ...bridge, current_episode_id: project.project_id };
+  return { ...bridge, current_episode_id: episode.episode_id };
 }
 
 /** Carry an approved exit state, not the previous script or generated prompt text. */
-export function continuityBridgeFromPreviousEpisode(prev: LongVideoProjectState): {
+export function continuityBridgeFromPreviousEpisode(prev: LongVideoEpisodeState): {
   opening_from_prev: string;
   continuity_notes: string;
   continuity_bridge?: EpisodeContinuityBridge;
-  cast: LongVideoProjectState['cast'];
-  characters: LongVideoProjectState['characters'];
-  scene_cast: LongVideoProjectState['scene_cast'];
-  scenes: LongVideoProjectState['scenes'];
-  character_links: LongVideoProjectState['character_links'];
-  scene_links: LongVideoProjectState['scene_links'];
+  cast: LongVideoEpisodeState['cast'];
+  characters: LongVideoEpisodeState['characters'];
+  scene_cast: LongVideoEpisodeState['scene_cast'];
+  scenes: LongVideoEpisodeState['scenes'];
+  character_links: LongVideoEpisodeState['character_links'];
+  scene_links: LongVideoEpisodeState['scene_links'];
   style_anchor?: string;
 } {
   const exit = approvedEpisodeExit(prev);
   const opening = exit?.ending_summary.trim() ?? '';
   const continuityBridge = exit
     ? {
-        previous_episode_id: prev.project_id,
+        previous_episode_id: prev.episode_id,
         previous_episode_version: exit.source_version_id,
         previous_ending_summary: opening,
         exit_state: {
           ...exit,
-          source_episode_id: prev.project_id,
+          source_episode_id: prev.episode_id,
         },
       }
     : undefined;

@@ -83,8 +83,25 @@ export type ResolutionSizeOption = {
   label: string;
   value: string;
   pixelLabel?: string;
+  /** Aspect label used by the provider (16:9 / 9:16 / 1:1 ...). */
+  aspect?: string;
+  /** Vendor price tier (480P / 768P / 1080P / 2K / 4K), when the option came from a tiered model capability. */
+  tier?: string;
   /** Registry ``resolution_presets.default`` or width×height default. */
   isDefault?: boolean;
+};
+
+/** One vendor-priced resolution tier with its horizontal and vertical sizes. */
+export type CloudResolutionTier = {
+  tier: string;
+  landscape: [number, number];
+  portrait: [number, number];
+};
+
+/** A model capability row's resolution presets (providers.video_model_params). */
+export type ResolutionCapability = {
+  resolution_presets?: Array<{ tier?: string; landscape?: string; portrait?: string }>;
+  supported_resolutions?: string[];
 };
 
 const CURATED_RESOLUTION_PAIRS: Array<[number, number]> = [
@@ -122,8 +139,26 @@ const CURATED_RESOLUTION_PAIRS: Array<[number, number]> = [
 ];
 
 /**
- * Fallback sizes when the model has no registry resolution_presets
- * (cloud Video Providers: 火山引擎 / 阿里云 / MiniMax).
+ * Built-in cloud price tiers. Vendor capability rows carry their own exact
+ * presets; this table is the fallback for user-added rows that only declare
+ * ``supported_resolutions`` labels.
+ * Landscape 16:9 + portrait 9:16 at common vendor-billed tiers.
+ */
+export const CLOUD_RESOLUTION_TIERS: CloudResolutionTier[] = [
+  { tier: '480P', landscape: [854, 480], portrait: [480, 854] },
+  { tier: '720P', landscape: [1280, 720], portrait: [720, 1280] },
+  { tier: '768P', landscape: [1344, 768], portrait: [768, 1344] },
+  { tier: '1080P', landscape: [1920, 1080], portrait: [1080, 1920] },
+  { tier: '2K', landscape: [2560, 1440], portrait: [1440, 2560] },
+  { tier: '4K', landscape: [3840, 2160], portrait: [2160, 3840] },
+];
+
+/** Price tiers in default-pick order; 720P/768P are the mainstream draft tier. */
+const DEFAULT_CLOUD_TIER_ORDER = ['720P', '768P', '1080P', '480P', '2K', '4K'];
+
+/**
+ * Fallback sizes when the model has neither registry resolution_presets nor a
+ * verified capability row (cloud Video Providers: 火山引擎 / 阿里云 / MiniMax).
  * Landscape 16:9 + portrait 9:16 at common 480p / 720p / 1080p tiers.
  */
 export const MAINSTREAM_16_9_RESOLUTIONS: Array<[number, number]> = [
@@ -153,7 +188,7 @@ function aspectRatioLabel(width: number, height: number): string {
 }
 
 export function parseSizeValue(value: string): { width: number; height: number } | null {
-  const [w, h] = value.split('x').map(Number);
+  const [w, h] = String(value || '').toLowerCase().split('x').map(Number);
   if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
   return { width: w, height: h };
 }
@@ -181,14 +216,19 @@ function toResolutionSizeOption(value: string, isDefault = false): ResolutionSiz
   const parsed = parseSizeValue(value);
   if (!parsed) return { label: value, value, isDefault };
   const pixelLabel = `${parsed.width}×${parsed.height}`;
-  const label =
+  const aspect =
     parsed.width === parsed.height ? '1:1' : aspectRatioLabel(parsed.width, parsed.height);
-  return { label, value, pixelLabel, isDefault };
+  return { label: aspect, value, pixelLabel, aspect, isDefault };
 }
 
 /** Single-line label for Composer ``DqOption`` (avoids duplicate value + slot text). */
 export function formatResolutionOptionLabel(opt: ResolutionSizeOption): string {
   const px = opt.pixelLabel || opt.value.replace(/x/i, '×');
+  // Price-tier options read as "720P · 1248×704 (16:9)" in both orientations.
+  if (opt.tier) {
+    const aspect = opt.aspect || opt.label;
+    return aspect ? `${opt.tier} · ${px} (${aspect})` : `${opt.tier} · ${px}`;
+  }
   if (!opt.label || opt.label === '1:1' || opt.label === px) return px;
   return `${px} (${opt.label})`;
 }
@@ -208,20 +248,133 @@ function mainstream16x9Options(preferred?: string | null): Array<ResolutionSizeO
       label: aspectRatioLabel(w, h),
       value,
       pixelLabel: `${w}×${h}`,
+      aspect: aspectRatioLabel(w, h),
       isDefault: value === defaultValue,
     };
   });
   // Keep a saved non-standard size selectable (e.g. legacy 1280x704).
   if (preferred && parseSizeValue(preferred) && !options.some((o) => o.value === preferred)) {
     const fallback = toResolutionSizeOption(preferred);
-    options.unshift({ ...fallback, pixelLabel: fallback.pixelLabel ?? preferred.replace(/x/i, '×'), isDefault: true });
+    options.unshift({
+      ...fallback,
+      pixelLabel: fallback.pixelLabel ?? preferred.replace(/x/i, '×'),
+      aspect: fallback.aspect ?? fallback.label,
+      isDefault: true,
+    });
   }
   return orderResolutionOptions(options, defaultValue);
+}
+
+function normalizeTierLabel(value: string): string {
+  return String(value || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+function isWideSize(value: string): boolean {
+  const parsed = parseSizeValue(value);
+  return Boolean(parsed && parsed.width >= parsed.height);
+}
+
+function sizeOption(value: string, tier?: string, aspectOverride?: string): ResolutionSizeOption | null {
+  const parsed = parseSizeValue(value);
+  if (!parsed) return null;
+  const aspect = aspectOverride
+    || (parsed.width === parsed.height ? '1:1' : aspectRatioLabel(parsed.width, parsed.height));
+  return {
+    label: aspect,
+    value: formatSizeValue(parsed.width, parsed.height),
+    pixelLabel: `${parsed.width}×${parsed.height}`,
+    aspect,
+    ...(tier ? { tier } : {}),
+  };
+}
+
+/**
+ * Expand a verified capability row into Composer options: each vendor price
+ * tier contributes its landscape and portrait sizes. Presets are filtered by
+ * ``supported_resolutions`` so a hand-edited row cannot offer a size the
+ * model does not bill at. Rows that only carry tier labels fall back to the
+ * built-in table.
+ */
+function capabilityResolutionOptions(
+  capability?: ResolutionCapability | null,
+): ResolutionSizeOption[] {
+  const supported = (capability?.supported_resolutions ?? [])
+    .map((value) => String(value ?? '').trim())
+    .filter(Boolean);
+  const supportedSizes = new Set(
+    supported
+      .map((value) => parseSizeValue(value))
+      .filter((size): size is { width: number; height: number } => Boolean(size))
+      .map((size) => formatSizeValue(size.width, size.height)),
+  );
+  const supportedTiers = new Set(
+    supported.filter((value) => !parseSizeValue(value)).map(normalizeTierLabel),
+  );
+
+  const options: ResolutionSizeOption[] = [];
+  const seen = new Set<string>();
+  const add = (value: string, tier?: string, aspect?: string) => {
+    const option = sizeOption(value, tier, aspect);
+    if (!option || seen.has(option.value)) return;
+    seen.add(option.value);
+    options.push(option);
+  };
+
+  const isSupportedSize = (value: string): boolean => {
+    const parsed = parseSizeValue(value);
+    return Boolean(parsed && supportedSizes.has(formatSizeValue(parsed.width, parsed.height)));
+  };
+
+  const presets = capability?.resolution_presets ?? [];
+  for (const preset of presets) {
+    const tier = String(preset.tier ?? '').trim();
+    const landscape = String(preset.landscape ?? '').trim();
+    const portrait = String(preset.portrait ?? '').trim();
+    if (!tier || !landscape || !portrait) continue;
+    const tierSupported = !supported.length || supportedTiers.has(normalizeTierLabel(tier));
+    const sizesSupported = isSupportedSize(landscape) && isSupportedSize(portrait);
+    if (!tierSupported && !sizesSupported) continue;
+    add(landscape, tier, '16:9');
+    add(portrait, tier, '9:16');
+  }
+
+  if (!presets.length) {
+    for (const entry of supported) {
+      if (parseSizeValue(entry)) {
+        add(entry);
+        continue;
+      }
+      const tier = CLOUD_RESOLUTION_TIERS.find(
+        (row) => normalizeTierLabel(row.tier) === normalizeTierLabel(entry),
+      );
+      if (!tier) continue;
+      add(formatSizeValue(...tier.landscape), tier.tier, '16:9');
+      add(formatSizeValue(...tier.portrait), tier.tier, '9:16');
+    }
+  }
+
+  if (!options.length) return [];
+
+  const defaultOption =
+    DEFAULT_CLOUD_TIER_ORDER
+      .map((tier) =>
+        options.find(
+          (option) =>
+            normalizeTierLabel(option.tier ?? '') === normalizeTierLabel(tier)
+            && isWideSize(option.value),
+        ),
+      )
+      .find((option): option is ResolutionSizeOption => Boolean(option))
+    || options.find((option) => option.value === DEFAULT_OUTPUT_SIZE)
+    || options[0]!;
+  for (const option of options) option.isDefault = option === defaultOption;
+  return orderResolutionOptions(options, defaultOption.value);
 }
 
 /** Build Composer resolution dropdown from registry ``parameters`` (presets or width/height enums). */
 export function buildResolutionSizeOptions(
   parameters: Record<string, unknown> | undefined | null,
+  capability?: ResolutionCapability | null,
 ): ResolutionSizeOption[] {
   const raw = parameters || {};
   const presetValues = resolutionPresetStrings(raw);
@@ -238,6 +391,8 @@ export function buildResolutionSizeOptions(
   const pair = resolutionPair(normalized);
   if (!pair) {
     // Cloud Video Providers / models without registry size schema.
+    const cloud = capabilityResolutionOptions(capability);
+    if (cloud.length) return cloud;
     return mainstream16x9Options(null);
   }
 
@@ -277,6 +432,7 @@ export function buildResolutionSizeOptions(
     label: w === h ? '1:1' : aspectRatioLabel(w, h),
     value,
     pixelLabel: `${w}×${h}`,
+    aspect: w === h ? '1:1' : aspectRatioLabel(w, h),
     isDefault: value === defaultValue,
   }));
   return orderResolutionOptions(options, defaultValue);
@@ -286,19 +442,24 @@ export function buildResolutionSizeOptions(
 export function pickResolutionForModel(
   parameters: Record<string, unknown> | undefined | null,
   savedSize: string | null | undefined,
+  capability?: ResolutionCapability | null,
 ): string | null {
-  let options = buildResolutionSizeOptions(parameters);
+  const options = buildResolutionSizeOptions(parameters, capability);
   if (!options.length) return null;
   const saved = String(savedSize || '').trim();
   if (saved && options.some((o) => o.value === saved)) return saved;
-  // Preserve legacy / custom sizes (e.g. 1280x704) in the picker when falling back
-  // to the mainstream 16:9 set.
+  // Preserve a legacy / custom size (e.g. 1280x704) only when the model has no
+  // size schema at all. A verified cloud tier row is authoritative: once the
+  // model declares price tiers, an unsupported saved size falls back to the
+  // tier default instead of offering a resolution the vendor does not bill.
   if (saved && parseSizeValue(saved) && !options.some((o) => o.value === saved)) {
     const hasRegistryPresets =
       Boolean(resolutionPresetStrings(parameters || {}))
       || Boolean(resolutionPair(normalizeParamsDef(parameters || {})));
-    if (!hasRegistryPresets) {
-      options = mainstream16x9Options(saved);
+    const hasCloudTiers =
+      Boolean(capability?.resolution_presets?.length)
+      || Boolean(capability?.supported_resolutions?.length);
+    if (!hasRegistryPresets && !hasCloudTiers) {
       return saved;
     }
   }
@@ -354,6 +515,31 @@ export function loadImageNaturalSize(url: string): Promise<{ width: number; heig
     img.onerror = () => reject(new Error('failed to load image dimensions'));
     img.src = url;
   });
+}
+
+/** True when the model declares a registry-owned width/height or preset schema. */
+export function hasRegistrySizeSchema(
+  parameters: Record<string, unknown> | undefined | null,
+): boolean {
+  return Boolean(resolutionPresetStrings(parameters || {}))
+    || Boolean(resolutionPair(normalizeParamsDef(parameters || {})));
+}
+
+/**
+ * Resolve one image-generation target (series output aspect/size) against the
+ * image model's own size enum. Models without a size schema keep the target;
+ * never force video-tier sizes onto a plain cloud image model.
+ */
+export function imageSizeForTarget(
+  parameters: Record<string, unknown> | undefined | null,
+  target: { width: number; height: number },
+  fallbackSize?: string,
+): string {
+  const fallback = fallbackSize || formatSizeValue(target.width, target.height);
+  if (!(target.width > 0) || !(target.height > 0)) return fallback;
+  if (!hasRegistrySizeSchema(parameters)) return fallback;
+  const options = buildResolutionSizeOptions(parameters);
+  return pickClosestResolutionPreset(options, target.width, target.height) ?? fallback;
 }
 
 export function scalarKeysForForm(normalized: Record<string, NormalizedParamSpec>): string[] {

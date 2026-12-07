@@ -53,7 +53,7 @@ func invokeChat(ctx context.Context, llm port.LLMProvider, model, system, user s
 		Model: model, SystemPrompt: strings.TrimSpace(system), UserPrompt: strings.TrimSpace(user), MaxTokens: maxTokens,
 		StartedAt: stageArtifactNow(),
 	}
-	resp, err := invokeChatRaw(ctx, llm, model, system, user, maxTokens)
+	resp, err := invokeChatRaw(port.WithLLMAttempt(port.WithLLMStep(ctx, pass), 1), llm, model, system, user, maxTokens)
 	call.FinishedAt = stageArtifactNow()
 	fillStageArtifactUsage(resp, &call)
 	if err != nil {
@@ -73,7 +73,7 @@ func invokeWithReview(ctx context.Context, llm port.LLMProvider, model, system, 
 	lastFeedback := ""
 	lastOutput := ""
 	budget := maxTokens
-	for attempt := 1; attempt <= 2; attempt++ {
+	for attempt := 1; attempt <= 3; attempt++ {
 		if attempt > 1 && onProgress != nil && passName != "" {
 			onProgress("review_retry", passName)
 		}
@@ -94,7 +94,7 @@ func invokeWithReview(ctx context.Context, llm port.LLMProvider, model, system, 
 				Feedback:       lastFeedback,
 			}
 		}
-		resp, err := invokeChatRaw(ctx, llm, model, system, pending, budget)
+		resp, err := invokeChatRaw(port.WithLLMAttempt(port.WithLLMStep(ctx, passName), attempt), llm, model, system, pending, budget)
 		call.FinishedAt = stageArtifactNow()
 		fillStageArtifactUsage(resp, &call)
 		call.MaxTokens = budget
@@ -145,7 +145,7 @@ func invokeWithReview(ctx context.Context, llm port.LLMProvider, model, system, 
 		}
 		lastFeedback = feedback
 		lastOutput = output
-		if attempt < 2 {
+		if attempt < 3 {
 			compact := ""
 			if budget > maxTokens {
 				compact = "\nThe previous response was cut off at the output token limit. Return a COMPLETE but compact JSON: evidence.quote is exactly one short source line, omit empty optional fields, at most 3 open_questions, and no commentary outside JSON."
@@ -191,7 +191,10 @@ func truncatedResponse(resp port.LLMChatResponse, budget int) bool {
 	if budget <= 0 || resp.Usage == nil {
 		return false
 	}
-	return resp.Usage.CompletionTokens >= budget
+	// Providers often report a few tokens below the requested cap even when the
+	// JSON is cut off. Treat a near-cap completion as truncated so the retry can
+	// actually grow the budget instead of repeating the same failure.
+	return resp.Usage.CompletionTokens >= budget-64
 }
 
 // transientTransportError detects network failures (timeouts, resets, EOF) that

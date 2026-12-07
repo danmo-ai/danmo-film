@@ -12,25 +12,39 @@ html.film-studio.dq-minimal-light {
   --accent-2: #c45c26;
   --line: rgba(20, 35, 31, 0.1);
   --shadow: 0 18px 50px rgba(20, 35, 31, 0.08);
-  --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
-  --font-prose: 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif;
+  --font-ui: 'Manrope', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  --font-prose: 'Fraunces', 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif;
 
   --film-accent: var(--accent);
   --film-canvas: var(--paper);
   --film-panel: #ffffff;
   --film-sidebar: var(--paper);
-  --film-hover: #e7eee9;
+  --film-hover: var(--paper-deep);
   --film-inset: #f7faf8;
   --film-line: var(--line);
   --film-line-strong: rgba(20, 35, 31, 0.16);
   --film-radius-sm: 10px;
   --film-radius-md: 14px;
   --film-radius-lg: 18px;
+  --film-on-accent: #ffffff;
   --film-text: 14px;
   --film-text-sm: 13px;
+  --film-text-2xs: 11px;
+  --film-text-xs: 12px;
+  --film-text-md: 15px;
+  --film-text-lg: 17px;
+  --film-text-xl: 20px;
+  --film-text-2xl: 24px;
+  --film-text-3xl: 30px;
+  --film-text-display: 36px;
+  --film-text-hero: 40px;
+  --film-radius-xs: 6px;
+  --film-radius-pill: 999px;
 
   --dq-font-sans: var(--font-ui);
   --dq-font-serif: var(--font-prose);
+  /* Novel's control density: 13px body/button labels. */
+  --dq-font-size-body: 13px;
   --dq-accent: var(--accent);
   --dq-on-accent: #ffffff;
   --dq-accent-hover: #0c5a4d;
@@ -41,15 +55,15 @@ html.film-studio.dq-minimal-light {
   --dq-bg-base: #ffffff;
   --dq-bg-elevated: #ffffff;
   --dq-surface-elevated: #ffffff;
-  --dq-surface-grouped: #f7faf8;
-  --dq-surface-inset: #f3f6f4;
+  --dq-surface-grouped: var(--film-inset);
+  --dq-surface-inset: var(--paper);
   --dq-surface-inset-hover: #edf2ef;
-  --dq-surface-inset-pressed: #e7eee9;
+  --dq-surface-inset-pressed: var(--paper-deep);
   --dq-surface-list-selected: rgba(15, 107, 92, 0.1);
   --dq-surface-list-selected-strong: rgba(15, 107, 92, 0.14);
   --dq-fill-control: rgba(255, 255, 255, 0.85);
-  --dq-fill-secondary: #f3f6f4;
-  --dq-fill-tertiary: #e7eee9;
+  --dq-fill-secondary: var(--paper);
+  --dq-fill-tertiary: var(--paper-deep);
   --dq-fill-quaternary: #dce6e0;
   --dq-fill-control-hover: rgba(15, 107, 92, 0.045);
   --dq-fill-control-selected: rgba(15, 107, 92, 0.1);
@@ -59,6 +73,22 @@ html.film-studio.dq-minimal-light {
   --dq-fill-muted-control-active: rgba(20, 35, 31, 0.1);
   --dq-fill-faint: rgba(20, 35, 31, 0.025);
   --dq-fill-faint-hover: rgba(20, 35, 31, 0.045);
+  /* Legacy dq aliases still used by older long-video surfaces. */
+  --dq-text: var(--dq-label-primary);
+  --dq-text-secondary: var(--dq-label-secondary);
+  --dq-text-tertiary: var(--dq-label-tertiary);
+  --dq-surface: var(--film-panel);
+  --dq-surface-hover: var(--dq-fill-secondary);
+  --dq-bg: var(--film-panel);
+  --dq-bg-inset: var(--film-inset);
+  --dq-bg-container: var(--dq-bg-page);
+  --dq-success-bg: color-mix(in srgb, var(--dq-success) 12%, transparent);
+  --dq-warning-bg: color-mix(in srgb, var(--dq-warning) 12%, transparent);
+  --dq-accent-soft: var(--dq-accent-tint);
+  --dq-accent-contrast: #ffffff;
+  --dq-primary: var(--dq-accent);
+  --dq-green: var(--dq-success);
+  --dq-font-family-mono: var(--dq-font-mono, ui-monospace, 'SF Mono', Menlo, monospace);
   --dq-label-primary: var(--ink);
   --dq-label-secondary: var(--ink-soft);
   --dq-label-tertiary: #586a63;
@@ -113,9 +143,8 @@ html.film-studio,
 html.film-studio body {
   background-color: var(--paper);
   background-image:
-    radial-gradient(1200px 600px at 10% -10%, rgba(15, 107, 92, 0.12), transparent 55%),
-    radial-gradient(900px 500px at 100% 0%, rgba(196, 92, 38, 0.08), transparent 50%),
-    linear-gradient(180deg, #f7faf8 0%, #f3f6f4 40%, #eef3f0 100%);
+    radial-gradient(1100px 500px at 0% -10%, rgba(15, 107, 92, 0.065), transparent 60%),
+    linear-gradient(180deg, #f7f9f7 0%, var(--paper) 65%);
   background-attachment: fixed;
   color: var(--ink);
   font-family: var(--font-ui);
@@ -159,46 +188,9 @@ html.film-studio .film-topbar {
   background: rgba(247, 250, 248, 0.7);
 }
 
-/* Shared primitives only change layout; their appearance stays in dq-ui. */
-.film-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 38px;
-  padding: 8px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: #ffffff;
-  color: var(--ink);
-  font: 500 13px/1.4 var(--font-ui);
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
-}
-
-.film-button:hover:not(:disabled) {
-  border-color: rgba(15, 107, 92, 0.4);
-  background: rgba(15, 107, 92, 0.045);
-  color: var(--accent);
-}
-
-.film-button:active:not(:disabled) { transform: translateY(1px); }
-.film-button:disabled { opacity: 0.45; cursor: not-allowed; }
-
-.film-button--primary,
-.film-button--primary:hover:not(:disabled) {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #ffffff;
-}
-
-.film-button--primary:hover:not(:disabled) { background: #0c5a4d; }
-.film-button--danger { color: var(--dq-danger); }
-.film-button--text { border-color: transparent; background: transparent; color: var(--ink-soft); }
-
 .film-eyebrow {
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--film-text-xs);
   font-weight: 600;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -213,7 +205,7 @@ html.film-studio .film-topbar {
 .film-create-dialog__form > p {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 13px;
+  font-size: var(--film-text-sm);
   line-height: 1.7;
 }
 
@@ -222,9 +214,61 @@ html.film-studio .film-topbar {
   flex-direction: column;
   gap: 8px;
   color: var(--ink-soft);
-  font-size: 13px;
+  font-size: var(--film-text-sm);
   font-weight: 500;
 }
 
 .film-create-dialog__error { color: var(--dq-danger) !important; overflow-wrap: anywhere; }
 .film-create-dialog__actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Film dialogs are opaque working surfaces, not translucent glass overlays. */
+html.film-studio .dq-dialog-overlay {
+  background: rgb(20 35 31 / 28%);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+
+html.film-studio .dq-dialog-content {
+  max-height: min(90dvh, 900px);
+  overflow: hidden;
+  border-color: var(--dq-border-subtle);
+  background: var(--dq-bg-base);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: 0 24px 80px rgb(20 35 31 / 16%), 0 2px 8px rgb(20 35 31 / 5%);
+}
+
+html.film-studio .dq-dialog-header {
+  min-height: 64px;
+  padding: 18px 24px;
+  background: var(--dq-bg-base);
+  box-sizing: border-box;
+}
+
+html.film-studio .dq-dialog-title {
+  font-size: var(--film-text-lg);
+  font-weight: 600;
+}
+
+html.film-studio .dq-dialog-close {
+  width: 30px;
+  height: 30px;
+}
+
+html.film-studio .dq-dialog-body {
+  min-height: 0;
+  padding: 22px 24px 24px;
+  color: var(--dq-label-primary);
+}
+
+html.film-studio .dq-dialog-body > textarea,
+html.film-studio .dq-dialog-body input:not([type='checkbox'], [type='radio']),
+html.film-studio .dq-dialog-body select {
+  background: var(--dq-bg-base);
+}
+
+@media (max-width: 600px) {
+  html.film-studio .dq-dialog-content { max-height: 92dvh; border-radius: var(--film-radius-md); }
+  html.film-studio .dq-dialog-header { min-height: 58px; padding: 16px 18px; }
+  html.film-studio .dq-dialog-body { padding: 18px; }
+}

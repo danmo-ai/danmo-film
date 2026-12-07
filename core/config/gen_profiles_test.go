@@ -60,11 +60,11 @@ func TestVolcengineProfileSupported(t *testing.T) {
 		t.Fatalf("seedance pro must resolve: %v", err)
 	}
 	if !HasVerifiedOmniCapability(s, "volcengine/doubao-seedance-1-0-pro-250528") {
-		t.Fatal("seedance pro must carry a verified v4 capability row")
+		t.Fatal("seedance pro must carry a verified capability row")
 	}
-	// Model ids stay vendor-owned (live refresh), but capabilities gate v4 jobs.
+	// Model ids stay vendor-owned (live refresh), but capabilities gate jobs.
 	if HasVerifiedOmniCapability(s, "minimax/MiniMax-Hailuo-02") {
-		t.Fatal("legacy Hailuo has no verified v4 capability")
+		t.Fatal("legacy Hailuo has no verified capability")
 	}
 }
 

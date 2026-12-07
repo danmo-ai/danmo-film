@@ -38,7 +38,7 @@ func makeTestWav(t *testing.T, dir, name string, seconds int) string {
 
 func animaticAmbienceClips(t *testing.T, svc *scriptparse.ProductionService, result map[string]any) int {
 	t.Helper()
-	ref, err := refFromMapV4(asMapExt(result["manifest_ref"]))
+	ref, err := refFromMap(asMapExt(result["manifest_ref"]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestAnimaticAmbienceRequiresBoundAsset(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not on PATH")
 	}
-	svc, _, episodeID, _ := v4EpisodeFixture(t)
+	svc, _, episodeID, _ := episodeFixture(t)
 	runApprovedBlueprint(t, svc, episodeID)
 	db, err := sqlite.Open(filepath.Join(svc.Workspace, "animatic-assets.db"))
 	if err != nil {

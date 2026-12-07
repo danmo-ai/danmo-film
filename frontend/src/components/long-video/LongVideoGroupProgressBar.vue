@@ -1,16 +1,5 @@
 <template>
-  <div v-if="groups.length" class="lv-group-progress" role="list">
-    <button
-      v-for="group in groups"
-      :key="group.groupId"
-      type="button"
-      class="lv-group-progress__pill"
-      :class="pillClass(group)"
-      role="listitem"
-      @click="$emit('select-group', group.groupId)"
-    >
-      {{ groupLabel(group) }}
-    </button>
+  <div v-if="groups.length" class="lv-group-progress">
     <span class="lv-group-progress__summary">{{ summaryLabel }}</span>
   </div>
 </template>
@@ -18,24 +7,26 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { beatGroupProgress, groupShotsByBeat } from '@/utils/longVideoProject';
+import { groupShotsByPreview } from '@/utils/longVideoEpisode';
 import type { LongVideoBeatGroup, LongVideoShotState } from '@/types';
 
 const props = defineProps<{
   shots: LongVideoShotState[];
-}>();
-
-defineEmits<{
-  (e: 'select-group', groupId: string): void;
+  groupPreviews?: import('@/utils/omniRequestCompile').MediaGroupPreview[];
 }>();
 
 const { t: $tt } = useI18n();
 
-const groups = computed(() => groupShotsByBeat(props.shots));
+const groups = computed(() => groupShotsByPreview(props.shots, props.groupPreviews));
 
-const readyCount = computed(() =>
-  groups.value.filter((g) => beatGroupProgress(props.shots, g) === 'group_ready').length,
-);
+function isReady(group: LongVideoBeatGroup) {
+  return group.shotIndices.every((idx) => {
+    const shot = props.shots[idx];
+    return Boolean(shot?.segment_asset_id) || shot?.status === 'segment_ready';
+  });
+}
+
+const readyCount = computed(() => groups.value.filter((g) => isReady(g)).length);
 
 const summaryLabel = computed(() =>
   $tt('video.longVideoGroupProgressSummary', {
@@ -43,20 +34,4 @@ const summaryLabel = computed(() =>
     total: groups.value.length,
   }),
 );
-
-function pillClass(group: LongVideoBeatGroup) {
-  const st = beatGroupProgress(props.shots, group);
-  return {
-    'is-ready': st === 'group_ready',
-    'is-anchor': st === 'anchor_ready',
-    'is-pending': st === 'needs_anchor',
-  };
-}
-
-function groupLabel(group: LongVideoBeatGroup) {
-  const st = beatGroupProgress(props.shots, group);
-  const prefix =
-    st === 'group_ready' ? '✓' : st === 'anchor_ready' ? '◐' : '○';
-  return `${prefix} ${(group.displayIndex ?? group.beatIndex) + 1}`;
-}
 </script>

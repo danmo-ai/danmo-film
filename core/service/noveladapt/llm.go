@@ -54,7 +54,7 @@ func (s *Service) llmCall(ctx context.Context, seriesID, runID, callID, model, s
 		}
 		call := port.ModelCall{
 			Kind: "llm", Operation: "noveladapt." + callID, Provider: s.LLM.ID(), Model: model,
-			ProjectID: seriesID, Status: status, Error: errText,
+			EpisodeID: seriesID, Status: status, Error: errText,
 			Request: map[string]any{"run_id": runID, "call_id": callID},
 		}
 		if resp.Usage != nil {

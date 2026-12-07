@@ -45,23 +45,49 @@ const shots: OmniShotInput[] = [
   { shot_ref: 'sh4', scene_ref: 'sc2', duration_sec: 3, continuity_key: 'sc2|b', reference_asset_refs: ['fas_b'] },
 ];
 const groups = buildOmniGroupPlans(shots, cap);
-assert(groups.length === 3, `want 3 groups (duration split + scene split), got ${groups.length}`);
-assert(groups[0]!.shot_ids.join(',') === 'sh1,sh2', 'first group sh1+sh2');
-assert(groups[1]!.shot_ids.join(',') === 'sh3', 'duration overflow splits sh3');
-assert(groups[2]!.scene_id === 'sc2', 'scene boundary splits');
+assert(groups.length === 4, `every editorial shot stays atomic, got ${groups.length}`);
+assert(groups.every((g, i) => g.shot_ids.length === 1 && g.shot_ids[0] === shots[i]!.shot_ref), 'one shot per group in source order');
+assert(groups[3]!.scene_id === 'sc2', 'scene identity is preserved');
 
 const singleCap: OmniCapability = { ...cap, omni_multishot: false };
 const singleGroups = buildOmniGroupPlans(shots, singleCap);
 assert(singleGroups.every((g) => g.shot_ids.length === 1), 'no multishot promise → single-shot groups');
 
+const controlShots: OmniShotInput[] = [
+  { shot_ref: 'c1', scene_ref: 'sc1', duration_sec: 4, continuity_key: 'k', control_mode: 'reference' },
+  { shot_ref: 'c2', scene_ref: 'sc1', duration_sec: 4, continuity_key: 'k', control_mode: 'reference' },
+  { shot_ref: 'c3', scene_ref: 'sc1', duration_sec: 4, continuity_key: 'k', control_mode: 'continue_tail' },
+  { shot_ref: 'c4', scene_ref: 'sc1', duration_sec: 4, continuity_key: 'k', control_mode: 'continue_tail' },
+  { shot_ref: 'c5', scene_ref: 'sc1', duration_sec: 4, continuity_key: 'k', control_mode: 'extend_tail' },
+];
+const controlGroups = buildOmniGroupPlans(controlShots, { ...cap, keyframed_shot: true, video_extend: true });
+assert(controlGroups.length === 5, `all control shots stay atomic, got ${controlGroups.length}`);
+assert(controlGroups[0]!.control_semantic === undefined, 'reference is not a controlled semantic');
+assert(controlGroups[2]!.control_semantic === 'keyframed_shot', 'continue_tail maps to keyframed_shot');
+assert(controlGroups[2]!.shot_ids.join(',') === 'c3', 'continue_tail shot identity');
+assert(controlGroups[3]!.shot_ids.join(',') === 'c4', 'each pixel seam is its own group');
+assert(controlGroups[4]!.control_semantic === 'video_extend', 'extend_tail maps to video_extend');
+
+// Dialogue and narrative-critical cuts never share one generated take.
+const seamShots: OmniShotInput[] = [
+  { shot_ref: 's1', scene_ref: 'sc1', duration_sec: 4, continuity_key: 'k' },
+  { shot_ref: 's2', scene_ref: 'sc1', duration_sec: 4, continuity_key: 'k', speaker_refs: ['char_a'] },
+  { shot_ref: 's3', scene_ref: 'sc1', duration_sec: 4, continuity_key: 'k', speaker_refs: ['char_b'] },
+  { shot_ref: 's4', scene_ref: 'sc1', duration_sec: 4, continuity_key: 'k', transition_in: { kind: 'match_cut' } },
+  { shot_ref: 's5', scene_ref: 'sc1', duration_sec: 4, continuity_key: 'k' },
+  { shot_ref: 's6', scene_ref: 'sc1', duration_sec: 4, continuity_key: 'k', transition_in: { kind: 'hard_cut', group_merge: 'forbid' } },
+];
+const seamGroups = buildOmniGroupPlans(seamShots, cap);
+assert(
+  seamGroups.map((g) => g.shot_ids.join('+')).join('|') === 's1|s2|s3|s4|s5|s6',
+  `dialogue, match cuts and forbidden merges are all barriers, got ${seamGroups.map((g) => g.shot_ids.join('+')).join('|')}`,
+);
+
 const req: OmniVideoRequest = {
   group_manifest: 'sha256:abc',
   generation_semantic: 'omni_multishot',
   scene_prompt: '9s multi-shot scene',
-  shot_specs: [
-    { shot_ref: 'sh1', start_sec: 0, end_sec: 4 },
-    { shot_ref: 'sh2', start_sec: 4, end_sec: 9 },
-  ],
+  shot_specs: [{ shot_ref: 'sh1', start_sec: 0, end_sec: 9 }],
   references: [{ asset_ref: 'fas_a', kind: 'image', role: 'look' }],
   generate_audio: true,
   duration_sec: 9,
@@ -73,8 +99,8 @@ assert(validateOmniRequest({ ...req, duration_sec: 20 }) !== null, 'over max dur
 assert(validateOmniRequest({ ...req, generation_semantic: 'audio_driven' }) !== null, 'audio_driven needs track');
 assert(validateOmniRequest({ ...req, generation_semantic: 'audio_driven', audio_track: { asset_ref: 'fas_tts', duration_sec: 9 } }) !== null, 'capability must declare audio_driven');
 assert(validateOmniRequest({ ...req, model_profile: 'wan3.0-omni' }) !== null, 'bare model ref fails');
-assert(validateOmniRequest({ ...req, shot_specs: [req.shot_specs[0]!, { ...req.shot_specs[1]!, start_sec: 3 }] }) !== null, 'overlap fails');
-assert(validateOmniRequest({ ...req, generation_semantic: 'reference_group' }) !== null, 'reference_group multishot fails');
+assert(validateOmniRequest({ ...req, shot_specs: [...req.shot_specs, { shot_ref: 'sh2', start_sec: 9, end_sec: 12 }] }) !== null, 'editorial multishot fails');
+assert(validateOmniRequest({ ...req, generation_semantic: 'reference_group', references: [] }) !== null, 'reference_group without references fails');
 
 const classified = classifyOmniReferences([
   { asset_ref: 'fas_look', kind: 'image', role: 'look' },

@@ -173,7 +173,7 @@ export function useStudioGallery(
     galleryLoading.value = true;
     try {
       if (isGroupView.value) {
-        // Root group view: project cards + ungrouped tiles side by side.
+        // Root group view: episode cards + ungrouped tiles side by side.
         const fetches: Promise<void>[] = [];
 
         if (groupsHasMore.value) {

@@ -3,7 +3,6 @@ package httpapi
 import (
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -13,7 +12,7 @@ import (
 )
 
 func (a *App) novelService() *noveladapt.Service {
-	return noveladapt.New(runtimepaths.WorkspaceDir(), a.V4, a.Projects, a.Series, a.llm(), a.ModelCalls)
+	return noveladapt.New(runtimepaths.WorkspaceDir(), a.Records, a.Episodes, a.Series, a.llm(), a.ModelCalls)
 }
 
 func (a *App) registerNovelAdaptations(r *gin.Engine) {
@@ -35,8 +34,8 @@ func (a *App) registerNovelAdaptations(r *gin.Engine) {
 }
 
 func (a *App) requireNovelDeps(c *gin.Context) bool {
-	if a.V4 == nil || a.Projects == nil || a.Series == nil {
-		fail(c, http.StatusNotImplemented, fmt.Errorf("v4 stores unavailable"))
+	if a.Records == nil || a.Episodes == nil || a.Series == nil {
+		fail(c, http.StatusNotImplemented, fmt.Errorf("stores unavailable"))
 		return false
 	}
 	return true
@@ -70,7 +69,7 @@ func (a *App) novelListSources(c *gin.Context) {
 	if !a.requireNovelDeps(c) {
 		return
 	}
-	rows, err := a.V4.ListAggregates(port.AggNovelSource, c.Param("series_id"), "", 100)
+	rows, err := a.Records.ListAggregates(port.AggNovelSource, c.Param("series_id"), "", 100)
 	if err != nil {
 		failStore(c, err)
 		return
@@ -137,7 +136,7 @@ func (a *App) novelApprovePlan(c *gin.Context) {
 		fail(c, 400, err)
 		return
 	}
-	approval, err := a.novelService().ApprovePlan(body.SeriesID, body.PlanID, body.Version, body.Hash, body.ApprovedBy, body.Note)
+	approval, err := a.novelService().ApprovePlan(body.SeriesID, body.PlanID, body.ApprovedBy, body.Note)
 	if err != nil {
 		failStore(c, err)
 		return
@@ -227,24 +226,19 @@ func (a *App) novelRepairCandidate(c *gin.Context) {
 		return
 	}
 	var body struct {
-		SeriesID     string   `json:"series_id"`
-		CandidateID  string   `json:"candidate_id"`
-		Model        string   `json:"model"`
-		BaseRevision int      `json:"base_revision"`
-		AuditRunID   string   `json:"audit_run_id"`
-		FindingIDs   []string `json:"finding_ids"`
-		UserNote     string   `json:"user_note"`
+		SeriesID    string   `json:"series_id"`
+		CandidateID string   `json:"candidate_id"`
+		Model       string   `json:"model"`
+		AuditRunID  string   `json:"audit_run_id"`
+		FindingIDs  []string `json:"finding_ids"`
+		UserNote    string   `json:"user_note"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		fail(c, 400, err)
 		return
 	}
-	result, err := a.novelService().RepairCandidate(c.Request.Context(), body.SeriesID, body.CandidateID, body.Model, body.BaseRevision, body.AuditRunID, body.FindingIDs, body.UserNote)
+	result, err := a.novelService().RepairCandidate(c.Request.Context(), body.SeriesID, body.CandidateID, body.Model, body.AuditRunID, body.FindingIDs, body.UserNote)
 	if err != nil {
-		if strings.Contains(err.Error(), "revision conflict") {
-			fail(c, http.StatusConflict, err)
-			return
-		}
 		failStore(c, err)
 		return
 	}
@@ -297,7 +291,7 @@ func (a *App) novelWriteSeason(c *gin.Context) {
 
 // novelReviseLock publishes a new immutable locked_script version for a
 // produced episode (pure reorder or scene edit). Production re-entry stays on
-// the locked_vnext impact path; this route never touches production state.
+// the locked_revision impact path; this route never touches production state.
 func (a *App) novelReviseLock(c *gin.Context) {
 	if !a.requireNovelDeps(c) {
 		return
@@ -326,11 +320,11 @@ func (a *App) novelListAggregates(c *gin.Context) {
 		return
 	}
 	kind := c.Param("kind")
-	if !port.KnownV4Kind(kind) {
+	if !port.KnownRecordKind(kind) {
 		fail(c, 400, fmt.Errorf("unknown aggregate kind %q", kind))
 		return
 	}
-	rows, err := a.V4.ListAggregates(kind, c.Param("series_id"), c.Query("episode_id"), 200)
+	rows, err := a.Records.ListAggregates(kind, c.Param("series_id"), c.Query("episode_id"), 200)
 	if err != nil {
 		failStore(c, err)
 		return

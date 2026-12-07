@@ -14,6 +14,7 @@ import '@danqing/dq-ui/style.css';
 import '@danqing/dq-shell/style.css';
 import './styles/film-workspace.css';
 import './styles/film-shell.css';
+import './styles/film-buttons.css';
 import '@danqing/dq-tokens/dq-tauri-macos.css';
 
 document.documentElement.classList.add('dq-minimal-light');

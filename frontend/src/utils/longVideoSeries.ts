@@ -5,7 +5,7 @@
 
 import type {
   LongVideoCharacter,
-  LongVideoProjectState,
+  LongVideoEpisodeState,
   LongVideoScene,
   LongVideoSeason,
   LongVideoSeriesEpisodeSummary,
@@ -54,10 +54,9 @@ export function normalizeSeasons(
 export function defaultSeriesState(
   partial: Partial<LongVideoSeriesState> = {},
 ): LongVideoSeriesState {
-  // v4 hard cutover: series shells carry seasons/pointers only.
+  // hard cutover: series shells carry seasons/pointers only.
   return {
     ...partial,
-    version: 3,
     seasons: normalizeSeasons(partial.seasons),
   };
 }
@@ -108,10 +107,10 @@ export function nextSeasonNumber(seasons: LongVideoSeason[]): number {
 }
 
 
-/** Effective cast/scene for the active episode (or standalone project roster). */
+/** Effective cast/scene for the active episode (or standalone episode roster). */
 export function effectiveEpisodeRoster(
   episode: Pick<
-    LongVideoProjectState,
+    LongVideoEpisodeState,
     'characters' | 'cast' | 'scenes' | 'scene_cast' | 'series_id'
   >,
   series: LongVideoSeriesState | null | undefined,
@@ -136,34 +135,33 @@ export function effectiveEpisodeRoster(
   };
 }
 
-/** Provenance map: entity id → series revision. */
+/** Provenance map: entity id → 0 (kept for the workspace projection shape). */
 export function workspaceRosterRevisions(
-  episode: Pick<LongVideoProjectState, 'cast' | 'scene_cast' | 'series_id' | 'revision'>,
+  episode: Pick<LongVideoEpisodeState, 'cast' | 'scene_cast' | 'series_id'>,
   series: LongVideoSeriesState | null | undefined,
 ): Record<string, number> {
   void episode;
   const out: Record<string, number> = {};
-  const baseRev = series?.revision ?? episode.revision ?? 0;
   for (const ch of series?.characters ?? []) {
-    out[ch.id] = baseRev;
+    out[ch.id] = 0;
   }
   for (const sc of series?.scenes ?? []) {
-    out[sc.id] = baseRev;
+    out[sc.id] = 0;
   }
   return out;
 }
 
-export function seriesStateFromProject(
-  lv: LongVideoProjectState,
+export function seriesStateFromEpisode(
+  lv: LongVideoEpisodeState,
 ): LongVideoSeriesState {
   return defaultSeriesState({
     characters: lv.characters ?? [],
     scenes: lv.scenes ?? [],
+    props: lv.props ?? [],
     style_anchor: lv.style_anchor,
     keyframe_model: lv.keyframe_model,
     segment_video_model: lv.segment_video_model,
     segment_duration_sec: lv.segment_duration_sec,
-    overlap_frames: lv.overlap_frames,
     chain_mode: lv.chain_mode,
     output_size: lv.output_size,
     target_duration_sec: lv.target_duration_sec,

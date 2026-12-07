@@ -1,15 +1,14 @@
 import type {
   LongVideoCharacter,
   LongVideoEditorTab,
-  LongVideoProjectState,
+  LongVideoEpisodeState,
   LongVideoScene,
   ScriptPipeline,
 } from '@/types';
 import {
   charactersMissingIdentityFront,
   looksMissingPortrait,
-  looksMissingSceneReference,
-} from './longVideoProject';
+} from './longVideoEpisode';
 import { pipelineBlueprintApproved } from './scriptPipeline';
 
 export type LongVideoWorkflowStatus =
@@ -37,13 +36,19 @@ export interface LongVideoWorkflowModel {
 }
 
 export interface LongVideoWorkflowInput {
-  project: LongVideoProjectState | null;
+  episode: LongVideoEpisodeState | null;
   characters?: LongVideoCharacter[];
   scenes?: LongVideoScene[];
   running?: Partial<Record<LongVideoEditorTab, boolean>>;
   productionBlockerCount?: number;
   mediaGroups?: Array<{ approved: boolean; accepted_take_id?: string }>;
-  delivery?: { timeline_hash?: string; render_dirty: boolean; final_review_invalid?: boolean };
+  delivery?: {
+    timeline_hash?: string;
+    render_status?: string;
+    render_dirty: boolean;
+    final_review_invalid?: boolean;
+    final_review_ref?: Record<string, unknown> | null;
+  };
 }
 
 const STAGE_IDS: LongVideoEditorTab[] = [
@@ -56,7 +61,7 @@ const STAGE_IDS: LongVideoEditorTab[] = [
 
 export function pipelineOpenIssueCount(pipe: ScriptPipeline | null | undefined): number {
   if (!pipe) return 0;
-  const open = (status?: string) => status !== 'resolved';
+  const open = (status?: string) => status !== 'resolved' && status !== 'accepted';
   return (pipe.rule_findings ?? []).filter((row) => open(row.status)).length
     + (pipe.continuity_report?.issues ?? []).filter((row) => open(row.status)).length
     + (pipe.audit_report?.issues ?? []).filter((row) => open(row.status)).length
@@ -72,11 +77,11 @@ function runningStatus(
 }
 
 export function buildLongVideoWorkflow(input: LongVideoWorkflowInput): LongVideoWorkflowModel {
-  const project = input.project;
+  const episode = input.episode;
   const characters = input.characters ?? [];
   const scenes = input.scenes ?? [];
-  const shots = project?.shots ?? [];
-  const pipe = project?.script_pipeline;
+  const shots = episode?.shots ?? [];
+  const pipe = episode?.script_pipeline;
   const running = input.running;
   const blueprintApproved = pipelineBlueprintApproved(pipe);
   const stale = pipe?.workflow.status === 'stale';
@@ -107,14 +112,20 @@ export function buildLongVideoWorkflow(input: LongVideoWorkflowInput): LongVideo
     issueCount: castIssues,
   };
 
-  const missingSceneRefs = looksMissingSceneReference(scenes).length;
+  // Scene reference images are optional. The stage only tracks whether each
+  // environment look has text the compiler can inject.
   const sceneTotal = scenes.reduce((sum, row) => sum + row.looks.length, 0);
+  const sceneDescribed = scenes.reduce(
+    (sum, row) => sum
+      + row.looks.filter((look) => (look.body || look.vision_description || '').trim()).length,
+    0,
+  );
   const scenesStage: LongVideoWorkflowStage = {
     id: 'scenes',
-    status: runningStatus(running, 'scenes', !scenes.length ? 'pending' : missingSceneRefs ? 'needs_attention' : 'ready'),
-    completed: Math.max(0, sceneTotal - missingSceneRefs),
+    status: runningStatus(running, 'scenes', !scenes.length ? 'pending' : sceneDescribed < sceneTotal ? 'needs_attention' : 'ready'),
+    completed: sceneDescribed,
     total: sceneTotal,
-    issueCount: missingSceneRefs,
+    issueCount: Math.max(0, sceneTotal - sceneDescribed),
   };
 
   const groups = input.mediaGroups;
@@ -135,18 +146,27 @@ export function buildLongVideoWorkflow(input: LongVideoWorkflowInput): LongVideo
   };
 
   const blockerCount = input.productionBlockerCount ?? 0;
-  const finalReady = Boolean(project?.final_asset_id) && (input.delivery == null
-    ? true
-    : Boolean(input.delivery.timeline_hash) && input.delivery.render_dirty === false && input.delivery.final_review_invalid === false);
-  const delivery: LongVideoWorkflowStage = {
+  const delivery = input.delivery;
+  const finalReady = delivery != null
+    ? Boolean(delivery.final_review_ref)
+      && delivery.final_review_invalid === false
+      && delivery.render_dirty === false
+      && delivery.render_status === 'rendered'
+    : Boolean(episode?.final_asset_id);
+  let deliveryStatus: LongVideoWorkflowStatus = 'pending';
+  if (blockerCount) deliveryStatus = 'blocked';
+  else if (finalReady) deliveryStatus = 'ready';
+  else if (delivery?.timeline_hash && (delivery.render_dirty || delivery.final_review_invalid)) deliveryStatus = 'stale';
+  else if (delivery?.timeline_hash) deliveryStatus = 'awaiting_review';
+  const deliveryStage: LongVideoWorkflowStage = {
     id: 'delivery',
-    status: runningStatus(running, 'delivery', finalReady ? 'ready' : blockerCount ? 'blocked' : 'pending'),
+    status: runningStatus(running, 'delivery', deliveryStatus),
     completed: Number(finalReady),
     total: 1,
     issueCount: blockerCount,
   };
 
-  const stages = [script, cast, scenesStage, storyboard, delivery];
+  const stages = [script, cast, scenesStage, storyboard, deliveryStage];
   const byId = Object.fromEntries(stages.map((stage) => [stage.id, stage])) as Record<LongVideoEditorTab, LongVideoWorkflowStage>;
   let nextStage: LongVideoEditorTab | null = null;
   if (!blueprintApproved) nextStage = 'script';

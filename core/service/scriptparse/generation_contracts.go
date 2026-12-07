@@ -15,18 +15,21 @@ import (
 // pipeline snapshot. Models return DTOs; only deterministic conversion may
 // mutate canonical facts and production proposals.
 type GlobalSkeletonDTO struct {
-	Logline        string              `json:"logline"`
-	Genre          string              `json:"genre"`
-	CoreConflict   string              `json:"core_conflict"`
-	Mood           string              `json:"mood"`
-	StyleAnchor    string              `json:"style_anchor"`
-	CharacterArc   string              `json:"character_arc"`
-	Characters     []RegistryCharacter `json:"characters"`
-	Locations      []RegistryLocation  `json:"locations"`
-	GlobalBeats    []GlobalBeat        `json:"global_beats"`
-	ContinuitySeed string              `json:"continuity_seed,omitempty"`
-	Hypotheses     []string            `json:"hypotheses,omitempty"`
-	OpenQuestions  []string            `json:"open_questions,omitempty"`
+	Logline       string `json:"logline"`
+	Genre         string `json:"genre"`
+	CoreConflict  string `json:"core_conflict"`
+	Mood          string `json:"mood"`
+	StyleAnchor   string `json:"style_anchor"`
+	VisualStyleID string `json:"visual_style_id"`
+	// DirectorProfileID is the chosen functional directing preset.
+	DirectorProfileID string              `json:"director_profile_id,omitempty"`
+	CharacterArc      string              `json:"character_arc"`
+	Characters        []RegistryCharacter `json:"characters"`
+	Locations         []RegistryLocation  `json:"locations"`
+	GlobalBeats       []GlobalBeat        `json:"global_beats"`
+	ContinuitySeed    string              `json:"continuity_seed,omitempty"`
+	Hypotheses        []string            `json:"hypotheses,omitempty"`
+	OpenQuestions     []string            `json:"open_questions,omitempty"`
 }
 
 type SceneSkeletonDTO struct {
@@ -42,6 +45,7 @@ type SceneSkeletonDTO struct {
 	Weather             string               `json:"weather"`
 	LocationID          string               `json:"location_id"`
 	LocationLookID      string               `json:"location_look_id"`
+	Space               *SceneSpace          `json:"scene_space,omitempty"`
 	CastPresent         []string             `json:"cast_present"`
 	MentionedNotPresent []string             `json:"mentioned_not_present,omitempty"`
 	DialogueOccurrences []DialogueOccurrence `json:"dialogue_occurrences,omitempty"`
@@ -87,9 +91,9 @@ type TimedActionBeatDTO struct {
 
 // Contract shapes are injected into the system prompts so models see the exact
 // key set instead of inventing wrappers or near-miss field names.
-const globalSkeletonShape = `{"logline":"","genre":"","core_conflict":"","mood":"","style_anchor":"","character_arc":"","characters":[{"character_id":"char_xxx","name":"","role":"protagonist|supporting|extra","basis":"explicit|implied|unknown","age_range":"","gender_presentation":"","identity_baseline":"","visual_identity":"","voice_manner":"","looks":[{"look_id":"","name":"","basis":"","description":""}]}],"locations":[{"location_id":"loc_xxx","name":"","body":"","looks":[{"look_id":"","name":"","basis":"","description":"","atmosphere":"","base_lighting":"","fixed_props":["permanent set dressing"],"spatial_anchors":["unpopulated spatial marker"]}]}],"global_beats":[{"beat_id":"GB01","scene_id":"S001","event":"","cause_ids":[]}],"continuity_seed":"","hypotheses":[""],"open_questions":[""]}`
+const globalSkeletonShape = `{"logline":"","genre":"","core_conflict":"","mood":"","style_anchor":"","character_arc":"","characters":[{"character_id":"char_xxx","name":"","role":"protagonist|supporting|extra","basis":"explicit|implied|unknown","age_range":"","gender_presentation":"","identity_baseline":"","visual_identity":"","voice_manner":"","voice_preset_id":"","looks":[{"look_id":"","name":"","basis":"","description":""}]}],"locations":[{"location_id":"loc_xxx","name":"","body":"","looks":[{"look_id":"","name":"","basis":"","description":"","atmosphere":"","base_lighting":"","fixed_props":["permanent set dressing"],"spatial_anchors":["unpopulated spatial marker"]}]}],"global_beats":[{"beat_id":"GB01","scene_id":"S001","event":"","cause_ids":[]}],"continuity_seed":"","hypotheses":[""],"open_questions":[""]}`
 
-const sceneSkeletonShape = `{"dramatic_function":"","entry_state":"","exit_state":"","confidence":"high|medium|low","open_questions":[""],"heading":"","int_ext":"INT|EXT","story_time":"","story_day":"","weather":"","location_id":"loc_xxx","location_look_id":"","cast_present":["character name"],"mentioned_not_present":["character name"],"dialogue_occurrences":[{"occurrence_id":"S001_D01","speaker_id":"char_xxx","text":"verbatim script line","evidence":{"source_start_line":12,"source_end_line":12,"quote":"verbatim script line"},"visibility":"on_camera|offscreen|voiceover|unknown","parenthetical":""}],"action_occurrences":[{"occurrence_id":"S001_A01","character_id":"char_xxx","text":"","evidence":{"source_start_line":12,"source_end_line":12,"quote":""}}],"elements":[{"element_id":"","category":"prop|set_dressing|wardrobe|sfx|sound","name":"","basis":"explicit|implied|unknown","evidence":{"source_start_line":1,"source_end_line":1,"quote":""}}],"state_deltas":[{"entity_id":"","field":"look|character_state|prop_holder|prop_state","from":"","to":""}],"beats":[{"beat_id":"S001_B01","occurrence_ids":["S001_D01"],"source_event":"","beat_type":"","effect":"","source_start_line":1,"source_end_line":1}]}`
+const sceneSkeletonShape = `{"dramatic_function":"","entry_state":"","exit_state":"","confidence":"high|medium|low","open_questions":[""],"heading":"","int_ext":"INT|EXT","story_time":"","story_day":"","weather":"","location_id":"loc_xxx","location_look_id":"","scene_space":{"space_id":"sp_loc_xxx","location_id":"loc_xxx","name":"","units":"m","up_axis":"z","entities":[{"entity_id":"set_wall","name":"","kind":"wall","shape":"room_shell","position":{"x":0,"y":0,"z":0},"dimensions":{"x":1,"y":0.1,"z":2.5}}],"anchors":[{"anchor_id":"ground_origin","name":"地面原点","position":{"x":0,"y":0,"z":0}},{"anchor_id":"cam_station_a_wide","name":"A侧全景机位","position":{"x":0,"y":-2,"z":1.6}},{"anchor_id":"cam_station_a_ots","name":"A侧过肩机位","position":{"x":-0.8,"y":-1.2,"z":1.55}},{"anchor_id":"target_character_a","name":"人物甲目标","position":{"x":-0.5,"y":0,"z":1.2}},{"anchor_id":"target_character_b","name":"人物乙目标","position":{"x":0.5,"y":0,"z":1.2}},{"anchor_id":"mark_character_a","name":"人物甲站位","position":{"x":-0.5,"y":0,"z":0}},{"anchor_id":"mark_character_b","name":"人物乙站位","position":{"x":0.5,"y":0,"z":0}}]},"cast_present":["character name"],"mentioned_not_present":["character name"],"dialogue_occurrences":[{"occurrence_id":"S001_D01","speaker_id":"char_xxx","text":"verbatim script line","evidence":{"source_start_line":12,"source_end_line":12,"quote":"verbatim script line"},"visibility":"on_camera|offscreen|voiceover|unknown","parenthetical":""}],"action_occurrences":[{"occurrence_id":"S001_A01","character_id":"char_xxx","text":"","evidence":{"source_start_line":12,"source_end_line":12,"quote":""}}],"elements":[{"element_id":"","category":"prop|set_dressing|wardrobe|sfx|sound","name":"","basis":"explicit|implied|unknown","evidence":{"source_start_line":1,"source_end_line":1,"quote":""}}],"state_deltas":[{"entity_id":"","field":"look|character_state|prop_holder|prop_state","from":"","to":""}],"beats":[{"beat_id":"S001_B01","occurrence_ids":["S001_D01"],"source_event":"","beat_type":"setup|hook|turn|reveal|reaction|action|resolution","effect":"","source_start_line":1,"source_end_line":1}]}`
 
 const entitySemanticOwnershipContract = `# Entity semantic ownership
 These are cross-language semantic rules, not keyword filters. Judge meaning.
@@ -100,10 +104,32 @@ These are cross-language semantic rules, not keyword filters. Judge meaning.
 - No duplication across fields: if a fact belongs to looks or a scene, remove it from identity fields rather than paraphrasing it.
 - If evidence does not support a field, leave it empty. Do not invent visual details to make a prompt richer.`
 
-const sceneDirectionShape = `{"visual_designs":[{"entity_id":"char_xxx|loc_xxx","look_id":"","label":"","body":"","basis":"explicit|implied|unknown"}],"shot_designs":[{"shot_id":"SH_S001_01","narrative_purpose":"","shot_size":"wide|medium|close|extreme_close","camera_angle":"","camera_movement":"explicit movement or static","composition":"","duration_sec":6,"location_id":"loc_xxx","location_look_id":"","source_beat_ids":["S001_B01"],"cast_bindings":[{"character_id":"char_xxx","look_id":""}],"prop_ids":["el_xxx"],"start_state":"","end_state":"","visual_action":"","dialogue_lines":[{"occurrence_id":"S001_D01","text":"verbatim script line","speaker_id":"char_xxx","delivery":"on_camera|offscreen|reaction","start_sec":0,"end_sec":0}]}],"shot_execution":[{"shot_id":"SH_S001_01","performance_plans":[{"character_id":"char_xxx","start_pose":"","end_pose":"","gaze_target":"","start_expression":"","end_expression":"","hand_prop_action":"","action_beats":[{"start_sec":0,"end_sec":1.5,"action":"","micro_action":"","expression":""}]}],"lighting":{"motivated_source":"","direction":"","quality":"","color":"","continuity_ref":"","change":""},"audio":{"mode":"native_audio|post_tts_lipsync_pending|silent","ambience":"","music_note":""}}],"generation_packages":[{"shot_id":"SH_S001_01","keyframe_prompt":"","start_visual":"","end_visual":"","video_prompt":"","audio_prompt":"","negative_prompt":""}]}`
+const visualDesignsShape = `"visual_designs":[{"entity_id":"char_xxx|loc_xxx","look_id":"","label":"","body":"","basis":"explicit|implied|unknown"}]`
+const shotDesignsShape = `"shot_designs":[{"shot_id":"SH_S001_01","control_mode":"reference|keyframe","transition_in":{"kind":"hard_cut|cut_on_action|match_cut|insert|dissolve|fade|sound_bridge","continuity":"narrative|pixel_frame|pixel_video","motivation":"","group_merge":"forbid","handoff":""},"spatial_intent":{"space_id":"sp_xxx","camera_station_id":"existing camera station anchor","camera_target_id":"existing look target anchor","camera_end_station_id":"optional end station for a continuous move","lens_mm":35,"aspect_ratio":0.5625,"axis_from_ref":"character:char_xxx or anchor id","axis_to_ref":"character:char_yyy or anchor id","entry_marks":[{"character_id":"char_xxx","anchor_id":"existing mark","gaze_ref":"character:char_yyy or anchor id","hand_props":["el_xxx:left"]}],"exit_marks":[],"enters":["char_xxx"],"exits":[]},"proposals":[{"field_path":"lighting.color","value":"","level":"A|B","reason":""}],"narrative_purpose":"","shot_size":"wide|medium|close|extreme_close","shot_function":"establishing|narrative|dialogue|emotion|action|insert|long_take","camera_angle":"","camera_movement":"explicit movement or static","composition":"","duration_sec":6,"location_id":"loc_xxx","location_look_id":"","source_beat_ids":["S001_B01"],"cast_bindings":[{"character_id":"char_xxx","look_id":""}],"prop_ids":["el_xxx"],"start_state":"","end_state":"","visual_action":"","dialogue_lines":[{"occurrence_id":"S001_D01","text":"verbatim script line","speaker_id":"char_xxx","delivery":"on_camera|offscreen|reaction","start_sec":0,"end_sec":0}]}]`
+const shotExecutionShape = `"shot_execution":[{"shot_id":"SH_S001_01","performance_plans":[{"character_id":"char_xxx","start_pose":"","end_pose":"","gaze_target":"","start_expression":"","end_expression":"","hand_prop_action":"","action_beats":[{"start_sec":0,"end_sec":1.5,"action":"","micro_action":"","expression":""}]}],"lighting":{"motivated_source":"","direction":"","quality":"","color":"","continuity_ref":"","change":""},"audio":{"mode":"native_audio|post_tts_lipsync_pending|silent","ambience":"","music_note":""}}]`
+const generationPackagesShape = `"generation_packages":[{"shot_id":"SH_S001_01","keyframe_prompt":"","start_visual":"","end_visual":"","video_prompt":"","audio_prompt":"","negative_prompt":""}]`
+
+// The direction contract is split so the shot list can be locked and validated
+// BEFORE any execution prose is written. sceneDirectionShape is the union used
+// when the applier assembles both halves.
+const sceneShotDesignShape = "{" + shotDesignsShape + "}"
+const sceneExecutionShape = "{" + shotExecutionShape + "," + generationPackagesShape + "}"
+const sceneDirectionShape = "{" + visualDesignsShape + "," + shotDesignsShape + "," + shotExecutionShape + "," + generationPackagesShape + "}"
 
 func applyGlobalSkeletonDraft(pipe *ScriptPipeline, draft *GlobalSkeletonDTO, roster *ExistingRoster) {
-	pipe.StoryMap = &StoryMap{ArtifactID: "STORY_GLOBAL", ArtifactVersion: pipe.VersionID, Genre: draft.Genre, Logline: draft.Logline, CoreConflict: draft.CoreConflict, Mood: draft.Mood, StyleAnchor: draft.StyleAnchor, CharacterArc: draft.CharacterArc, Hypotheses: draft.Hypotheses, OpenQuestions: draft.OpenQuestions, ReviewStatus: ReviewPending}
+	styleAnchor := draft.StyleAnchor
+	visualStyleID := strings.TrimSpace(draft.VisualStyleID)
+	if style, ok := NormalizeVisualStyle(visualStyleID, styleAnchor); ok {
+		visualStyleID = style.ID
+		styleAnchor = style.Prompt
+	}
+	// A directing preset is a taste choice, not canon: an unrecognised id falls
+	// back to the default profile instead of failing the story run.
+	directorProfileID := "default"
+	if profile, err := NormalizeDirectorProfile(draft.DirectorProfileID); err == nil {
+		directorProfileID = profile.ID
+	}
+	pipe.StoryMap = &StoryMap{ArtifactID: "STORY_GLOBAL", ArtifactVersion: pipe.VersionID, Genre: draft.Genre, Logline: draft.Logline, CoreConflict: draft.CoreConflict, Mood: draft.Mood, StyleAnchor: styleAnchor, VisualStyleID: visualStyleID, DirectorProfileID: directorProfileID, CharacterArc: draft.CharacterArc, Hypotheses: draft.Hypotheses, OpenQuestions: draft.OpenQuestions, ReviewStatus: ReviewPending}
 	pipe.GlobalBeats = draft.GlobalBeats
 	pipe.EntityRegistry = &EntityRegistry{ArtifactVersion: pipe.VersionID, Characters: draft.Characters, Locations: draft.Locations}
 	NormalizeEntityRegistry(pipe.EntityRegistry, NormalizeLocale(pipe.Locale))
@@ -119,6 +145,28 @@ func applySceneSkeletonDraft(pipe *ScriptPipeline, scene SceneIndexEntry, draft 
 		StoryDay: draft.StoryDay, Weather: draft.Weather, LocationID: draft.LocationID, LocationLookID: draft.LocationLookID,
 		CastPresent: draft.CastPresent, MentionedNotPresent: draft.MentionedNotPresent, DialogueOccurrences: draft.DialogueOccurrences,
 		ActionOccurrences: draft.ActionOccurrences, Elements: draft.Elements, StateDeltas: draft.StateDeltas, ReviewQuestions: draft.OpenQuestions, ReviewStatus: ReviewPending}
+	if draft.Space != nil {
+		space := *draft.Space
+		space.LocationID = draft.LocationID
+		space.SpaceID = "sp_" + draft.LocationID
+		space.Units, space.UpAxis = "m", "z"
+		if err := ValidateSceneSpace(space); err != nil {
+			return calls, fmt.Errorf("scene %s scene_space: %w", scene.SceneID, err)
+		}
+		// One location owns one shared geometry. Later scenes at the same
+		// location reuse the first valid proposal instead of forking the set.
+		bd.SpaceID = space.SpaceID
+		found := false
+		for _, existing := range pipe.SceneSpaces {
+			if existing.LocationID == space.LocationID {
+				bd.SpaceID, found = existing.SpaceID, true
+				break
+			}
+		}
+		if !found {
+			pipe.SceneSpaces = append(pipe.SceneSpaces, space)
+		}
+	}
 	for i := range bd.DialogueOccurrences {
 		row := &bd.DialogueOccurrences[i]
 		if row.OccurrenceID == "" {
@@ -148,7 +196,7 @@ func applySceneSkeletonDraft(pipe *ScriptPipeline, scene SceneIndexEntry, draft 
 	}
 	for i := range bd.Elements {
 		if bd.Elements[i].ElementID == "" {
-			bd.Elements[i].ElementID = stableID("el_", scene.SceneID+"_"+bd.Elements[i].Name)
+			bd.Elements[i].ElementID = newEntityID("prp_")
 		}
 		if bd.Elements[i].Basis == "proposed" {
 			return calls, fmt.Errorf("proposed is not a story fact")
@@ -194,13 +242,78 @@ func buildContinuitySceneStates(pipe *ScriptPipeline) []ContinuityState {
 			st.LocationID, st.LocationLookID = art.Breakdown.LocationID, art.Breakdown.LocationLookID
 			for _, name := range art.Breakdown.CastPresent {
 				if c := characterByName(pipe, name); c != nil {
-					st.CharacterLookIDs[c.CharacterID] = defaultLookID(c.CharacterID, c.Looks)
+					if look := defaultLookID(c.CharacterID, c.Looks); look != "" {
+						st.CharacterLookIDs[c.CharacterID] = look
+					}
 				}
 			}
 		}
 		states = append(states, st)
 	}
 	return states
+}
+
+// ValidateSceneDirectionDraft checks a draft against the locked scene beats
+// before anything is applied. Beat coverage is a content contract: failing it
+// inside the LLM validation callback gives the model a structured retry instead
+// of failing the whole blueprint after a successful call.
+func ValidateSceneDirectionDraft(pipe *ScriptPipeline, sceneID string, draft SceneDirectionDTO) error {
+	art := pipe.SceneArtifacts[sceneID]
+	if art == nil || art.Analysis == nil {
+		return fmt.Errorf("locked scene skeleton required")
+	}
+	validBeats := map[string]bool{}
+	for _, b := range art.Analysis.Beats {
+		validBeats[b.BeatID] = true
+	}
+	if len(draft.ShotDesigns) == 0 {
+		return fmt.Errorf("scene %s has no shots", sceneID)
+	}
+	if len(draft.ShotDesigns) > 60 {
+		return fmt.Errorf("scene %s has %d shots; split the scene before generating a shot table this fragmented", sceneID, len(draft.ShotDesigns))
+	}
+	covered := map[string]bool{}
+	for i, sh := range draft.ShotDesigns {
+		if len(sh.SourceBeatIDs) == 0 {
+			return fmt.Errorf("shot %d has no source_beat_ids", i+1)
+		}
+		candidate := sh
+		candidate.SceneID = sceneID
+		candidate.ShotID = fmt.Sprintf("%s_SH%02d", sceneID, i+1)
+		sceneLocation := art.Breakdown.LocationID
+		if candidate.LocationID == "" {
+			candidate.LocationID = sceneLocation
+		}
+		if sceneLocation != "" && candidate.LocationID != sceneLocation {
+			return fmt.Errorf("shot %d changes location from scene %s (%s) to %s; split the source scene instead of moving characters to another place", i+1, sceneID, sceneLocation, candidate.LocationID)
+		}
+		if shotRequiresSpatial(candidate) && candidate.SpatialIntent == nil {
+			return fmt.Errorf("shot %d is multi-character, moving or action and requires spatial_intent with SceneSpace anchors", i+1)
+		}
+		if candidate.SpatialIntent != nil {
+			if err := CompileShotSpatial(pipe, &candidate); err != nil {
+				return fmt.Errorf("shot %d spatial_intent: %w", i+1, err)
+			}
+		}
+		text := candidate.VisualAction + " " + candidate.Composition + " " + candidate.CameraMovement
+		for _, token := range []string{"随后切至", "随后切到", "切换至", "切到", "切至", "交替近景", "近景交替", "正反打交替", "镜头交替"} {
+			if strings.Contains(text, token) {
+				return fmt.Errorf("shot %d contains an internal cut (%s); split it into separate editorial shots", i+1, token)
+			}
+		}
+		for _, id := range sh.SourceBeatIDs {
+			if !validBeats[id] {
+				return fmt.Errorf("shot %d references unknown beat %s", i+1, id)
+			}
+			covered[id] = true
+		}
+	}
+	for _, b := range art.Analysis.Beats {
+		if !covered[b.BeatID] {
+			return fmt.Errorf("scene %s beat %s not covered", sceneID, b.BeatID)
+		}
+	}
+	return nil
 }
 
 func ApplySceneDirection(pipe *ScriptPipeline, sceneID string, draft SceneDirectionDTO, opts ProcessOpts) ([]ShotListItem, []GenerationPackage, error) {
@@ -225,6 +338,9 @@ func ApplySceneDirection(pipe *ScriptPipeline, sceneID string, draft SceneDirect
 	seen := map[string]bool{}
 	for i, sh := range draft.ShotDesigns {
 		sh.SceneID, sh.ArtifactVersion, sh.Basis, sh.ReviewStatus = sceneID, pipe.VersionID, "proposed", ReviewPending
+		if strings.TrimSpace(sh.LocationID) == "" && art.Breakdown != nil {
+			sh.LocationID = art.Breakdown.LocationID
+		}
 		sh.ShotID = fmt.Sprintf("%s_SH%02d", sceneID, i+1) // server-owned stable ID
 		if seen[sh.ShotID] {
 			return nil, nil, fmt.Errorf("duplicate shot ID %s", sh.ShotID)
@@ -240,6 +356,34 @@ func ApplySceneDirection(pipe *ScriptPipeline, sceneID string, draft SceneDirect
 			return nil, nil, fmt.Errorf("shot %s invalid duration", sh.ShotID)
 		}
 		normalizeShotDesignAliases(art, &sh)
+		controlMode, controlErr := NormalizeShotControlMode(sh.ControlMode)
+		if controlErr != nil {
+			return nil, nil, fmt.Errorf("shot %s: %w", sh.ShotID, controlErr)
+		}
+		sh.ControlMode = controlMode
+		if err := CompileShotSpatial(pipe, &sh); err != nil {
+			return nil, nil, fmt.Errorf("shot %s: %w", sh.ShotID, err)
+		}
+		if err := normalizeShotBlocking(pipe, &sh); err != nil {
+			return nil, nil, fmt.Errorf("shot %s: %w", sh.ShotID, err)
+		}
+		// A pixel seam needs a predecessor in narrative order: either an earlier
+		// shot in this scene or an earlier scene.
+		hasPrevious := i > 0 || (len(pipe.SceneIndex) > 0 && sceneID != pipe.SceneIndex[0].SceneID)
+		if err := applyShotSeam(&sh, hasPrevious); err != nil {
+			return nil, nil, fmt.Errorf("shot %s: %w", sh.ShotID, err)
+		}
+		if err := normalizeShotProposals(&sh); err != nil {
+			return nil, nil, fmt.Errorf("shot %s: %w", sh.ShotID, err)
+		}
+		if len(draft.ShotDesigns) > 20 {
+			pipe.RuleFindings = append(pipe.RuleFindings, RuleFinding{
+				FindingID: "RULE_SHOT_DENSITY_" + sceneID, Source: "rule", Severity: "minor", Action: ActionFixValue,
+				ArtifactID: "SCENE_BREAKDOWN_" + sceneID, SceneID: sceneID, FieldPath: "shot_list", Category: "scene_shot_count_excessive",
+				Problem:           fmt.Sprintf("scene %s uses %d shots; the recommended ceiling is 20", sceneID, len(draft.ShotDesigns)),
+				RepairInstruction: "split the source scene upstream or combine continuous actions", NeedsLLM: false, Status: "open",
+			})
+		}
 		for _, id := range sh.SourceBeatIDs {
 			if !validBeats[id] {
 				return nil, nil, fmt.Errorf("shot %s references unknown beat %s", sh.ShotID, id)
@@ -247,6 +391,26 @@ func ApplySceneDirection(pipe *ScriptPipeline, sceneID string, draft SceneDirect
 		}
 		sh.DialogueLines = dialogueLinesFromResponse(pipe, art.Breakdown, dialogueLineMaps(sh.DialogueLines), sh.Dialogue)
 		sh.Dialogue = strings.Join(dialogueTexts(sh.DialogueLines), "\n")
+		rawFunction := strings.TrimSpace(sh.ShotFunction)
+		function, functionErr := NormalizeShotFunction(rawFunction)
+		if functionErr != nil {
+			return nil, nil, fmt.Errorf("shot %s: %w", sh.ShotID, functionErr)
+		}
+		if rawFunction == "" && len(sh.DialogueLines) > 0 {
+			function = ShotFunctionDialogue
+		}
+		sh.ShotFunction = function
+		// Enforce the editorial duration budget deterministically. The prompt
+		// asks for it, but a weak model can still exceed it (for example a 6s
+		// action shot); the budget is a product rule, not a suggestion.
+		if lo, hi := ShotDurationBudget(function); hi > 0 {
+			if sh.DurationSec < lo {
+				sh.DurationSec = lo
+			}
+			if sh.DurationSec > hi {
+				sh.DurationSec = hi
+			}
+		}
 		ex, ok := execByShot[sh.ShotID]
 		if !ok { // the model's temporary shot ID may differ; positional association is deterministic.
 			if i >= len(draft.ShotExecution) {

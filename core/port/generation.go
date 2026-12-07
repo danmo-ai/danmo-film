@@ -14,7 +14,7 @@ type Model struct {
 	Media string   `json:"media,omitempty"`
 	Label string   `json:"label,omitempty"`
 	Sizes []string `json:"sizes,omitempty"`
-	// OmniCapability is the verified v4 video capability row (settings-owned).
+	// OmniCapability is the verified video capability row (settings-owned).
 	// Legacy per-shot mode catalogs (t2v/i2v/flf/r2v/v2v) are removed.
 	Capability *OmniCapability `json:"capability,omitempty"`
 	Extra      map[string]any  `json:"extra,omitempty"`

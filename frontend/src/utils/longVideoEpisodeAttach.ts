@@ -1,5 +1,5 @@
 /**
- * Episode parse attach: link parse characters/scenes to project masters,
+ * Episode parse attach: link parse characters/scenes to episode masters,
  * rules-based look selection, no auto-promote to series.
  */
 
@@ -109,7 +109,7 @@ function softContainMatch(a: string, b: string): boolean {
 }
 
 /**
- * Resolve parse character to project master or mark as new.
+ * Resolve parse character to episode master or mark as new.
  * Match order: id → exact name → alias → soft containment (ambiguous if >1).
  */
 export type ParseBindFlags = {
@@ -128,7 +128,7 @@ export function resolveCharacterLink(
 
   // Explicit episode-only flag — do not soft-match series names.
   // decision=create alone is not enough: models often create despite a series hit;
-  // name/id matching below still links to project masters.
+  // name/id matching below still links to episode masters.
   if (incoming.episode_only) {
     return {
       characterId: incoming.id || newStableId('cep_'),
@@ -564,6 +564,8 @@ export function attachParseRosterToEpisode(opts: {
       identity_baseline: inc.identity_baseline,
       visual_identity: inc.visual_identity,
       voice_manner: inc.voice_manner,
+      voice_preset_id: inc.voice_preset_id,
+      voice_description: inc.voice_description,
       performance_notes: inc.performance_notes,
       identity_sheet: inc.identity_sheet,
       default_look_id: defaultLookId,

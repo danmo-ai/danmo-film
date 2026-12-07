@@ -2,9 +2,9 @@ import type { LongVideoChapterAnalysis, ScriptPipeline } from '@/types';
 
 /** Sole runtime SoR for multi-stage parse. */
 export function resolveScriptPipeline(
-  project: { script_pipeline?: ScriptPipeline },
+  episode: { script_pipeline?: ScriptPipeline },
 ): ScriptPipeline | null {
-  return project.script_pipeline ?? null;
+  return episode.script_pipeline ?? null;
 }
 
 /** Single human approval: the backend completes the workflow only when the
@@ -26,7 +26,7 @@ export function pipelineHasBlockers(pipe: ScriptPipeline | null | undefined): bo
     ...(pipe?.audit_report?.issues ?? []),
     ...(pipe?.story_review?.issues ?? []),
   ];
-  return issues.some((i) => i.severity === 'blocker' && i.status !== 'resolved');
+  return issues.some((i) => i.severity === 'blocker' && i.status !== 'resolved' && i.status !== 'accepted');
 }
 
 /** Summary-only chapter_analysis fields derived from pipeline (no nested pipeline copy). */

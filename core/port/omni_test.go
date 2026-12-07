@@ -31,6 +31,34 @@ func requireValidationError(t *testing.T, req OmniVideoRequest, contains string)
 	}
 }
 
+func TestResolutionForPixelsAndTierValidation(t *testing.T) {
+	capability := controlledVideoTestCapability()
+	capability.SupportedResolutions = []string{"480P", "720P", "1080P"}
+	capability.ResolutionPresets = []OmniResolutionPreset{
+		{Tier: "720P", Landscape: "1248x704", Portrait: "704x1248"},
+	}
+	resolution, aspect, err := capability.ResolutionForPixels("704x1248")
+	if err != nil || resolution != "720P" || aspect != "9:16" {
+		t.Fatalf("ResolutionForPixels = %q/%q, %v", resolution, aspect, err)
+	}
+	if _, _, err := capability.ResolutionForPixels("1920x1080"); err == nil {
+		t.Fatal("unsupported size must fail loud")
+	}
+
+	req := controlledVideoTestRequest(SemanticOmniMultishot)
+	req.CapabilitySnapshot = capability
+	req.Resolution = "720P"
+	req.AspectRatio = "9:16"
+	if err := req.Validate(); err != nil {
+		t.Fatalf("verified tier + portrait aspect must validate: %v", err)
+	}
+	req.AspectRatio = "1:1"
+	requireValidationError(t, req, "only declares 16:9 / 9:16")
+	req.AspectRatio = "9:16"
+	req.Resolution = "999P"
+	requireValidationError(t, req, "not supported by model")
+}
+
 func TestControlledVideoSemanticsAndValidation(t *testing.T) {
 	for _, semantic := range []GenerationSemantic{
 		SemanticOmniMultishot, SemanticReferenceGroup, SemanticAudioDriven,
@@ -60,7 +88,7 @@ func TestControlledVideoSemanticsAndValidation(t *testing.T) {
 
 	req = controlledVideoTestRequest(SemanticVideoExtend)
 	requireValidationError(t, req, "role=source_video")
-	req.References = []OmniReference{{AssetRef: "fas_source_v4", Kind: "video", Role: "source_video"}}
+	req.References = []OmniReference{{AssetRef: "fas_source_1", Kind: "video", Role: "source_video"}}
 	if err := req.Validate(); err != nil {
 		t.Fatalf("explicit source_video should validate: %v", err)
 	}
@@ -106,7 +134,7 @@ func TestControlledVideoReferenceShapeAndGroupLimits(t *testing.T) {
 		req := controlledVideoTestRequest(semantic)
 		req.ShotSpecs = append(req.ShotSpecs, OmniShotSpec{ShotRef: "shot-2", StartSec: 6, EndSec: 10})
 		req.DurationSec = 10
-		requireValidationError(t, req, "exactly one shot")
+		requireValidationError(t, req, "exactly one continuous editorial shot")
 	}
 
 	req := controlledVideoTestRequest(SemanticKeyframedShot)
@@ -139,5 +167,20 @@ func TestControlledVideoCapabilitySnapshotHash(t *testing.T) {
 				t.Fatalf("%s did not change capability snapshot hash", name)
 			}
 		})
+	}
+}
+
+func TestSpatialControlLevelIsExplicit(t *testing.T) {
+	if got := (OmniCapability{ModelID: "a", ReferenceImage: true}).SpatialControlLevel(); got != "L1" {
+		t.Fatalf("image level = %s", got)
+	}
+	if got := (OmniCapability{ModelID: "b", ReferenceVideo: true}).SpatialControlLevel(); got != "L2" {
+		t.Fatalf("video level = %s", got)
+	}
+	if got := (OmniCapability{ModelID: "c", CameraTrajectory: true}).SpatialControlLevel(); got != "L3" {
+		t.Fatalf("trajectory level = %s", got)
+	}
+	if got := (OmniCapability{ModelID: "d"}).SpatialControlLevel(); got != "L0" {
+		t.Fatalf("text level = %s", got)
 	}
 }

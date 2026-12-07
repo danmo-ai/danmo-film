@@ -26,10 +26,7 @@
 
     <dl class="lv-artifact-inspector__metadata">
       <div><dt>kind</dt><dd>{{ resolvedKind || missing }}</dd></div>
-      <div><dt>{{ $tt('video.longVideoArtifactsVersion') }}</dt><dd>{{ resolvedVersion || missing }}</dd></div>
-      <div class="lv-artifact-inspector__metadata-hash"><dt>{{ $tt('video.longVideoArtifactsHash') }}</dt><dd :title="resolvedHash || undefined">{{ resolvedHash || missing }}</dd></div>
       <div><dt>{{ $tt('video.longVideoArtifactsStatus') }}</dt><dd>{{ resolvedStatus || missing }}</dd></div>
-      <div v-if="resolvedRevision != null"><dt>revision</dt><dd>{{ resolvedRevision }}</dd></div>
       <div v-if="resolvedUpdatedAt"><dt>updated_at</dt><dd>{{ resolvedUpdatedAt }}</dd></div>
     </dl>
 
@@ -83,10 +80,7 @@ const props = withDefaults(defineProps<{
   title?: string;
   kind?: string;
   artifactId?: string;
-  version?: string;
-  hash?: string;
   status?: string;
-  revision?: number | null;
   updatedAt?: string;
   data?: unknown;
   collapsible?: boolean;
@@ -97,10 +91,7 @@ const props = withDefaults(defineProps<{
   title: '',
   kind: '',
   artifactId: '',
-  version: '',
-  hash: '',
   status: '',
-  revision: null,
   updatedAt: '',
   collapsible: true,
   defaultOpen: true,
@@ -125,10 +116,7 @@ function refValue(key: string): string {
 
 const resolvedKind = computed(() => clean(props.kind) || clean(props.artifact?.kind) || refValue('kind'));
 const resolvedArtifactId = computed(() => clean(props.artifactId) || clean(props.artifact?.artifactId) || refValue('artifact_id') || clean(props.artifact?.id));
-const resolvedVersion = computed(() => clean(props.version) || clean(props.artifact?.version) || refValue('version'));
-const resolvedHash = computed(() => clean(props.hash) || clean(props.artifact?.hash) || refValue('hash'));
 const resolvedStatus = computed(() => clean(props.status) || clean(props.artifact?.status));
-const resolvedRevision = computed(() => props.revision ?? props.artifact?.revision ?? null);
 const resolvedUpdatedAt = computed(() => clean(props.updatedAt) || clean(props.artifact?.updatedAt));
 const statusTone = computed(() => artifactStatusTone(resolvedStatus.value));
 const resolvedData = computed(() => props.data !== undefined ? props.data : props.artifact?.data !== undefined ? props.artifact.data : props.artifact ?? undefined);
@@ -140,12 +128,12 @@ const jsonText = computed(() => formatArtifactJson(resolvedData.value));
 .lv-artifact-inspector *, .lv-artifact-inspector *::before, .lv-artifact-inspector *::after { box-sizing: border-box; }
 .lv-artifact-inspector__header { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 14px 16px; }
 .lv-artifact-inspector__toggle { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
-.lv-artifact-inspector__chevron { display: inline-grid; place-items: center; flex: 0 0 auto; width: 20px; height: 20px; border-radius: 5px; background: var(--dq-fill-muted-control); color: var(--dq-label-secondary); font-size: 20px; line-height: 1; transform: rotate(0deg); transition: transform 0.16s ease; }
+.lv-artifact-inspector__chevron { display: inline-grid; place-items: center; flex: 0 0 auto; width: 20px; height: 20px; border-radius: var(--film-radius-xs); background: var(--dq-fill-muted-control); color: var(--dq-label-secondary); font-size: var(--film-text-xl); line-height: 1; transform: rotate(0deg); transition: transform 0.16s ease; }
 .lv-artifact-inspector__chevron.is-open { transform: rotate(90deg); }
 .lv-artifact-inspector__title { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
 .lv-artifact-inspector__title strong { overflow: hidden; color: var(--dq-label-primary); font-size: var(--dq-font-size-body); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-.lv-artifact-inspector__title small { overflow: hidden; color: var(--dq-label-tertiary); font-family: var(--dq-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
-.lv-artifact-inspector__status { flex: 0 0 auto; padding: 3px 9px; border-radius: 999px; background: var(--dq-fill-muted-control); color: var(--dq-label-secondary); font-size: var(--dq-font-size-caption); }
+.lv-artifact-inspector__title small { overflow: hidden; color: var(--dq-label-tertiary); font-family: var(--dq-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: var(--film-text-2xs); text-overflow: ellipsis; white-space: nowrap; }
+.lv-artifact-inspector__status { flex: 0 0 auto; padding: 3px 9px; border-radius: var(--film-radius-pill); background: var(--dq-fill-muted-control); color: var(--dq-label-secondary); font-size: var(--dq-font-size-caption); }
 .lv-artifact-inspector__status.is-active { background: var(--dq-accent-tint-strong); color: var(--accent); }
 .lv-artifact-inspector__status.is-review { background: color-mix(in srgb, var(--dq-warning) 12%, transparent); color: var(--dq-warning); }
 .lv-artifact-inspector__status.is-success { background: var(--dq-success-surface); color: var(--dq-success); }
@@ -154,23 +142,23 @@ const jsonText = computed(() => formatArtifactJson(resolvedData.value));
 .lv-artifact-inspector__status.is-stale { background: var(--dq-fill-muted-control); color: var(--dq-label-tertiary); text-decoration: line-through; }
 .lv-artifact-inspector__metadata { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; padding: 0 16px 14px; gap: 10px 16px; }
 .lv-artifact-inspector__metadata div { min-width: 0; }
-.lv-artifact-inspector__metadata dt { margin-bottom: 3px; color: var(--dq-label-tertiary); font-size: 10px; }
-.lv-artifact-inspector__metadata dd { margin: 0; overflow: hidden; color: var(--dq-label-secondary); font-family: var(--dq-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.lv-artifact-inspector__metadata dt { margin-bottom: 3px; color: var(--dq-label-tertiary); font-size: var(--film-text-2xs); }
+.lv-artifact-inspector__metadata dd { margin: 0; overflow: hidden; color: var(--dq-label-secondary); font-family: var(--dq-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: var(--film-text-2xs); text-overflow: ellipsis; white-space: nowrap; }
 .lv-artifact-inspector__body { border-top: 1px solid var(--line); }
 .lv-artifact-inspector__summary { padding: 16px; border-bottom: 1px solid var(--line); }
 .lv-artifact-inspector__section { border-bottom: 1px solid var(--line); }
 .lv-artifact-inspector__section:last-child { border-bottom: 0; }
 .lv-artifact-inspector__section > summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; color: var(--dq-label-secondary); font-size: var(--dq-font-size-caption); font-weight: 600; cursor: pointer; list-style: none; }
 .lv-artifact-inspector__section > summary::-webkit-details-marker { display: none; }
-.lv-artifact-inspector__section > summary::before { content: '›'; display: inline-block; margin-right: 2px; color: var(--dq-label-tertiary); font-size: 16px; transition: transform 0.15s; }
+.lv-artifact-inspector__section > summary::before { content: '›'; display: inline-block; margin-right: 2px; color: var(--dq-label-tertiary); font-size: var(--film-text-lg); transition: transform 0.15s; }
 .lv-artifact-inspector__section[open] > summary::before { transform: rotate(90deg); }
 .lv-artifact-inspector__section > summary > span { flex: 1; }
-.lv-artifact-inspector__section > summary small { color: var(--dq-label-tertiary); font-family: var(--dq-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 10px; font-weight: 400; }
+.lv-artifact-inspector__section > summary small { color: var(--dq-label-tertiary); font-family: var(--dq-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: var(--film-text-2xs); font-weight: 400; }
 .lv-artifact-inspector__section > summary:hover { background: var(--dq-fill-control-hover); }
 .lv-artifact-inspector__section-body { min-width: 0; padding: 0 16px 16px; }
-.lv-artifact-inspector__json { max-height: 52vh; margin: 0; padding: 14px; overflow: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--film-inset); color: var(--dq-label-primary); font-family: var(--dq-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; line-height: 1.55; tab-size: 2; white-space: pre-wrap; overflow-wrap: anywhere; }
-.lv-artifact-inspector__empty { margin: 0; padding: 16px; border: 1px dashed var(--line); border-radius: 9px; color: var(--dq-label-tertiary); font-size: var(--dq-font-size-caption); line-height: 1.5; text-align: center; }
-.lv-artifact-inspector__toggle:focus-visible, .lv-artifact-inspector__section > summary:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: -2px; border-radius: 6px; }
+.lv-artifact-inspector__json { max-height: 52vh; margin: 0; padding: 14px; overflow: auto; border: 1px solid var(--line); border-radius: var(--film-radius-sm); background: var(--film-inset); color: var(--dq-label-primary); font-family: var(--dq-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: var(--film-text-2xs); line-height: 1.55; tab-size: 2; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lv-artifact-inspector__empty { margin: 0; padding: 16px; border: 1px dashed var(--line); border-radius: var(--film-radius-sm); color: var(--dq-label-tertiary); font-size: var(--dq-font-size-caption); line-height: 1.5; text-align: center; }
+.lv-artifact-inspector__toggle:focus-visible, .lv-artifact-inspector__section > summary:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: -2px; border-radius: var(--film-radius-xs); }
 @media (max-width: 700px) {
   .lv-artifact-inspector__metadata { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lv-artifact-inspector__metadata-hash { grid-column: auto; }

@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,18 +13,18 @@ import (
 	"github.com/danmo-ai/danmo-film/core/config"
 	"github.com/danmo-ai/danmo-film/core/port"
 	"github.com/danmo-ai/danmo-film/core/runtimepaths"
-	"github.com/danmo-ai/danmo-film/core/store/sqlite"
 )
 
 type App struct {
 	mu         sync.RWMutex
 	Settings   config.Settings
 	Assets     port.AssetStore
-	Projects   port.ProjectStore
+	Episodes   port.EpisodeStore
 	Series     port.SeriesStore
 	Activity   port.ActivityStore
 	ModelCalls port.ModelCallStore
-	V4         port.V4Store
+	Jobs       port.JobStore
+	Records    port.ProductionStore
 	Gen        port.GenerationProvider
 	LLM        port.LLMProvider
 }
@@ -36,22 +35,34 @@ func (a *App) generation() port.GenerationProvider {
 	return a.Gen
 }
 
+// Generation exposes the live provider for the background job reconciler:
+// Settings changes swap Gen, so callers must resolve it per tick.
+func (a *App) Generation() port.GenerationProvider { return a.generation() }
+
 func (a *App) llm() port.LLMProvider {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.LLM
 }
 
-func (a *App) loggedLLM(projectID, operation string) port.LLMProvider {
+func (a *App) loggedLLM(episodeID, operation string) port.LLMProvider {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return &loggedLLMProvider{inner: a.LLM, app: a, projectID: projectID, operation: operation}
+	return &loggedLLMProvider{inner: a.LLM, app: a, episodeID: episodeID, operation: operation}
 }
 
 func NewRouter(app *App) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery())
+	// Routes that resolve an :episode_id share the production LLM service; give
+	// its log rows the same episode scope as the route.
+	r.Use(func(c *gin.Context) {
+		if episodeID := c.Param("episode_id"); episodeID != "" {
+			c.Request = c.Request.WithContext(withLLMEpisode(c.Request.Context(), episodeID))
+		}
+		c.Next()
+	})
 	r.Use(cors())
 
 	r.GET("/api/system/health", func(c *gin.Context) {
@@ -64,14 +75,16 @@ func NewRouter(app *App) *gin.Engine {
 	})
 	app.registerAssets(r)
 	app.registerGeneration(r)
+	app.registerJobs(r)
 	app.registerProviders(r)
-	app.registerProjects(r)
+	app.registerEpisodes(r)
 	app.registerSeries(r)
 	app.registerNovelAdaptations(r)
 	app.registerProductions(r)
 	app.registerMedia(r)
 	app.registerScriptParse(r)
 	r.GET("/api/model-logs", app.listModelCalls)
+	r.GET("/api/model-logs/runs", app.listModelCallRuns)
 	r.GET("/api/model-logs/:call_id", app.getModelCall)
 	app.registerSettings(r)
 	app.registerMakeSettingsProxy(r)
@@ -108,20 +121,7 @@ func fail(c *gin.Context, status int, err error) {
 }
 
 func failStore(c *gin.Context, err error) {
-	if isRevisionConflict(err) {
-		fail(c, http.StatusConflict, err)
-		return
-	}
-	if errors.Is(err, port.ErrIncompatibleLegacy) {
-		fail(c, http.StatusConflict, err)
-		return
-	}
 	fail(c, http.StatusInternalServerError, err)
-}
-
-func isRevisionConflict(err error) bool {
-	var rev *sqlite.RevisionConflictError
-	return errors.As(err, &rev)
 }
 
 func localeFrom(c *gin.Context, explicit string) string {

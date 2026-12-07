@@ -1,8 +1,9 @@
-// Package artifacts implements Film's content-addressed, per-entity file authority.
 package artifacts
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,70 +11,15 @@ import (
 	"strings"
 )
 
-const SchemaVersion = "film.artifact.v4"
+const SchemaVersion = "film.artifact.production"
 
 var identifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-var versionPattern = regexp.MustCompile(`^v[0-9]{3,}$`)
-
-// Ref is a globally qualified immutable reference, never a UI-owned bare ID.
-type Ref struct {
-	Kind       string `json:"kind"`
-	SeriesID   string `json:"series_id"`
-	ArtifactID string `json:"artifact_id"`
-	Version    string `json:"version"`
-	Hash       string `json:"hash"`
-}
-
-func (r Ref) Validate() error {
-	if err := validID(r.Kind); err != nil {
-		return fmt.Errorf("artifact kind: %w", err)
-	}
-	if err := validID(r.SeriesID); err != nil {
-		return fmt.Errorf("series_id: %w", err)
-	}
-	if err := validID(r.ArtifactID); err != nil {
-		return fmt.Errorf("artifact_id: %w", err)
-	}
-	if !versionPattern.MatchString(r.Version) {
-		return fmt.Errorf("invalid artifact version %q", r.Version)
-	}
-	if !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(r.Hash) {
-		return fmt.Errorf("invalid artifact content hash")
-	}
-	return nil
-}
 
 func validID(value string) error {
 	if !identifierPattern.MatchString(value) || value == "." || value == ".." || strings.Contains(value, "..") {
 		return fmt.Errorf("invalid identifier %q", value)
 	}
 	return nil
-}
-
-// Producer links an artifact to the complete run/call packet, avoiding prompt copies.
-type Producer struct {
-	RunID         string `json:"run_id,omitempty"`
-	CallID        string `json:"call_id,omitempty"`
-	Model         string `json:"model,omitempty"`
-	PromptVersion string `json:"prompt_version,omitempty"`
-}
-
-// Envelope excludes mutable approval, selection, current and workflow state.
-type Envelope struct {
-	SchemaVersion string          `json:"schema_version"`
-	Kind          string          `json:"kind"`
-	ArtifactID    string          `json:"artifact_id"`
-	Version       string          `json:"version"`
-	Parents       []Ref           `json:"parents,omitempty"`
-	SourceRefs    []Ref           `json:"source_refs,omitempty"`
-	Producer      Producer        `json:"producer"`
-	ContentHash   string          `json:"content_hash"`
-	CreatedAt     string          `json:"created_at"`
-	Body          json.RawMessage `json:"body"`
-}
-
-func (e Envelope) Ref(seriesID string) Ref {
-	return Ref{Kind: e.Kind, SeriesID: seriesID, ArtifactID: e.ArtifactID, Version: e.Version, Hash: e.ContentHash}
 }
 
 func canonical(value any) ([]byte, error) {
@@ -87,8 +33,6 @@ func canonical(value any) ([]byte, error) {
 	if err := decoder.Decode(&normalized); err != nil {
 		return nil, err
 	}
-	// encoding/json sorts map keys. Re-marshaling normalized data ensures that
-	// numeric formatting is shared with the decoded file on verification.
 	return json.Marshal(normalized)
 }
 
@@ -119,4 +63,9 @@ func ensureEOF(decoder *json.Decoder) error {
 		return fmt.Errorf("unexpected second JSON value")
 	}
 	return fmt.Errorf("invalid trailing JSON: %w", err)
+}
+
+func sha256Hex(raw []byte) string {
+	digest := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(digest[:])
 }

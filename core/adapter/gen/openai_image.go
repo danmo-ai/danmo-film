@@ -134,7 +134,7 @@ func (p *OpenAIImageProvider) CreateImage(ctx context.Context, body map[string]a
 	return taskEnvelope(tid, "completed", "image", map[string]any{"asset_ids": []string{url}}), nil
 }
 
-// CreateOmniVideo: OpenAI is an image-only peer in v4. Fail loud.
+// CreateOmniVideo: OpenAI is an image-only peer in . Fail loud.
 func (p *OpenAIImageProvider) CreateOmniVideo(_ context.Context, _ port.OmniVideoRequest) (*port.OmniTask, error) {
 	return nil, fmt.Errorf("openai image provider does not implement omni video; configure a Wan 3.0 / LTX 2.5 / MiniMax H3 video profile")
 }

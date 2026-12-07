@@ -220,13 +220,44 @@ func (p *MakeProvider) CreateImage(ctx context.Context, body map[string]any) (ma
 	if req.Mode == port.ImageModeEdit || req.Mode == port.ImageModeInpaint || req.Mode == port.ImageModeI2I {
 		// Make uses edits for conditioned image jobs when available.
 		path = "/api/images/edits"
+		normalized = makeEditBody(normalized, req)
 	}
 	m, _, status, err := p.doJSON(ctx, http.MethodPost, path, normalized)
 	if err != nil && path == "/api/images/edits" && status == 404 {
 		// Older Make builds may lack /edits — fall back to generations with mode set.
-		m, _, _, err = p.doJSON(ctx, http.MethodPost, "/api/images/generations", normalized)
+		_, genReq, _ := NormalizeImageBody(body)
+		m, _, _, err = p.doJSON(ctx, http.MethodPost, "/api/images/generations", makeGenerationBody(normalized, genReq))
 	}
 	return m, err
+}
+
+// makeEditBody translates Film's generic image contract into Make's edits
+// contract. Make names the img2img family "rewrite" and takes the init image as
+// `source_asset_id`; a single reference image is that init image. Multiple
+// references stay untouched so Make fails loud instead of silently dropping
+// conditioning.
+func makeEditBody(body map[string]any, req port.ImageRequest) map[string]any {
+	out := cloneMap(body)
+	if strVal(out["operation"]) == "" {
+		out["operation"] = "rewrite"
+	}
+	if strVal(out["source_asset_id"]) == "" {
+		if refs := filterNonEmptyURLs(req.ReferenceImages); len(refs) == 1 {
+			out["source_asset_id"] = refs[0]
+			delete(out, "reference_asset_ids")
+			delete(out, "reference_images")
+		}
+	}
+	return out
+}
+
+// makeGenerationBody restores the mode a generation endpoint expects when the
+// edits endpoint is unavailable.
+func makeGenerationBody(body map[string]any, req port.ImageRequest) map[string]any {
+	out := cloneMap(body)
+	delete(out, "operation")
+	out["mode"] = string(req.Mode)
+	return out
 }
 
 // CreateOmniVideo submits a typed ShotGroup job to Make's LTX 2.5 family.
@@ -272,7 +303,20 @@ func (p *MakeProvider) CreateOmniVideo(ctx context.Context, req port.OmniVideoRe
 		prompt += "\nAvoid: " + np
 	}
 	body := map[string]any{"model": model, "prompt": prompt}
-	if size := makeVideoSize(req.Resolution); size != "" {
+	size := ""
+	if req.Resolution != "" || req.AspectRatio != "" {
+		res := strings.TrimSpace(req.Resolution)
+		if res == "" {
+			res = "720P"
+		}
+		if resolved, err := req.CapabilitySnapshot.ResolveResolutionPixels(res, req.AspectRatio); err == nil {
+			size = resolved
+		}
+	}
+	if size == "" {
+		size = makeVideoSize(req.Resolution)
+	}
+	if size != "" {
 		body["size"] = size
 	}
 	fps := int(math.Round(req.FPS))
@@ -286,7 +330,7 @@ func (p *MakeProvider) CreateOmniVideo(ctx context.Context, req port.OmniVideoRe
 		if frames < 9 {
 			frames = 9
 		}
-		frames = ((frames - 1) / 8) * 8 + 1
+		frames = ((frames-1)/8)*8 + 1
 		body["num_frames"] = frames
 	}
 	path := "/api/videos/generations"

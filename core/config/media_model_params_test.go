@@ -11,9 +11,21 @@ func TestSeedOmniCapabilitiesRoundTrip(t *testing.T) {
 	if !wan.OmniMultishot || !wan.ReferenceGroup || !wan.NativeAudio || wan.MaxGroupDuration != 30 {
 		t.Fatalf("wan3.0-video: %+v", wan)
 	}
+	if len(wan.ResolutionPresets) != 3 || wan.ResolutionPresets[1].Landscape != "1280x720" || wan.ResolutionPresets[1].Portrait != "720x1280" {
+		t.Fatalf("wan3.0-video resolution presets: %+v", wan.ResolutionPresets)
+	}
 	h3 := seed["MiniMax-H3"]
 	if h3.OmniMultishot || h3.AudioDriven || !h3.ReferenceGroup || !h3.NativeAudio {
 		t.Fatalf("MiniMax-H3: %+v", h3)
+	}
+	if len(h3.ResolutionPresets) != 3 || h3.ResolutionPresets[2].Tier != "2K" || h3.ResolutionPresets[2].Landscape != "2560x1440" {
+		t.Fatalf("MiniMax-H3 resolution presets: %+v", h3.ResolutionPresets)
+	}
+	if got := seed["MiniMax-H3-Max"]; len(got.ResolutionPresets) != 2 || got.ResolutionPresets[1].Tier != "768P" {
+		t.Fatalf("MiniMax-H3-Max presets must follow 480P/768P: %+v", got.ResolutionPresets)
+	}
+	if got := seed["doubao-seedance-1-0-pro-250528"]; got.ResolutionPresets[1].Landscape != "1248x704" {
+		t.Fatalf("seedance presets must follow the vendor pixel table: %+v", got.ResolutionPresets)
 	}
 	ltx := seed["ltx-2-5-fast"]
 	if !ltx.OmniMultishot || !ltx.AudioDriven || ltx.ReferenceGroup || ltx.MaxGroupDuration != 20 {
@@ -31,6 +43,23 @@ func TestSeedOmniCapabilitiesRoundTrip(t *testing.T) {
 	}
 	if got := parsed["ltx-2-5-fast"]; !got.AudioDriven || len(got.FPS) != 4 || len(got.SupportedResolutions) == 0 {
 		t.Fatalf("round-trip ltx: %+v", got)
+	}
+	if got := parsed["ltx-2-5-fast"]; len(got.ResolutionPresets) != 4 || got.ResolutionPresets[3].Tier != "4K" {
+		t.Fatalf("round-trip ltx resolution presets: %+v", got.ResolutionPresets)
+	}
+}
+
+func TestHydrateFillsMissingResolutionPresets(t *testing.T) {
+	seedAny := OmniCapabilityToAny(map[string]OmniCapabilityRow{
+		"wan3.0-video": SeedOmniCapabilities()["wan3.0-video"],
+	})
+	delete(seedAny["wan3.0-video"].(map[string]any), "resolution_presets")
+	s := Hydrate(Settings{
+		"providers": map[string]any{"video_model_params": seedAny},
+	})
+	got := OmniCapabilityMap(s)["wan3.0-video"]
+	if len(got.ResolutionPresets) != 3 || got.ResolutionPresets[0].Tier != "480P" {
+		t.Fatalf("legacy capability row must gain built-in resolution presets: %+v", got.ResolutionPresets)
 	}
 }
 
@@ -55,7 +84,7 @@ func TestHydrateDropsLegacyVideoCatalog(t *testing.T) {
 	s := Hydrate(Settings{
 		"providers": map[string]any{
 			"video_model_params": map[string]any{
-				"wan2.7-i2v": map[string]any{"modes": []any{"t2v", "i2v"}, "protocol": "dashscope_media"},
+				"wan2.7-i2v":       map[string]any{"modes": []any{"t2v", "i2v"}, "protocol": "dashscope_media"},
 				"seedance-1.5-pro": map[string]any{"modes": []any{"i2v"}},
 			},
 		},
@@ -68,7 +97,7 @@ func TestHydrateDropsLegacyVideoCatalog(t *testing.T) {
 		t.Fatal("legacy seedance catalog must be hard-cut")
 	}
 	if !vid["wan3.0-video"].OmniMultishot {
-		t.Fatal("v4 seeds must still be present")
+		t.Fatal("seeds must still be present")
 	}
 }
 

@@ -113,7 +113,7 @@ func (s *ProductionService) RunMediaSemanticReview(ctx context.Context, llm port
 	if err != nil {
 		return nil, err
 	}
-	row, err := s.V4.GetAggregate(port.AggShotGroup, agg.ID+"_group_"+groupID)
+	row, err := s.Records.GetAggregate(port.AggShotGroup, agg.ID+"_group_"+groupID)
 	if err != nil || row == nil {
 		return nil, fmt.Errorf("shot group %s not found", groupID)
 	}
@@ -132,13 +132,25 @@ func (s *ProductionService) RunMediaSemanticReview(ctx context.Context, llm port
 
 	var cells []sheetCell
 	var clauses []string
+	guideID := stateText(row.State["guide_video_asset_ref"])
+	var guidePath string
+	if guideID != "" {
+		guide, err := s.Assets.Get(guideID)
+		if err != nil || guide == nil || guide.Kind != "video" {
+			return nil, fmt.Errorf("guide video %s is missing or not video", guideID)
+		}
+		guidePath, err = s.Assets.ResolvePath(guideID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for _, card := range cards {
 		clauses = append(clauses, card.AcceptanceCriteria...)
 		takeID := card.TakeID
 		assetID := card.AssetID
 		if assetID == "" {
-			if takeAgg, getErr := s.V4.GetAggregate(port.AggMediaTake, takeID); getErr == nil && takeAgg != nil {
-				assetID = asStringV4(takeAgg.State["asset_id"])
+			if takeAgg, getErr := s.Records.GetAggregate(port.AggMediaTake, takeID); getErr == nil && takeAgg != nil {
+				assetID = stateText(takeAgg.State["asset_id"])
 			}
 		}
 		asset, err := s.Assets.Get(assetID)
@@ -150,9 +162,9 @@ func (s *ProductionService) RunMediaSemanticReview(ctx context.Context, llm port
 			return nil, err
 		}
 		if asset.Kind == "video" {
-			duration := asFloatV4(asset.Metadata["duration_sec"])
+			duration := stateFloat(asset.Metadata["duration_sec"])
 			if duration <= 0 {
-				duration = asFloatV4(row.State["duration_sec"])
+				duration = stateFloat(row.State["duration_sec"])
 			}
 			if duration <= 0 {
 				return nil, fmt.Errorf("take %s has no probeable duration", takeID)
@@ -164,6 +176,13 @@ func (s *ProductionService) RunMediaSemanticReview(ctx context.Context, llm port
 					return nil, err
 				}
 				cells = append(cells, sheetCell{label: fmt.Sprintf("take %s frame @%.2fs (%.0f%%)", takeID, sec, frac*100), path: frame})
+				if guidePath != "" {
+					guideFrame, err := extractReviewFrame(dir, guidePath, sec, fmt.Sprintf("%s_guide_%.0f.png", takeID, frac*100))
+					if err != nil {
+						return nil, err
+					}
+					cells = append(cells, sheetCell{label: fmt.Sprintf("guide reference @%.2fs (%.0f%%)", sec, frac*100), path: guideFrame})
+				}
 			}
 		} else {
 			cell, err := scaleReviewImage(dir, path, takeID+".png")
@@ -175,8 +194,14 @@ func (s *ProductionService) RunMediaSemanticReview(ctx context.Context, llm port
 	}
 	// Shot-level acceptance and continuity context from the locked direction.
 	var dialogue []string
-	for _, shotID := range asStringsV4(row.State["shot_ids"]) {
+	for _, shotID := range stateStrings(row.State["shot_ids"]) {
 		if sh := shotByID(pipe, shotID); sh != nil {
+			if sh.Spatial != nil {
+				clauses = append(clauses, fmt.Sprintf("spatial: SceneSpace %s, camera %s at %s looking at %s; compare subject positions, facing, camera path and entry/exit against the guide at matching times", sh.Spatial.SpaceID, sh.Spatial.Camera.CameraID, sh.Spatial.Camera.StationName, sh.Spatial.Camera.TargetName))
+			}
+			if sh.Blocking != nil && sh.Blocking.AxisDescription != "" {
+				clauses = append(clauses, "axis: "+sh.Blocking.AxisDescription)
+			}
 			if sh.ExecutionIR != nil {
 				clauses = append(clauses, sh.ExecutionIR.Acceptance...)
 				if sh.ExecutionIR.ContinuityNotes != "" {
@@ -267,7 +292,7 @@ func (s *ProductionService) RunMediaSemanticReview(ctx context.Context, llm port
 		}
 		for i := range card.Checks {
 			check := &card.Checks[i]
-			if check.Kind == "semantic_acceptance" || check.Kind == "semantic_acceptance_clause" {
+			if check.Kind == "semantic_acceptance" || check.Kind == "semantic_acceptance_clause" || check.Kind == "spatial_continuity" {
 				check.Status = verdict.ContentStatus
 				if verdict.ContentStatus == "failed" {
 					check.Detail = firstNonEmpty(check.Detail, "semantic review failed")
@@ -280,35 +305,41 @@ func (s *ProductionService) RunMediaSemanticReview(ctx context.Context, llm port
 				technicalOK = false
 			}
 		}
-		card.NeedsHuman = hasBlocker || strings.EqualFold(card.QualityTier, "A") || !technicalOK
-		card.AutoAcceptEligible = technicalOK && card.ContentStatus == "passed" && !strings.EqualFold(card.QualityTier, "A")
+		spatialPassed := false
+		for _, check := range card.Checks {
+			if check.Kind == "spatial_continuity" && check.Status == "passed" {
+				spatialPassed = true
+			}
+		}
+		card.NeedsHuman = hasBlocker || strings.EqualFold(card.QualityTier, "A") || !technicalOK || !spatialPassed
+		card.AutoAcceptEligible = technicalOK && spatialPassed && card.ContentStatus == "passed" && !strings.EqualFold(card.QualityTier, "A")
 		rawCard, _ := json.Marshal(card)
 		var value map[string]any
 		_ = json.Unmarshal(rawCard, &value)
 		updatedCards = append(updatedCards, value)
-		if takeAgg, getErr := s.V4.GetAggregate(port.AggMediaTake, card.TakeID); getErr == nil && takeAgg != nil {
+		if takeAgg, getErr := s.Records.GetAggregate(port.AggMediaTake, card.TakeID); getErr == nil && takeAgg != nil {
 			takeState := cloneState(takeAgg.State)
 			takeState["qa_card"] = value
-			if _, updateErr := s.V4.UpdateAggregate(port.AggMediaTake, takeAgg.ID, takeAgg.Revision, "", takeState, "", ""); updateErr != nil {
+			if _, updateErr := s.Records.UpdateAggregate(port.AggMediaTake, takeAgg.ID, "", takeState); updateErr != nil {
 				return nil, updateErr
 			}
 		}
 	}
-	packet := buildMediaReviewPacket(groupID, pipe.VersionID, updatedCards, findings, asIntV4(row.State["repair_round"]))
-	fresh, err := s.V4.GetAggregate(port.AggShotGroup, row.ID)
+	packet := buildMediaReviewPacket(groupID, pipe.VersionID, updatedCards, findings, stateInt(row.State["repair_round"]))
+	fresh, err := s.Records.GetAggregate(port.AggShotGroup, row.ID)
 	if err != nil || fresh == nil {
 		return nil, fmt.Errorf("shot group aggregate lost")
 	}
 	state := cloneState(fresh.State)
 	state["qa_cards"] = updatedCards
 	state["media_review"] = packet
-	if _, err := s.V4.UpdateAggregate(port.AggShotGroup, fresh.ID, fresh.Revision, "", state, "", ""); err != nil {
+	if _, err := s.Records.UpdateAggregate(port.AggShotGroup, fresh.ID, "", state); err != nil {
 		return nil, err
 	}
 	return packet, nil
 }
 
-func groupQACards(row *port.V4Aggregate) []MediaQACard {
+func groupQACards(row *port.ProductionRecord) []MediaQACard {
 	rawCards, _ := row.State["qa_cards"].([]any)
 	cards := make([]MediaQACard, 0, len(rawCards))
 	for _, raw := range rawCards {
@@ -327,7 +358,7 @@ func groupQACards(row *port.V4Aggregate) []MediaQACard {
 
 func buildMediaReviewPacket(groupID, version string, cards []map[string]any, findings []RepairTarget, repairRound int) *ReviewPacket {
 	body, _ := json.Marshal(map[string]any{"qa_cards": cards, "findings": findings})
-	hash := hashTextV4(string(body))
+	hash := sha256Text(string(body))
 	packet := &ReviewPacket{
 		PacketID: "review_media_" + groupID, ArtifactKind: "shot_group_media", ArtifactID: groupID,
 		Version: version, ContentHash: hash, Reviewed: true, ReviewedHash: hash,
@@ -354,15 +385,15 @@ func (s *ProductionService) ReviewAndSelectGroupMedia(ctx context.Context, episo
 	}
 	repairRound := 0
 	if packet.Status == ArtifactNeedsHuman {
-		agg, err := s.V4.GetAggregate(port.AggProductionPipeline, "prod_"+episodeID)
+		agg, err := s.Records.GetAggregate(port.AggProductionPipeline, "prod_"+episodeID)
 		if err != nil || agg == nil {
 			return nil, fmt.Errorf("episode %s has no production", episodeID)
 		}
-		row, err := s.V4.GetAggregate(port.AggShotGroup, agg.ID+"_group_"+groupID)
+		row, err := s.Records.GetAggregate(port.AggShotGroup, agg.ID+"_group_"+groupID)
 		if err != nil || row == nil {
 			return nil, fmt.Errorf("shot group %s not found", groupID)
 		}
-		if asIntV4(row.State["repair_round"]) == 0 && gen != nil {
+		if stateInt(row.State["repair_round"]) == 0 && gen != nil {
 			var notes []string
 			for _, f := range packet.Findings {
 				if f.Severity == "blocker" || f.Severity == "major" {
@@ -380,13 +411,13 @@ func (s *ProductionService) ReviewAndSelectGroupMedia(ctx context.Context, episo
 			if _, err := s.IngestGroupTake(ctx, episodeID, groupID, gen, s.Assets); err != nil {
 				return nil, fmt.Errorf("repair ingest: %w", err)
 			}
-			fresh, err := s.V4.GetAggregate(port.AggShotGroup, agg.ID+"_group_"+groupID)
+			fresh, err := s.Records.GetAggregate(port.AggShotGroup, agg.ID+"_group_"+groupID)
 			if err != nil || fresh == nil {
 				return nil, fmt.Errorf("shot group aggregate lost")
 			}
 			state := cloneState(fresh.State)
 			state["repair_round"] = 1
-			if _, err := s.V4.UpdateAggregate(port.AggShotGroup, fresh.ID, fresh.Revision, "", state, "", ""); err != nil {
+			if _, err := s.Records.UpdateAggregate(port.AggShotGroup, fresh.ID, "", state); err != nil {
 				return nil, err
 			}
 			repairRound = 1
@@ -397,11 +428,11 @@ func (s *ProductionService) ReviewAndSelectGroupMedia(ctx context.Context, episo
 		}
 	}
 	// Automatic adoption: first eligible B/C take, idempotent on accepted groups.
-	agg, err := s.V4.GetAggregate(port.AggProductionPipeline, "prod_"+episodeID)
+	agg, err := s.Records.GetAggregate(port.AggProductionPipeline, "prod_"+episodeID)
 	if err != nil || agg == nil {
 		return nil, fmt.Errorf("episode %s has no production", episodeID)
 	}
-	row, err := s.V4.GetAggregate(port.AggShotGroup, agg.ID+"_group_"+groupID)
+	row, err := s.Records.GetAggregate(port.AggShotGroup, agg.ID+"_group_"+groupID)
 	if err != nil || row == nil {
 		return nil, fmt.Errorf("shot group %s not found", groupID)
 	}

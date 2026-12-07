@@ -1,19 +1,22 @@
 import type {
   LongVideoCharacter,
-  LongVideoProjectState,
+  LongVideoEpisodeState,
+  LongVideoProp,
   LongVideoScene,
   LongVideoShotState,
+  Job,
   ScriptPipeline,
+  ProductionEntityInput,
   ProductionReferenceBinding,
   ProductionReviewPacket,
-  Task,
 } from '@/types';
-import type { LongVideoProjectActivityItem, ScriptParsePipelineResult } from './api';
+import type { LongVideoEpisodeActivityItem, ScriptParsePipelineResult } from './api';
 import { api } from './api';
-import { mergeParsedShotsWithPrevious } from './longVideoProject';
+import { identityFrontAssetId, mergeParsedShotsWithPrevious } from './longVideoEpisode';
 
-export type FilmTaskKind = 'generation' | 'parse' | 'review';
-export type FilmTaskSection = 'needsAction' | 'running' | 'closed';
+export type FilmTaskKind = 'generation' | 'parse' | 'previz' | 'review';
+/** `needsAction` only ever appears on confirmations rendered outside the task center. */
+export type FilmTaskSection = 'running' | 'closed' | 'needsAction';
 
 export interface FilmTaskReviewFinding {
   id: string;
@@ -55,7 +58,7 @@ export function filmTaskReviewFindings(pipe: ScriptPipeline | null | undefined):
   ];
   for (const findings of reports) {
     for (const finding of findings) {
-      if (finding.status === 'resolved') continue;
+      if (finding.status === 'resolved' || finding.status === 'accepted') continue;
       const id = 'finding_id' in finding
         ? finding.finding_id
         : ('issue_id' in finding ? finding.issue_id : '') || finding.problem;
@@ -72,6 +75,11 @@ export function filmTaskReviewFindings(pipe: ScriptPipeline | null | undefined):
 
 export function filmTaskShotReviewRows(pipe: ScriptPipeline | null | undefined): FilmTaskShotReviewRow[] {
   const packs = new Map((pipe?.generation_packages ?? []).map((pack) => [pack.shot_id, pack]));
+  const castNames = new Map(
+    (pipe?.entity_registry?.characters ?? [])
+      .filter((character) => character.character_id)
+      .map((character) => [character.character_id, character.name]),
+  );
   return (pipe?.shot_list ?? []).map((shot) => {
     const pack = packs.get(shot.shot_id);
     const emptyOk = /empty|establishing|空镜/i.test(
@@ -80,7 +88,7 @@ export function filmTaskShotReviewRows(pipe: ScriptPipeline | null | undefined):
     return {
       shotId: shot.shot_id,
       purpose: shot.narrative_purpose || shot.visual_action || shot.basis || '—',
-      cast: (shot.cast_bindings ?? []).map((binding) => binding.name || binding.character_id).filter(Boolean).join('、')
+      cast: (shot.cast_bindings ?? []).map((binding) => binding.name || castNames.get(binding.character_id) || binding.character_id).filter(Boolean).join('、')
         || (shot.characters_on_screen ?? []).join('、') || '—',
       dialogue: shot.dialogue
         || (shot.dialogue_lines ?? []).map((line) => line.text).filter(Boolean).join(' / ') || '—',
@@ -115,153 +123,106 @@ export interface FilmTaskItem {
   title: string;
   subtitle: string;
   summary: string;
-  projectId: string;
-  projectTitle: string;
+  episodeId: string;
+  episodeTitle: string;
   time: string;
   progress?: number;
   error?: string;
-  task?: Task & { created_at?: string; completed_at?: string; error_message?: string; error?: string };
+  job?: Job;
   parseRunId?: string;
   reviewPacket?: ProductionReviewPacket;
   pipeline?: ScriptPipeline;
-  projectState?: LongVideoProjectState;
+  episodeState?: LongVideoEpisodeState;
 }
 
 function isLiveStatus(status: string): boolean {
   return status === 'running' || status === 'queued';
 }
 
-/** Waiting for author: the single blueprint review, rejected results, or failures. */
-function reviewSectionOf(pipe: ScriptPipeline): FilmTaskSection {
-  const status = pipe.workflow.status;
-  if (status === 'awaiting_review' || status === 'rejected') return 'needsAction';
-  if (status === 'running' || status === 'queued' || status === 'repairing') return 'running';
-  if (status === 'failed') return 'needsAction';
-  return 'closed';
-}
-
-/** Build Film task timeline items (Novel-style needsAction / running / closed). */
+/**
+ * Build the Task Center list from `film_jobs` only.
+ *
+ * Human decisions (blueprint review, take acceptance) intentionally live on the
+ * series/episode pages, not here — see `longVideoConfirmations.ts`.
+ */
 export function buildFilmTaskItems(input: {
-  generationTasks: Array<Task & { created_at?: string; completed_at?: string; error_message?: string; error?: string }>;
-  activities: Record<string, LongVideoProjectActivityItem[]>;
-  projectStates: Record<string, LongVideoProjectState>;
-  projectTitle: (projectId: string) => string;
-  labels: {
-    parseKind: string;
-    blueprintReview: string;
-    needBlueprint: string;
-    reviewDone: string;
-  };
-  liveProgress?: Record<string, { progress?: number }>;
+  jobs: Job[];
+  episodeTitle: (episodeId: string) => string;
+  liveProgress?: Record<string, number>;
 }): FilmTaskItem[] {
   const out: FilmTaskItem[] = [];
-
-  for (const task of input.generationTasks) {
-    const projectId = projectTaskOwnerId(task);
-    const live = input.liveProgress?.[task.id];
-    const status = task.status;
+  for (const job of input.jobs) {
+    const episodeId = job.episode_id ?? '';
+    const target = job.target ?? {};
+    const request = job.request ?? {};
+    const label = jobTitle(job, target, request);
+    const live = input.liveProgress?.[job.id];
     out.push({
-      id: `generation:${task.id}`,
-      kind: 'generation',
-      section: isLiveStatus(status) ? 'running' : 'closed',
-      status,
-      title: String(task.params?.title || task.params?.prompt || task.params?.model || task.kind),
-      subtitle: String(task.params?.model || task.kind),
-      summary: String(task.params?.prompt || task.params?.title || task.kind),
-      projectId,
-      projectTitle: input.projectTitle(projectId),
-      time: task.completed_at || task.created_at || '',
-      progress: live?.progress ?? task.progress,
-      error: task.error_message || task.error,
-      task,
+      id: `job:${job.id}`,
+      kind: job.kind === 'parse' ? 'parse' : job.kind === 'previz' ? 'previz' : 'generation',
+      section: isLiveStatus(job.status) ? 'running' : 'closed',
+      status: job.status,
+      title: label,
+      subtitle: job.model_profile || job.kind,
+      summary: job.error || label,
+      episodeId,
+      episodeTitle: job.episode_title || input.episodeTitle(episodeId),
+      time: job.finished_at || job.started_at || job.created_at,
+      progress: typeof live === 'number' ? live : job.progress,
+      error: job.error || '',
+      job,
+      parseRunId: typeof job.result?.parse_run_id === 'string'
+        ? job.result.parse_run_id
+        : (typeof target.parse_run_id === 'string' ? target.parse_run_id : undefined),
     });
   }
-
-  for (const [projectId, items] of Object.entries(input.activities)) {
-    const groups = new Map<string, LongVideoProjectActivityItem[]>();
-    for (const item of items) {
-      if (!item.parse_run_id) continue;
-      const rows = groups.get(item.parse_run_id) ?? [];
-      rows.push(item);
-      groups.set(item.parse_run_id, rows);
-    }
-    for (const [parseRunId, rows] of groups) {
-      rows.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-      const latest = rows[0];
-      const failed = rows.find((row) => row.event_type === 'parse_failed');
-      const completed = rows.find((row) => row.event_type === 'parse_completed');
-      const latestAt = Date.parse(String(latest.created_at || '')) || 0;
-      const staleIncomplete = !failed && !completed && latestAt > 0 && (Date.now() - latestAt) > 3 * 60 * 1000;
-      const status = failed ? 'failed' : completed ? 'completed' : staleIncomplete ? 'failed' : 'running';
-      out.push({
-        id: `parse:${projectId}:${parseRunId}`,
-        kind: 'parse',
-        section: status === 'running' ? 'running' : 'closed',
-        status,
-        title: `${input.labels.parseKind} · ${input.projectTitle(projectId)}`,
-        subtitle: latest.summary || parseRunId,
-        summary: latest.summary || parseRunId,
-        projectId,
-        projectTitle: input.projectTitle(projectId),
-        time: latest.created_at,
-        error: String(failed?.detail?.error ?? ''),
-        parseRunId,
-      });
-    }
-  }
-
-  for (const [projectId, state] of Object.entries(input.projectStates)) {
-    const pipe = state.script_pipeline;
-    if (!pipe) continue;
-    const section = reviewSectionOf(pipe);
-    const pending = section === 'needsAction';
-    out.push({
-      id: `review:${projectId}:blueprint`,
-      kind: 'review',
-      section,
-      status: pending
-        ? (pipe.workflow.status === 'awaiting_review' || pipe.workflow.status === 'rejected'
-          ? pipe.workflow.status
-          : 'awaiting_review')
-        : (pipe.workflow.status === 'completed' ? 'completed' : pipe.workflow.status || 'completed'),
-      title: input.labels.blueprintReview,
-      subtitle: input.projectTitle(projectId),
-      summary: pending ? input.labels.needBlueprint : input.labels.reviewDone,
-      projectId,
-      projectTitle: input.projectTitle(projectId),
-      time: pipe.stage_runs?.slice(-1)[0]?.finished_at
-        || pipe.stage_runs?.slice(-1)[0]?.started_at
-        || '',
-      pipeline: pipe,
-      projectState: state,
-      error: pipe.workflow.error || '',
-    });
-  }
-
   return out.sort((a, b) => {
     if (a.section !== b.section) {
-      const order = { needsAction: 0, running: 1, closed: 2 };
-      return order[a.section] - order[b.section];
+      return a.section === 'running' ? -1 : 1;
     }
-    if (a.section === 'needsAction') return String(a.time).localeCompare(String(b.time));
+    if (a.section === 'running') return String(a.time).localeCompare(String(b.time));
     return String(b.time).localeCompare(String(a.time));
   });
 }
 
+function jobTitle(job: Job, target: Record<string, unknown>, request: Record<string, unknown>): string {
+  const prompt = typeof request.prompt === 'string' ? request.prompt.trim() : '';
+  if (prompt) return prompt.slice(0, 80);
+  const entity = firstText(
+    target.cast_character_id, target.scene_id, target.prop_id,
+    target.long_video_shot_id, target.group_id,
+  );
+  const phase = job.phase || (typeof target.long_video_phase === 'string' ? target.long_video_phase : '');
+  const parts = [job.kind, phase, entity].filter(Boolean);
+  return parts.join(' · ') || job.id;
+}
+
+function firstText(...values: unknown[]): string {
+  for (const value of values) {
+    const text = String(value ?? '').trim();
+    if (text && text !== '<nil>') return text;
+  }
+  return '';
+}
+
 export function filmTaskSections(items: FilmTaskItem[]) {
   return {
-    needsAction: items.filter((item) => item.section === 'needsAction'),
     running: items.filter((item) => item.section === 'running'),
     closed: items.filter((item) => item.section === 'closed'),
   };
 }
 
-export function projectReferenceBinding(
+export function episodeReferenceBinding(
   character?: LongVideoCharacter,
   lookId?: string,
 ): ProductionReferenceBinding | null {
-  const assetId = character?.looks.find((look) => look.id === lookId)?.wardrobe_ref_asset_id?.trim();
-  if (!character?.id || !lookId || !assetId) return null;
+  if (!character?.id || !lookId) return null;
+  const look = character.looks.find((item) => item.id === lookId);
+  // Prefer the bound wardrobe ref; otherwise use the identity front as the
+  // character reference. An empty asset id is sent explicitly so a removed
+  // wardrobe ref clears the previous production binding instead of keeping a
+  // stale image from another look.
+  const assetId = look?.wardrobe_ref_asset_id?.trim() || identityFrontAssetId(character) || '';
   return { entity_kind: 'character', entity_id: character.id, asset_id: assetId, asset_kind: 'image', role: 'look', note: lookId };
 }
 
@@ -269,9 +230,26 @@ export function sceneReferenceBinding(
   scene?: LongVideoScene,
   lookId?: string,
 ): ProductionReferenceBinding | null {
-  const assetId = scene?.looks.find((look) => look.id === lookId)?.reference_asset_id?.trim();
-  if (!scene?.id || !lookId || !assetId) return null;
-  return { entity_kind: 'location', entity_id: scene.id, asset_id: assetId, asset_kind: 'image', role: 'location', note: lookId };
+  const look = scene?.looks.find((item) => item.id === lookId);
+  if (!scene?.id || !lookId || !look) return null;
+  return {
+    entity_kind: 'location', entity_id: scene.id,
+    asset_id: look.reference_asset_id?.trim() || undefined,
+    asset_kind: 'image', role: 'location', note: lookId,
+    name: scene.name.trim(), description: look.body.trim(),
+  };
+}
+
+export function propReferenceBinding(
+  prop?: LongVideoProp,
+): ProductionReferenceBinding | null {
+  if (!prop?.id) return null;
+  return {
+    entity_kind: 'prop', entity_id: prop.id,
+    asset_id: prop.reference_asset_id?.trim() || undefined,
+    asset_kind: 'image', role: 'entity',
+    name: prop.name.trim(), description: prop.description?.trim() ?? '',
+  };
 }
 
 export async function bindEpisodeLookReferences(
@@ -279,47 +257,70 @@ export async function bindEpisodeLookReferences(
   characters: LongVideoCharacter[],
   scenes: LongVideoScene[],
   pipe?: ScriptPipeline | null,
+  props: LongVideoProp[] = [],
 ): Promise<void> {
   const castLooks = (pipe?.shot_list ?? []).flatMap((shot) => shot.cast_bindings ?? []);
   const locationLooks = [...new Set(
     (pipe?.shot_list ?? []).map((shot) => `${shot.location_id ?? ''}|${shot.location_look_id ?? ''}`),
   )].filter((key) => key !== '|');
+  const propIds = new Set((pipe?.shot_list ?? []).flatMap((shot) => shot.prop_ids ?? []));
+  // Character image bindings stay on the existing reference endpoint; only
+  // scene/prop inputs use the optional-image contract.
   const bindings = [
-    ...castLooks.map((row) => projectReferenceBinding(
+    ...castLooks.map((row) => episodeReferenceBinding(
       characters.find((ch) => ch.id === row.character_id), row.look_id,
     )),
-    ...locationLooks.map((key) => {
-      const [id, lookId] = key.split('|');
-      return sceneReferenceBinding(scenes.find((scene) => scene.id === id), lookId);
-    }),
   ].filter((binding): binding is ProductionReferenceBinding => Boolean(binding));
-  // Production reference aggregates are episode-scoped decisions, separate from
-  // the editable cast cache. Persist them before compiling a paid video job.
-  await Promise.all(bindings.map((binding) => api.production.bindReference(episodeId, binding)));
-}
-
-export function applyShotsApprovalToProject(
-  project: LongVideoProjectState,
-  result: ScriptParsePipelineResult,
-): LongVideoProjectState {
-  return {
-    ...project,
-    script_pipeline: result.script_pipeline,
-    episode_exit: result.script_pipeline.episode_exit ?? project.episode_exit,
-    shots: Array.isArray(result.shots)
-      ? mergeParsedShotsWithPrevious(project.shots ?? [], result.shots as LongVideoShotState[])
-      : project.shots,
+  // Scene/prop descriptions and optional images are production inputs. They are
+  // pushed in shot order, so the same entity is synced at most once per call.
+  const syncedInputs = new Set<string>();
+  const entityInputs: ProductionEntityInput[] = [];
+  const pushInput = (input: ProductionEntityInput) => {
+    const key = `${input.entity_kind}/${input.entity_id}/${input.look_id ?? ''}`;
+    if (syncedInputs.has(key)) return;
+    syncedInputs.add(key);
+    entityInputs.push(input);
   };
+  for (const key of locationLooks) {
+    const [id, lookId] = key.split('|');
+    const scene = scenes.find((item) => item.id === id);
+    const look = scene?.looks.find((item) => item.id === lookId);
+    if (!scene || !look) continue;
+    pushInput({
+      entity_kind: 'location', entity_id: id, look_id: lookId,
+      name: scene.name.trim(), description: look.body.trim(),
+      asset_id: look.reference_asset_id?.trim() || undefined,
+    });
+  }
+  for (const prop of props) {
+    if (!propIds.has(prop.id)) continue;
+    pushInput({
+      entity_kind: 'prop', entity_id: prop.id,
+      name: prop.name.trim(), description: prop.description?.trim() ?? '',
+      asset_id: prop.reference_asset_id?.trim() || undefined,
+    });
+  }
+  // Empty asset_id intentionally switches a scene/prop back to text-only mode.
+  // Artifact publication is file-backed; serialize bindings so concurrent
+  // temp-file writes cannot race on the same collection directory.
+  for (const binding of bindings) {
+    await api.production.bindReference(episodeId, binding);
+  }
+  for (const input of entityInputs) {
+    await api.production.bindEntityInput(episodeId, input);
+  }
 }
 
-export function projectTaskOwnerId(task: { params?: Record<string, unknown> }): string {
-  const params = task.params ?? {};
-  const metadata = (params.metadata ?? {}) as Record<string, unknown>;
-  return String(
-    metadata.long_video_project_id
-      ?? metadata.owner_id
-      ?? metadata.group_id
-      ?? metadata.long_video_series_id
-      ?? '',
-  );
+export function applyShotsApprovalToEpisode(
+  episode: LongVideoEpisodeState,
+  result: ScriptParsePipelineResult,
+): LongVideoEpisodeState {
+  return {
+    ...episode,
+    script_pipeline: result.script_pipeline,
+    episode_exit: result.script_pipeline.episode_exit ?? episode.episode_exit,
+    shots: Array.isArray(result.shots)
+      ? mergeParsedShotsWithPrevious(episode.shots ?? [], result.shots as LongVideoShotState[])
+      : episode.shots,
+  };
 }

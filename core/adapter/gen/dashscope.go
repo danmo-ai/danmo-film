@@ -385,7 +385,7 @@ func dashMultimodalImageURL(m map[string]any) string {
 // CreateOmniVideo submits a typed ShotGroup job to Wan 3.0 (wan3.0-video /
 // wan3.0-video-prime). One official async endpoint; the model routes on
 // input.media types. Legacy wan2.x per-shot protocols are removed — models
-// without a verified v4 capability row fail loud in the Router before this.
+// without a verified capability row fail loud in the Router before this.
 func (p *DashScopeProvider) CreateOmniVideo(ctx context.Context, req port.OmniVideoRequest) (*port.OmniTask, error) {
 	if p.apiKey == "" {
 		return nil, fmt.Errorf("dashscope API key not configured")
@@ -395,7 +395,7 @@ func (p *DashScopeProvider) CreateOmniVideo(ctx context.Context, req port.OmniVi
 	}
 	model := bareOmniModel(req.ModelProfile)
 	if !strings.HasPrefix(strings.ToLower(model), "wan3.0-video") {
-		return nil, fmt.Errorf("dashscope adapter only implements Wan 3.0 (got %q); 该模型不符合 v4 原生多镜头生产契约", model)
+		return nil, fmt.Errorf("dashscope adapter only implements Wan 3.0 (got %q); 该模型不符合原生多镜头生产契约", model)
 	}
 	payload, err := p.buildWan3OmniPayload(model, req)
 	if err != nil {
@@ -458,20 +458,20 @@ func (p *DashScopeProvider) CreateAudio(ctx context.Context, req port.AudioReque
 // qwenTTSVoices is the documented system voice catalog for
 // qwen-audio-3.0-tts-plus (vendor voice list, not a model catalog).
 var qwenTTSVoices = []map[string]any{
-	{"voice_id": "longanlingxin", "name": "龙安灵心 · 知心温暖音", "type": "female"},
-	{"voice_id": "longanlufeng", "name": "龙安鲁风 · 明亮开朗音", "type": "male"},
-	{"voice_id": "longanfengyue", "name": "龙安风悦 · 自然亲切音", "type": "female"},
-	{"voice_id": "longanyuanfei", "name": "龙安元妃 · 高傲妃子音", "type": "female"},
-	{"voice_id": "longanlingxi", "name": "龙安灵希 · 可爱甜美音", "type": "female"},
-	{"voice_id": "longanxiaoxin", "name": "龙安小昕 · 亲切活泼音", "type": "female"},
-	{"voice_id": "longanhuan", "name": "龙安欢 · 天真男童", "type": "female"},
-	{"voice_id": "longjielidou", "name": "龙杰力豆 · 软糯可爱音", "type": "male"},
-	{"voice_id": "longpaopao", "name": "龙泡泡 · 顽皮少年音", "type": "female"},
-	{"voice_id": "longhuohuo", "name": "龙火火 · 川普大叔音", "type": "male"},
-	{"voice_id": "longchuanshu", "name": "龙川叔 · 温暖英音", "type": "male"},
-	{"voice_id": "loongmary", "name": "Mary · 高智美音", "type": "female"},
-	{"voice_id": "loongeva", "name": "Eva · 沉稳亲切美音", "type": "female"},
-	{"voice_id": "loongjohn", "name": "John · 美音男声", "type": "male"},
+	{"voice_id": "longanlingxin", "name": "龙安灵心 · 知心温暖音", "type": "female", "models": []string{"qwen-audio-3.0-tts-plus"}},
+	{"voice_id": "longanlufeng", "name": "龙安鲁风 · 明亮开朗音", "type": "male", "models": []string{"qwen-audio-3.0-tts-plus"}},
+	{"voice_id": "longanfengyue", "name": "龙安风悦 · 自然亲切音", "type": "female", "models": []string{"qwen-audio-3.0-tts-flash"}},
+	{"voice_id": "longanyuanfei", "name": "龙安元妃 · 高傲妃子音", "type": "female", "models": []string{"qwen-audio-3.0-tts-flash"}},
+	{"voice_id": "longanlingxi", "name": "龙安灵希 · 可爱甜美音", "type": "female", "models": []string{"qwen-audio-3.0-tts-flash"}},
+	{"voice_id": "longanxiaoxin", "name": "龙安小昕 · 亲切活泼音", "type": "female", "models": []string{"qwen-audio-3.0-tts-flash"}},
+	{"voice_id": "longanhuan_v3.6", "name": "龙安欢 · 天真男童", "type": "female", "models": []string{"qwen-audio-3.0-tts-flash"}},
+	{"voice_id": "longjielidou_v3.6", "name": "龙杰力豆 · 软糯可爱音", "type": "male", "models": []string{"qwen-audio-3.0-tts-flash"}},
+	{"voice_id": "longpaopao_v3.6", "name": "龙泡泡 · 顽皮少年音", "type": "female", "models": []string{"qwen-audio-3.0-tts-flash"}},
+	{"voice_id": "longhuohuo_v3.6", "name": "龙火火 · 川普大叔音", "type": "male", "models": []string{"qwen-audio-3.0-tts-flash"}},
+	{"voice_id": "longchuanshu_v3.6", "name": "龙川叔 · 温暖英音", "type": "male", "models": []string{"qwen-audio-3.0-tts-flash"}},
+	{"voice_id": "loongmary", "name": "Mary · 温暖英音", "type": "female", "models": []string{"qwen-audio-3.0-tts-flash"}},
+	{"voice_id": "loongeva_v3.6", "name": "Eva · 高智美音", "type": "female", "models": []string{"qwen-audio-3.0-tts-flash"}},
+	{"voice_id": "loongjohn", "name": "John · 沉稳亲切美音", "type": "male", "models": []string{"qwen-audio-3.0-tts-flash"}},
 }
 
 // ListVoices returns the documented Qwen-Audio-TTS system voices. Cloned
@@ -594,6 +594,8 @@ func (p *DashScopeProvider) buildWan3OmniPayload(model string, req port.OmniVide
 		}
 		if len(media) > 0 {
 			params["ratio"] = "adaptive"
+		} else if aspect := port.NormalizeAspectRatio(req.AspectRatio); aspect != "" {
+			params["ratio"] = aspect
 		}
 	}
 	if res := dashVideoResolution(req.Resolution); res != "" {

@@ -51,15 +51,24 @@ func mediaVerdict(takeID, status, problem string) string {
 // real clip bytes, leaving the take unaccepted for the semantic review.
 func mediaReviewFixture(t *testing.T) (*scriptparse.ProductionService, string, string, *mockOmniProvider) {
 	t.Helper()
-	svc, _, episodeID, _ := v4EpisodeFixture(t)
+	svc, _, episodeID, _ := episodeFixture(t)
 	runApprovedBlueprint(t, svc, episodeID)
 	assets := voiceMusicAssetStore(t, svc)
 	_ = assets
-	mock := &mockOmniProvider{clipPath: makeTestClip(t, svc.Workspace, "group_clip.mp4", 14)}
 	opts := testMediaOptions()
-	if _, err := svc.CompileEpisodeGroups(episodeID, opts); err != nil {
+	groups, err := svc.CompileEpisodeGroups(episodeID, opts)
+	if err != nil {
 		t.Fatal(err)
 	}
+	// The clip must measure what the group planned, otherwise the ingest QA
+	// duration check correctly fails the take.
+	clipSeconds := 6
+	for _, g := range groups {
+		if g.GroupID == "SG_S001_01" {
+			clipSeconds = int(g.DurationSec)
+		}
+	}
+	mock := &mockOmniProvider{clipPath: makeTestClip(t, svc.Workspace, "group_clip.mp4", clipSeconds)}
 	if _, err := svc.SubmitGroupJob(context.Background(), episodeID, "SG_S001_01", mock, opts); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +80,7 @@ func mediaReviewFixture(t *testing.T) (*scriptparse.ProductionService, string, s
 
 func firstTakeID(t *testing.T, svc *scriptparse.ProductionService, episodeID, groupID string) string {
 	t.Helper()
-	row, err := svc.V4.GetAggregate(port.AggShotGroup, "prod_"+episodeID+"_group_"+groupID)
+	row, err := svc.Records.GetAggregate(port.AggShotGroup, "prod_"+episodeID+"_group_"+groupID)
 	if err != nil || row == nil {
 		t.Fatal(err)
 	}
@@ -104,7 +113,7 @@ func TestMediaSemanticReviewAutoAdoptsEligibleTake(t *testing.T) {
 	if result["auto_accepted_take_id"] != takeID {
 		t.Fatalf("eligible B take must auto-adopt: %v", result)
 	}
-	row, _ := svc.V4.GetAggregate(port.AggShotGroup, "prod_"+episodeID+"_group_"+groupID)
+	row, _ := svc.Records.GetAggregate(port.AggShotGroup, "prod_"+episodeID+"_group_"+groupID)
 	if row.Status != "accepted" {
 		t.Fatalf("group status = %s", row.Status)
 	}
@@ -168,7 +177,7 @@ func TestMediaATierNeverAutoAdopts(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not on PATH")
 	}
-	svc, _, episodeID, _ := v4EpisodeFixture(t)
+	svc, _, episodeID, _ := episodeFixture(t)
 	runApprovedBlueprint(t, svc, episodeID)
 	voiceMusicAssetStore(t, svc)
 	tier := "A"

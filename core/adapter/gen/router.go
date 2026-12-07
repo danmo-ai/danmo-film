@@ -17,7 +17,7 @@ const taskIDSep = ":"
 // Video refs use generation_profiles, image refs image_profiles, audio refs
 // audio_profiles. Model refs are profile_id/model_id (same shape as LLM).
 // Task ids are rewritten as profile_id:native_task_id so GetTask / SSE route.
-// v4 video jobs are typed port.OmniVideoRequest — capability validation happens
+// video jobs are typed port.OmniVideoRequest — capability validation happens
 // here against the verified settings catalog; no map-based video bypass.
 type Router struct {
 	mu           sync.RWMutex
@@ -110,7 +110,7 @@ func clientForVendor(v config.GenVendor) (port.GenerationProvider, error) {
 			config.FirstNonEmpty(os.Getenv("FILM_MAKE_BASE_URL"), v.BaseURL, "http://127.0.0.1:7800"),
 			config.FirstNonEmpty(os.Getenv("FILM_MAKE_API_KEY"), v.APIKey),
 		), nil
-	case "dashscope":
+	case "dashscope", "dashscope-token-plan":
 		return NewDashScope(
 			config.FirstNonEmpty(os.Getenv("FILM_DASHSCOPE_BASE_URL"), v.BaseURL),
 			config.FirstNonEmpty(os.Getenv("FILM_DASHSCOPE_API_KEY"), v.APIKey),
@@ -141,7 +141,7 @@ func clientForVendor(v config.GenVendor) (port.GenerationProvider, error) {
 			config.FirstNonEmpty(os.Getenv("FILM_OPENAI_IMAGE_MODEL"), defaultModel),
 		), nil
 	default:
-		return nil, fmt.Errorf("unknown generation provider %q (v4 video vendors: dashscope/minimax/ltx/volcengine)", kind)
+		return nil, fmt.Errorf("unknown generation provider %q (video vendors: dashscope/minimax/ltx/volcengine)", kind)
 	}
 }
 
@@ -203,6 +203,19 @@ func (r *Router) ResolveAudioModel(ref string) (port.GenerationProvider, string,
 		return nil, "", "", fmt.Errorf("audio provider %q is not loaded", vendor.ID)
 	}
 	return c, bare, vendor.ID, nil
+}
+
+func (r *Router) clientForTask(id string) (port.GenerationProvider, error) {
+	if strings.HasPrefix(id, "audio-") {
+		r.mu.RLock()
+		c := r.audioClients[strings.TrimPrefix(id, "audio-")]
+		r.mu.RUnlock()
+		if c == nil {
+			return nil, fmt.Errorf("audio provider %q is not loaded", id)
+		}
+		return c, nil
+	}
+	return r.clientByID(id)
 }
 
 func (r *Router) clientByID(id string) (port.GenerationProvider, error) {
@@ -524,25 +537,34 @@ func OmniCapabilityFromSettings(settings config.Settings, modelRef string) (port
 	if err != nil {
 		return port.OmniCapability{}, err
 	}
+	presets := make([]port.OmniResolutionPreset, 0, len(row.ResolutionPresets))
+	for _, preset := range row.ResolutionPresets {
+		presets = append(presets, port.OmniResolutionPreset{
+			Tier: preset.Tier, Landscape: preset.Landscape, Portrait: preset.Portrait,
+		})
+	}
 	return port.OmniCapability{
-		ModelID:              bareModelRefID(modelRef),
-		OmniMultishot:        row.OmniMultishot,
-		ReferenceGroup:       row.ReferenceGroup,
-		AudioDriven:          row.AudioDriven,
-		NativeAudio:          row.NativeAudio,
-		ReferenceImage:       row.ReferenceImage,
-		ReferenceVideo:       row.ReferenceVideo,
-		ReferenceAudio:       row.ReferenceAudio,
-		KeyframedShot:        row.KeyframedShot,
-		FirstFrame:           row.FirstFrame,
-		LastFrame:            row.LastFrame,
-		VideoExtend:          row.VideoExtend,
+		ModelID:                 bareModelRefID(modelRef),
+		OmniMultishot:           row.OmniMultishot,
+		ReferenceGroup:          row.ReferenceGroup,
+		AudioDriven:             row.AudioDriven,
+		NativeAudio:             row.NativeAudio,
+		ReferenceImage:          row.ReferenceImage,
+		ReferenceVideo:          row.ReferenceVideo,
+		ReferenceAudio:          row.ReferenceAudio,
+		KeyframedShot:           row.KeyframedShot,
+		FirstFrame:              row.FirstFrame,
+		LastFrame:               row.LastFrame,
+		VideoExtend:             row.VideoExtend,
+		Native3D:                row.Native3D,
+		CameraTrajectory:        row.CameraTrajectory,
 		FramesExcludeReferences: row.FramesExcludeReferences,
-		MaxGroupDuration:     row.MaxGroupDuration,
-		MinGroupDuration:     row.MinGroupDuration,
-		MaxReferences:        row.MaxReferences,
-		SupportedResolutions: row.SupportedResolutions,
-		FPS:                  row.FPS,
+		MaxGroupDuration:        row.MaxGroupDuration,
+		MinGroupDuration:        row.MinGroupDuration,
+		MaxReferences:           row.MaxReferences,
+		SupportedResolutions:    row.SupportedResolutions,
+		ResolutionPresets:       presets,
+		FPS:                     row.FPS,
 	}, nil
 }
 
@@ -635,7 +657,9 @@ func (r *Router) CreateAudio(ctx context.Context, req port.AudioRequest) (*port.
 		return nil, err
 	}
 	if task != nil && task.ID != "" && !strings.Contains(task.ID, taskIDSep) {
-		task.ID = vendor.ID + taskIDSep + task.ID
+		// Audio task ids carry an "audio-" namespace so GetTask never resolves
+		// to a video/image client that happens to share the vendor id.
+		task.ID = "audio-" + vendor.ID + taskIDSep + task.ID
 	}
 	if task != nil && task.Kind == "" {
 		task.Kind = "audio"
@@ -657,7 +681,7 @@ func (r *Router) GetTask(ctx context.Context, taskID string) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
-	c, err := r.clientByID(providerID)
+	c, err := r.clientForTask(providerID)
 	if err != nil {
 		return nil, err
 	}

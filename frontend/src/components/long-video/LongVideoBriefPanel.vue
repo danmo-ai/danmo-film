@@ -1,62 +1,95 @@
 <template>
-  <section class="lv-script-studio lv-section">
-    <div class="lv-script-studio__body">
-        <div class="lv-script-studio__composer">
-        <div class="lv-script-studio__composer-bar">
-          <button type="button" class="lv-script-studio__composer-toggle" :aria-expanded="composerOpen" @click="toggleComposer">
-            <svg class="lv-script-studio__composer-caret" :class="{ 'is-open': composerOpen }" viewBox="0 0 10 10" width="9" height="9" aria-hidden="true">
-              <path d="M3 1.5 L8.5 5 L3 8.5 Z" fill="currentColor" />
-            </svg>
-            <span class="lv-script-studio__composer-title">{{ locale.startsWith('zh') ? '剧本原文' : 'Source script' }}</span>
-          </button>
-          <input ref="fileInputRef" type="file" accept=".txt,text/plain" class="lv-script-studio__file-input" @change="onFileSelected" />
-        </div>
-        <template v-if="composerOpen">
-        <div class="lv-script-studio__composer-actions">
-          <input class="lv-script-studio__chapter-title dq-input" type="text" :value="chapterTitle" :placeholder="$tt('video.longVideoChapterTitlePh')" @input="onChapterTitleInput" />
-          <div class="lv-script-studio__composer-bar-actions">
-            <DqButton size="sm" type="text" @click="fileInputRef?.click()">{{ $tt('video.longVideoScriptUploadTxt') }}</DqButton>
-            <DqButton size="sm" :loading="scriptExpanding" :disabled="scriptExpanding || parsing || !scriptText.trim()" @click="emit('expand-script')">{{ scriptExpanding ? $tt('video.longVideoScriptExpanding') : $tt('video.longVideoScriptExpand') }}</DqButton>
-            <DqButton size="sm" type="primary" :loading="parsing" :disabled="parsing || !scriptText.trim()" @click="emit('parse-script')">{{ parsing ? $tt('video.longVideoScriptParsing') : $tt('video.longVideoScriptParseUnified') }}</DqButton>
-            <DqButton size="sm" :loading="saving" @click="emit('save')">{{ $tt('video.longVideoSaveStepScript') }}</DqButton>
-          </div>
-        </div>
-        <div v-if="editorFootStat || expandHint" class="lv-script-studio__composer-meta">
-          <span v-if="editorFootStat">{{ editorFootStat }}</span>
-          <span v-if="editorFootStat && expandHint" aria-hidden="true">·</span>
-          <span v-if="expandHint" class="lv-script-studio__composer-hint">{{ expandHint }}</span>
-        </div>
-        <textarea class="lv-script-studio__textarea dq-input dq-input--textarea lv-script-studio__textarea--long" :value="scriptText" :placeholder="$tt('video.longVideoScriptInputPlaceholder')" @input="onScriptInput" />
-        <div v-if="parseLoading && parseProgressPhase" class="lv-script-studio__parse-progress" role="status" aria-live="polite">
-          <span class="lv-script-studio__parse-progress-label">{{ parseProgressMessage || $tt('video.longVideoParseProgressTitle') }}</span>
-          <span v-for="phase in parsePhaseOrder" :key="phase" class="lv-script-studio__parse-step" :class="{ 'is-done': phase === parseProgressPhase }">{{ stageLabel(phase) }}</span>
-        </div>
-        <DqAlert v-if="parseBlocked" type="error" :closable="false" class="lv-script-studio__parse-blocked" :title="parseBlockedReason || $tt('video.longVideoStoryboardTabBlocked')">
-          <DqButton size="sm" type="primary" :loading="parseLoading" @click="emit('generate-storyboard')">{{ $tt('video.longVideoParseBlockedRetry') }}</DqButton>
-          <DqButton size="sm" type="text" @click="emit('clear-parse-blocked')">{{ $tt('video.longVideoParseBlockedDismiss') }}</DqButton>
-        </DqAlert>
-        <DqAlert v-if="parseError" type="error" :closable="false" class="lv-script-studio__parse-error" :title="parseError">
-          <DqButton v-if="canResumePipeline" size="sm" type="primary" :loading="parseLoading" @click="emit('resume-pipeline')">{{ $tt('video.longVideoPipeResumeFrom', { stage: resumeStageLabel }) }}</DqButton>
-        </DqAlert>
-        <DqAlert v-if="qualityNotices.length" type="warning" :closable="false" class="lv-script-studio__parse-quality" :title="$tt('video.longVideoParseQualityPanelTitle', { count: qualityNotices.length })">
-          <ul class="lv-script-studio__parse-quality-list"><li v-for="(item, index) in qualityNotices" :key="index">{{ item }}</li></ul>
-        </DqAlert>
+  <section class="lv-script-studio">
+    <header class="lv-script-studio__top">
+      <nav v-if="scriptPipeline" class="lv-script-studio__view-switch" role="tablist">
+        <button type="button" role="tab" :aria-selected="activeView === 'source'" :class="{ 'is-active': activeView === 'source' }" @click="activeView = 'source'">
+          {{ locale.startsWith('zh') ? '剧本原文' : 'Source' }}
+        </button>
+        <button type="button" role="tab" :aria-selected="activeView === 'artifacts'" :class="{ 'is-active': activeView === 'artifacts' }" @click="activeView = 'artifacts'">
+          {{ locale.startsWith('zh') ? '解析产物' : 'Parsed output' }}
+        </button>
+      </nav>
+      <div class="lv-script-studio__sub">
+        <span v-if="editorFootStat">{{ editorFootStat }}</span>
+        <span class="lv-script-studio__status-chip" :data-tone="scriptPipeline ? 'success' : 'neutral'">
+          {{ scriptPipeline ? (locale.startsWith('zh') ? '已解析' : 'Parsed') : (locale.startsWith('zh') ? '未解析' : 'Not parsed') }}
+        </span>
+        <span v-if="parseLoading" class="lv-script-studio__status-chip" data-tone="busy">
+          {{ locale.startsWith('zh') ? '解析中' : 'Parsing' }}
+        </span>
+      </div>
+      <div v-if="effectiveView === 'source'" class="lv-script-studio__actions">
+        <input ref="fileInputRef" type="file" accept=".txt,text/plain" class="lv-script-studio__file-input" @change="onFileSelected" />
+        <DqButton size="sm" :type="scriptText.trim() ? 'text' : 'primary'" @click="fileInputRef?.click()">{{ $tt('video.longVideoScriptUploadTxt') }}</DqButton>
+        <template v-if="scriptText.trim()">
+          <DqButton v-if="!parseLoading" size="sm" :loading="scriptExpanding" :disabled="scriptExpanding" @click="emit('expand-script')">
+            {{ scriptExpanding ? $tt('video.longVideoScriptExpanding') : $tt('video.longVideoScriptExpand') }}
+          </DqButton>
+          <DqButton size="sm" type="primary" :loading="parsing" :disabled="parsing" @click="emit('parse-script')">
+            {{ parsing ? $tt('video.longVideoScriptParsing') : $tt('video.longVideoScriptParseUnified') }}
+          </DqButton>
+          <DqButton v-if="!parseLoading" size="sm" :loading="saving" @click="emit('save')">{{ $tt('video.longVideoSaveStepScript') }}</DqButton>
+          <DqButton v-if="scriptPipeline && !parseLoading" size="sm" @click="emit('reparse')">{{ locale.startsWith('zh') ? '重新解析' : 'Re-parse' }}</DqButton>
         </template>
       </div>
+    </header>
+
+    <div v-if="effectiveView === 'source'" class="lv-script-studio__source">
+      <LongVideoScriptTools
+        :episode-id="episodeId"
+        :script-text="scriptText"
+        :disabled="parsing"
+        @applied="(text) => emit('update:scriptText', text)"
+      />
+      <section class="lv-script-editor">
+        <div class="lv-script-editor__bar">
+          <span class="lv-script-editor__label">{{ locale.startsWith('zh') ? '剧本正文' : 'Script body' }}</span>
+          <span class="lv-script-editor__meta">{{ locale.startsWith('zh') ? '支持纯文本 / Markdown' : 'Plain text / Markdown' }}</span>
+        </div>
+        <textarea
+          class="lv-script-studio__textarea"
+          :value="scriptText"
+          :placeholder="$tt('video.longVideoScriptInputPlaceholder')"
+          @input="onScriptInput"
+        />
+        <footer class="lv-script-editor__foot">
+          <span>{{ editorFootStat || (locale.startsWith('zh') ? '尚未输入正文' : 'No script yet') }}</span>
+          <span v-if="expandHint" class="lv-script-editor__hint">{{ expandHint }}</span>
+        </footer>
+      </section>
+
+      <div v-if="parseLoading && parseProgressPhase" class="lv-script-progress" role="status" aria-live="polite">
+        <span class="lv-script-progress__label">{{ parseProgressMessage || $tt('video.longVideoParseProgressTitle') }}</span>
+        <span v-for="phase in parsePhaseOrder" :key="phase" class="lv-script-progress__step" :class="{ 'is-done': phase === parseProgressPhase }">{{ stageLabel(phase) }}</span>
+      </div>
+
+      <DqAlert v-if="parseBlocked" type="error" :closable="false" :title="parseBlockedReason || $tt('video.longVideoStoryboardTabBlocked')">
+        <DqButton size="sm" type="primary" :loading="parseLoading" @click="emit('generate-storyboard')">{{ $tt('video.longVideoParseBlockedRetry') }}</DqButton>
+        <DqButton size="sm" type="text" @click="emit('clear-parse-blocked')">{{ $tt('video.longVideoParseBlockedDismiss') }}</DqButton>
+      </DqAlert>
+      <DqAlert v-if="parseError" type="error" :closable="false" :title="parseError">
+        <DqButton v-if="canResumePipeline" size="sm" type="primary" :loading="parseLoading" @click="emit('resume-pipeline')">{{ $tt('video.longVideoPipeResumeFrom', { stage: resumeStageLabel }) }}</DqButton>
+      </DqAlert>
+      <DqAlert v-if="qualityNotices.length" type="warning" :closable="false" :title="$tt('video.longVideoParseQualityPanelTitle', { count: qualityNotices.length })">
+        <ul class="lv-script-quality-list"><li v-for="(item, index) in qualityNotices" :key="index">{{ item }}</li></ul>
+      </DqAlert>
+    </div>
+
+    <template v-else>
       <section v-if="awaitingBlueprint" class="lv-script-review" aria-label="Script review">
         <div class="lv-script-review__copy">
-          <span class="lv-script-review__eyebrow">{{ locale.startsWith('zh') ? '复验后的制作蓝图' : 'Revalidated production blueprint' }}</span>
+          <span class="lv-script-review__eyebrow">{{ locale.startsWith('zh') ? '复验后的剧本制作方案' : 'Revalidated blueprint' }}</span>
           <h3>{{ locale.startsWith('zh') ? '故事与镜头方案一次确认' : 'Approve story and direction together' }}</h3>
           <p>{{ reviewSummary }}</p>
           <p v-if="pipelineIssueCount" class="lv-script-review__issues">{{ $tt('video.longVideoPipeIssues', { n: pipelineIssueCount }) }}</p>
         </div>
         <div class="lv-script-review__actions">
-          <DqButton size="sm" :loading="pipelineApproving" :disabled="parseLoading"
-          @click="emit('approve-blueprint')">{{ locale.startsWith('zh') ? '确认当前蓝图版本' : 'Approve this blueprint version' }}</DqButton>
+          <DqButton size="sm" :loading="pipelineApproving" :disabled="parseLoading" @click="emit('approve-blueprint')">{{ locale.startsWith('zh') ? '确认当前制作方案版本' : 'Approve this blueprint' }}</DqButton>
           <DqButton size="sm" type="text" :disabled="parseLoading" @click="emit('open-task-center')">{{ $tt('video.filmTaskReview') }}</DqButton>
         </div>
       </section>
-    </div>
+      <slot name="artifacts" />
+    </template>
   </section>
 </template>
 
@@ -64,6 +97,7 @@
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { toast } from '@/utils/feedback';
+import LongVideoScriptTools from '@/components/long-video/LongVideoScriptTools.vue';
 import type { LongVideoChapterAnalysis, ScriptPipeline } from '@/types';
 import { pipelineOpenIssueCount } from '@/utils/longVideoWorkflow';
 import { suggestScriptExpand } from '@/utils/llmMessages';
@@ -71,7 +105,7 @@ import { resumeStageFromPipeline, pipelineAwaitingBlueprint, pipelineBlueprintAp
 
 const props = defineProps<{
   scriptText: string;
-  chapterTitle: string;
+  episodeId?: string;
   chapterAnalysis?: LongVideoChapterAnalysis | null;
   parsing?: boolean;
   parseProgressPhase?: string;
@@ -91,24 +125,18 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:scriptText', value: string): void;
-  (e: 'update:chapterTitle', value: string): void;
-  (e: 'generate-storyboard' | 'clear-parse-blocked' | 'resume-pipeline' | 'parse-script' | 'expand-script' | 'save'): void;
+  (e: 'generate-storyboard' | 'clear-parse-blocked' | 'resume-pipeline' | 'parse-script' | 'expand-script' | 'reparse' | 'save'): void;
   (e: 'approve-blueprint' | 'open-task-center'): void;
 }>();
 
 const { t: $tt, locale } = useI18n();
 const fileInputRef = ref<HTMLInputElement | null>(null);
-// Collapse by default once the episode already has products; the user can
-// still expand it and their choice sticks for the session.
-const composerUserToggled = ref(false);
-const composerOpen = ref(!props.scriptPipeline);
-watch(() => props.scriptPipeline, (pipe) => {
-  if (!composerUserToggled.value && pipe) composerOpen.value = false;
-}, { immediate: true });
-function toggleComposer() {
-  composerUserToggled.value = true;
-  composerOpen.value = !composerOpen.value;
-}
+const activeView = ref<'source' | 'artifacts'>(props.scriptPipeline ? 'artifacts' : 'source');
+const effectiveView = computed<'source' | 'artifacts'>(() => props.scriptPipeline ? activeView.value : 'source');
+watch(() => props.scriptPipeline, (pipe, previous) => {
+  if (!pipe) activeView.value = 'source';
+  else if (!previous) activeView.value = 'artifacts';
+});
 const parseLoading = computed(() => Boolean(props.parsing || props.generatingStoryboard || props.pipelineApproving || props.pipelineRepairing || props.pipelineApplyingRepair));
 const resumeStageLabel = computed(() => resumeStageFromPipeline(props.scriptPipeline) || '');
 const canResumePipeline = computed(() => Boolean(resumeStageLabel.value));
@@ -135,7 +163,6 @@ function stageLabel(phase: string): string {
   return $tt(`video.longVideoPipeStage${keys[phase] || 'R0'}`);
 }
 function onScriptInput(event: Event) { emit('update:scriptText', (event.target as HTMLTextAreaElement).value); }
-function onChapterTitleInput(event: Event) { emit('update:chapterTitle', (event.target as HTMLInputElement).value); }
 async function onFileSelected(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -147,28 +174,52 @@ async function onFileSelected(event: Event) {
 </script>
 
 <style scoped>
+.lv-script-studio { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
 .lv-script-studio__file-input { display: none; }
-.lv-script-studio__composer { display: flex; flex-direction: column; gap: 12px; }
-.lv-script-studio__composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 8px; border-bottom: 1px solid var(--dq-border); }
-.lv-script-studio__composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.lv-script-studio__composer-bar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
-.lv-script-studio__composer-toggle { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.lv-script-studio__composer-toggle:hover .lv-script-studio__composer-title { color: var(--dq-primary); }
-.lv-script-studio__composer-caret { width: 9px; height: 9px; flex: 0 0 9px; color: var(--dq-text-secondary); transition: transform .15s ease; }
-.lv-script-studio__composer-caret.is-open { transform: rotate(90deg); }
-.lv-script-studio__composer-title { font-size: 15px; font-weight: 600; }
-.lv-script-studio__composer-stat { color: var(--dq-text-secondary); font-size: 12px; white-space: nowrap; }
-.lv-script-studio__composer-hint { color: var(--dq-warning); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
-.lv-script-studio__chapter-title { width: min(220px, 40vw); }
-.lv-script-studio__textarea { min-height: 380px; resize: vertical; line-height: 1.8; }
-.lv-script-studio__parse-progress { display: flex; flex-wrap: wrap; gap: 12px; color: var(--dq-text-secondary); font-size: 12px; }
-.lv-script-studio__parse-step.is-done { color: var(--dq-primary); }
-.lv-script-studio__parse-quality-list { margin: 8px 0 0; }
-.lv-script-review { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 20px; border: 1px solid var(--dq-border); border-radius: 12px; background: var(--dq-bg-container); }
+
+.lv-script-studio__top { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
+.lv-script-studio__sub { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-height: 20px; color: var(--dq-label-secondary); font-size: var(--film-text-xs); }
+.lv-script-studio__status-chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--dq-fill-muted-control); color: var(--dq-label-secondary); font-size: var(--film-text-2xs); }
+.lv-script-studio__status-chip[data-tone="success"] { background: var(--dq-success-bg); color: var(--dq-success); }
+.lv-script-studio__status-chip[data-tone="busy"] { background: var(--dq-accent-tint); color: var(--dq-accent); }
+
+.lv-script-studio__view-switch { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--film-radius-md); background: var(--dq-fill-muted-surface); }
+.lv-script-studio__view-switch button { padding: 6px 12px; border: 0; border-radius: var(--film-radius-sm); background: transparent; color: var(--dq-label-secondary); font-size: var(--film-text-xs); font-weight: 500; cursor: pointer; }
+.lv-script-studio__view-switch button.is-active { background: var(--dq-bg-elevated); color: var(--dq-accent); box-shadow: var(--dq-shadow-sm); }
+.lv-script-studio__actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+
+.lv-script-studio__source { display: flex; flex-direction: column; gap: 12px; }
+.lv-script-editor { overflow: hidden; border: 1px solid var(--line); border-radius: var(--film-radius-lg); background: var(--panel); box-shadow: var(--dq-shadow-sm); }
+.lv-script-editor__bar, .lv-script-editor__foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 18px; color: var(--dq-label-secondary); font-size: var(--film-text-xs); }
+.lv-script-editor__bar { border-bottom: 1px solid var(--line); }
+.lv-script-editor__label { color: var(--ink); font-weight: 600; }
+.lv-script-editor__foot { border-top: 1px solid var(--line); min-height: 42px; }
+.lv-script-editor__hint { color: var(--dq-warning); text-align: right; }
+.lv-script-studio__textarea { display: block; width: 100%; min-height: clamp(420px, calc(100vh - 360px), 900px); padding: 26px 30px; border: 0; background: transparent; color: var(--ink); font-family: var(--font-prose); font-size: 16px; line-height: 1.9; resize: vertical; box-sizing: border-box; }
+.lv-script-studio__textarea:focus { outline: none; }
+.lv-script-studio__textarea::placeholder { color: var(--dq-label-tertiary); }
+
+.lv-script-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--film-radius-md); background: var(--dq-fill-muted-surface); color: var(--dq-label-secondary); font-size: var(--film-text-xs); }
+.lv-script-progress__label { color: var(--ink); font-weight: 600; }
+.lv-script-progress__step { opacity: .5; }
+.lv-script-progress__step.is-done { color: var(--dq-accent); opacity: 1; }
+.lv-script-quality-list { margin: 8px 0 0; }
+
+.lv-script-review { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 20px; border: 1px solid var(--line); border-radius: var(--film-radius-lg); background: var(--panel); box-shadow: var(--dq-shadow-sm); }
 .lv-script-review h3 { margin: 6px 0; }
-.lv-script-review p { margin: 4px 0; color: var(--dq-text-secondary); }
-.lv-script-review__eyebrow { color: var(--dq-primary); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
-.lv-script-review__actions { justify-content: flex-end; }
+.lv-script-review p { margin: 4px 0; color: var(--dq-label-secondary); }
+.lv-script-review__eyebrow { color: var(--dq-accent); font-size: var(--film-text-xs); font-weight: 700; letter-spacing: .08em; }
+.lv-script-review__actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .lv-script-review__issues { color: var(--dq-warning) !important; }
-@media (max-width: 760px) { .lv-script-review { align-items: stretch; flex-direction: column; } .lv-script-review__actions { justify-content: flex-start; } .lv-script-studio__composer-bar { align-items: flex-start; flex-direction: column; } }
+
+@media (max-width: 900px) {
+  .lv-script-studio__top { align-items: flex-start; gap: 12px; }
+  .lv-script-studio__actions { margin-left: 0; width: 100%; justify-content: flex-start; }
+  .lv-script-studio__textarea { padding: 20px; min-height: 420px; }
+}
+@media (max-width: 640px) {
+  .lv-script-studio__view-switch { align-self: flex-start; }
+  .lv-script-review { align-items: stretch; flex-direction: column; }
+  .lv-script-review__actions { justify-content: flex-start; }
+}
 </style>

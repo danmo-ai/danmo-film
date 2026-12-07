@@ -5,27 +5,42 @@ import (
 	"strings"
 )
 
-// OmniCapabilityRow is the verified v4 video capability catalog entry
+// OmniCapabilityRow is the verified video capability catalog entry
 // (providers.video_model_params). Capabilities are configuration-owned facts,
 // never guessed from model names. Legacy per-shot mode catalogs are removed.
 type OmniCapabilityRow struct {
-	OmniMultishot        bool      `json:"omni_multishot,omitempty"`
-	ReferenceGroup       bool      `json:"reference_group,omitempty"`
-	AudioDriven          bool      `json:"audio_driven,omitempty"`
-	NativeAudio          bool      `json:"native_audio,omitempty"`
-	ReferenceImage       bool      `json:"reference_image,omitempty"`
-	ReferenceVideo       bool      `json:"reference_video,omitempty"`
-	ReferenceAudio       bool      `json:"reference_audio,omitempty"`
-	KeyframedShot        bool      `json:"keyframed_shot,omitempty"`
-	FirstFrame           bool      `json:"first_frame,omitempty"`
-	LastFrame            bool      `json:"last_frame,omitempty"`
-	VideoExtend          bool      `json:"video_extend,omitempty"`
-	FramesExcludeReferences bool   `json:"frames_exclude_references,omitempty"`
-	MaxGroupDuration     float64   `json:"max_group_duration,omitempty"`
-	MinGroupDuration     float64   `json:"min_group_duration,omitempty"`
-	MaxReferences        int       `json:"max_references,omitempty"`
-	SupportedResolutions []string  `json:"supported_resolutions,omitempty"`
-	FPS                  []float64 `json:"fps,omitempty"`
+	OmniMultishot           bool     `json:"omni_multishot,omitempty"`
+	ReferenceGroup          bool     `json:"reference_group,omitempty"`
+	AudioDriven             bool     `json:"audio_driven,omitempty"`
+	NativeAudio             bool     `json:"native_audio,omitempty"`
+	ReferenceImage          bool     `json:"reference_image,omitempty"`
+	ReferenceVideo          bool     `json:"reference_video,omitempty"`
+	ReferenceAudio          bool     `json:"reference_audio,omitempty"`
+	KeyframedShot           bool     `json:"keyframed_shot,omitempty"`
+	FirstFrame              bool     `json:"first_frame,omitempty"`
+	LastFrame               bool     `json:"last_frame,omitempty"`
+	VideoExtend             bool     `json:"video_extend,omitempty"`
+	Native3D                bool     `json:"native_3d,omitempty"`
+	CameraTrajectory        bool     `json:"camera_trajectory,omitempty"`
+	FramesExcludeReferences bool     `json:"frames_exclude_references,omitempty"`
+	MaxGroupDuration        float64  `json:"max_group_duration,omitempty"`
+	MinGroupDuration        float64  `json:"min_group_duration,omitempty"`
+	MaxReferences           int      `json:"max_references,omitempty"`
+	SupportedResolutions    []string `json:"supported_resolutions,omitempty"`
+	// ResolutionPresets expands each vendor-priced resolution tier into the
+	// landscape (16:9) and portrait (9:16) pixel sizes that tier bills at.
+	// SupportedResolutions stays the vendor-facing label list (480P/768P/2K);
+	// presets are the Film output sizes for the same price tier.
+	ResolutionPresets []OmniResolutionPreset `json:"resolution_presets,omitempty"`
+	FPS               []float64              `json:"fps,omitempty"`
+}
+
+// OmniResolutionPreset is one vendor price tier with its horizontal and
+// vertical output sizes. Tier labels match the vendor API's resolution enum.
+type OmniResolutionPreset struct {
+	Tier      string `json:"tier"`
+	Landscape string `json:"landscape"`
+	Portrait  string `json:"portrait"`
 }
 
 // OmniCapabilityMap returns providers.video_model_params keyed by bare model id.
@@ -42,10 +57,10 @@ func ResolveOmniCapability(s Settings, modelRef string) (OmniCapabilityRow, erro
 	}
 	row, ok := OmniCapabilityMap(s)[bare]
 	if !ok {
-		return OmniCapabilityRow{}, fmt.Errorf("model %q has no verified v4 capability row; add providers.video_model_params (Wan 3.0 / LTX 2.5 / MiniMax H3)", bare)
+		return OmniCapabilityRow{}, fmt.Errorf("model %q has no verified capability row; add providers.video_model_params (Wan 3.0 / LTX 2.5 / MiniMax H3)", bare)
 	}
 	if !row.OmniMultishot && !row.ReferenceGroup && !row.AudioDriven && !row.KeyframedShot && !row.VideoExtend {
-		return OmniCapabilityRow{}, fmt.Errorf("model %q 不符合 v4 原生多镜头生产契约 (no omni_multishot/reference_group/audio_driven capability)", bare)
+		return OmniCapabilityRow{}, fmt.Errorf("model %q 不符合原生多镜头生产契约 (no omni_multishot/reference_group/audio_driven capability)", bare)
 	}
 	if row.MaxGroupDuration <= 0 {
 		return OmniCapabilityRow{}, fmt.Errorf("model %q capability requires max_group_duration", bare)
@@ -53,7 +68,7 @@ func ResolveOmniCapability(s Settings, modelRef string) (OmniCapabilityRow, erro
 	return row, nil
 }
 
-// HasVerifiedOmniCapability reports whether the model has a usable v4 row.
+// HasVerifiedOmniCapability reports whether the model has a usable row.
 func HasVerifiedOmniCapability(s Settings, modelRef string) bool {
 	_, err := ResolveOmniCapability(s, modelRef)
 	return err == nil
@@ -72,20 +87,21 @@ func parseOmniCapabilityMap(raw any) map[string]OmniCapabilityRow {
 			continue
 		}
 		c := OmniCapabilityRow{
-			OmniMultishot:        boolAny(row["omni_multishot"], false),
-			ReferenceGroup:       boolAny(row["reference_group"], false),
-			AudioDriven:          boolAny(row["audio_driven"], false),
-			NativeAudio:          boolAny(row["native_audio"], false),
-			ReferenceImage:       boolAny(row["reference_image"], false),
-			ReferenceVideo:       boolAny(row["reference_video"], false),
-			ReferenceAudio:       boolAny(row["reference_audio"], false),
-			KeyframedShot:        boolAny(row["keyframed_shot"], false),
-			FirstFrame:           boolAny(row["first_frame"], false),
-			LastFrame:            boolAny(row["last_frame"], false),
-			VideoExtend:          boolAny(row["video_extend"], false),
+			OmniMultishot:           boolAny(row["omni_multishot"], false),
+			ReferenceGroup:          boolAny(row["reference_group"], false),
+			AudioDriven:             boolAny(row["audio_driven"], false),
+			NativeAudio:             boolAny(row["native_audio"], false),
+			ReferenceImage:          boolAny(row["reference_image"], false),
+			ReferenceVideo:          boolAny(row["reference_video"], false),
+			ReferenceAudio:          boolAny(row["reference_audio"], false),
+			KeyframedShot:           boolAny(row["keyframed_shot"], false),
+			FirstFrame:              boolAny(row["first_frame"], false),
+			LastFrame:               boolAny(row["last_frame"], false),
+			VideoExtend:             boolAny(row["video_extend"], false),
 			FramesExcludeReferences: boolAny(row["frames_exclude_references"], false),
-			MaxReferences:        intAny(row["max_references"]),
-			SupportedResolutions: stringSliceAny(row["supported_resolutions"]),
+			MaxReferences:           intAny(row["max_references"]),
+			SupportedResolutions:    stringSliceAny(row["supported_resolutions"]),
+			ResolutionPresets:       parseResolutionPresets(row["resolution_presets"]),
 		}
 		if f, ok := asFloat(row["max_group_duration"]); ok {
 			c.MaxGroupDuration = f
@@ -122,6 +138,9 @@ func OmniCapabilityToAny(m map[string]OmniCapabilityRow) map[string]any {
 		}
 		if len(c.SupportedResolutions) > 0 {
 			row["supported_resolutions"] = stringsToAny(c.SupportedResolutions)
+		}
+		if len(c.ResolutionPresets) > 0 {
+			row["resolution_presets"] = resolutionPresetsToAny(c.ResolutionPresets)
 		}
 		if len(c.FPS) > 0 {
 			fps := make([]any, len(c.FPS))
@@ -161,6 +180,9 @@ func ApplyOmniCapabilityToModelRow(row map[string]any, c OmniCapabilityRow) map[
 	if len(c.SupportedResolutions) > 0 {
 		capability["supported_resolutions"] = stringsToAny(c.SupportedResolutions)
 	}
+	if len(c.ResolutionPresets) > 0 {
+		capability["resolution_presets"] = resolutionPresetsToAny(c.ResolutionPresets)
+	}
 	if len(c.FPS) > 0 {
 		fps := make([]any, len(c.FPS))
 		for i, f := range c.FPS {
@@ -180,12 +202,44 @@ func ApplyOmniCapabilityToModelRow(row map[string]any, c OmniCapabilityRow) map[
 // (4–15s, 480P/768P/2K, ≤9 ref images / ≤3 ref videos / ≤3 ref audios,
 // generate_audio flag, no native multishot promise).
 func SeedOmniCapabilities() map[string]OmniCapabilityRow {
+	// Vendor-billed resolution tiers expanded to 16:9 / 9:16 output sizes.
+	// Pixel sizes follow each vendor's own resolution table, not a shared guess:
+	//   Wan 3.0     480P 832×480   720P 1280×720   1080P 1920×1080
+	//   Seedance 1.0 480P 864×480   720P 1248×704   1080P 1920×1088
+	//   MiniMax H3  480P 864×480   768P 1344×768   2K 2560×1440
+	//   LTX 2.5     720P/1080P/2K/4K standard 16:9 / 9:16 pairs
+	wanPresets := []OmniResolutionPreset{
+		{Tier: "480P", Landscape: "832x480", Portrait: "480x832"},
+		{Tier: "720P", Landscape: "1280x720", Portrait: "720x1280"},
+		{Tier: "1080P", Landscape: "1920x1080", Portrait: "1080x1920"},
+	}
+	h3Presets := []OmniResolutionPreset{
+		{Tier: "480P", Landscape: "864x480", Portrait: "480x864"},
+		{Tier: "768P", Landscape: "1344x768", Portrait: "768x1344"},
+		{Tier: "2K", Landscape: "2560x1440", Portrait: "1440x2560"},
+	}
+	seedancePresets := []OmniResolutionPreset{
+		{Tier: "480P", Landscape: "864x480", Portrait: "480x864"},
+		{Tier: "720P", Landscape: "1248x704", Portrait: "704x1248"},
+		{Tier: "1080P", Landscape: "1920x1088", Portrait: "1088x1920"},
+	}
+	ltxPresets := []OmniResolutionPreset{
+		{Tier: "720P", Landscape: "1280x720", Portrait: "720x1280"},
+		{Tier: "1080P", Landscape: "1920x1080", Portrait: "1080x1920"},
+		{Tier: "2K", Landscape: "2560x1440", Portrait: "1440x2560"},
+		{Tier: "4K", Landscape: "3840x2160", Portrait: "2160x3840"},
+	}
+	ltxMakePresets := []OmniResolutionPreset{
+		{Tier: "720P", Landscape: "1280x720", Portrait: "720x1280"},
+		{Tier: "1080P", Landscape: "1920x1080", Portrait: "1080x1920"},
+	}
 	wan := OmniCapabilityRow{
 		OmniMultishot: true, ReferenceGroup: true, VideoExtend: true, NativeAudio: true,
 		ReferenceImage: true, ReferenceVideo: true, ReferenceAudio: true,
 		KeyframedShot: true, FirstFrame: true, LastFrame: true, FramesExcludeReferences: true,
 		MaxGroupDuration: 30, MinGroupDuration: 2, MaxReferences: 20,
 		SupportedResolutions: []string{"480P", "720P", "1080P"},
+		ResolutionPresets:    wanPresets,
 		FPS:                  []float64{30},
 	}
 	h3 := OmniCapabilityRow{
@@ -194,9 +248,11 @@ func SeedOmniCapabilities() map[string]OmniCapabilityRow {
 		KeyframedShot: true, FirstFrame: true, LastFrame: true, FramesExcludeReferences: true,
 		MaxGroupDuration: 15, MinGroupDuration: 4, MaxReferences: 15,
 		SupportedResolutions: []string{"480P", "768P", "2K"},
+		ResolutionPresets:    h3Presets,
 	}
 	h3Fast := h3
 	h3Fast.SupportedResolutions = []string{"480P", "768P"}
+	h3Fast.ResolutionPresets = h3Presets[:2]
 	h3Max := h3Fast
 	h3Max.MinGroupDuration = 5
 	ltxFast := OmniCapabilityRow{
@@ -209,7 +265,8 @@ func SeedOmniCapabilities() map[string]OmniCapabilityRow {
 			"2560x1440", "1440x2560", "1440x1440", "2160x1440", "1440x2160",
 			"3840x2160", "2160x3840", "2160x2160", "3240x2160", "2160x3240",
 		},
-		FPS: []float64{24, 25, 48, 50},
+		ResolutionPresets: ltxPresets,
+		FPS:               []float64{24, 25, 48, 50},
 	}
 	ltxPro := ltxFast
 	ltxPro.MaxGroupDuration = 10
@@ -221,6 +278,7 @@ func SeedOmniCapabilities() map[string]OmniCapabilityRow {
 		ReferenceImage:          true, ReferenceVideo: true,
 		MaxGroupDuration: 12, MinGroupDuration: 2, MaxReferences: 5,
 		SupportedResolutions: []string{"480P", "720P", "1080P"},
+		ResolutionPresets:    seedancePresets,
 		FPS:                  []float64{24},
 	}
 	// Danmo Make local LTX 2.5: Ref2VA reference groups (≤5 images, ≤2 audios,
@@ -232,22 +290,24 @@ func SeedOmniCapabilities() map[string]OmniCapabilityRow {
 		KeyframedShot: true, FirstFrame: true,
 		MaxGroupDuration: 20, MinGroupDuration: 1, MaxReferences: 5,
 		SupportedResolutions: []string{"1280x720", "720x1280", "1920x1080", "1080x1920"},
+		ResolutionPresets:    ltxMakePresets,
 		FPS:                  []float64{24, 25},
 	}
 	return map[string]OmniCapabilityRow{
-		"wan3.0-video":         wan,
-		"wan3.0-video-prime":   wan,
-		"ltx-2.5-distilled":    ltxMake,
+		"wan3.0-video":                   wan,
+		"wan3.0-video-prime":             wan,
+		"ltx-2.5-distilled":              ltxMake,
 		"doubao-seedance-1-0-pro-250528": seedancePro,
-		"MiniMax-H3":           h3,
-		"MiniMax-H3-Highspeed": h3Fast,
-		"MiniMax-H3-Lite":      h3Fast,
-		"MiniMax-H3-NC":        h3Fast,
-		"MiniMax-H3-Max":       h3Max,
-		"MiniMax-H3-Max-Turbo": h3Max,
+		"MiniMax-H3":                     h3,
+		"MiniMax-H3-Highspeed":           h3Fast,
+		"MiniMax-H3-Lite":                h3Fast,
+		"MiniMax-H3-NC":                  h3Fast,
+		"MiniMax-H3-Max":                 h3Max,
+		"MiniMax-H3-Max-Turbo":           h3Max,
 		"MiniMax-H3-MG": func() OmniCapabilityRow {
 			r := h3
 			r.SupportedResolutions = []string{"768P", "2K"}
+			r.ResolutionPresets = h3Presets[1:]
 			return r
 		}(),
 		"ltx-2-5-fast": ltxFast,
@@ -264,8 +324,17 @@ func ensureOmniCapabilitySeeds(s Settings) {
 		caps = map[string]OmniCapabilityRow{}
 	}
 	changed := providers["video_model_params"] == nil
-	for id, c := range SeedOmniCapabilities() {
-		if _, ok := caps[id]; !ok {
+	for id, seed := range SeedOmniCapabilities() {
+		c, ok := caps[id]
+		if !ok {
+			caps[id] = seed
+			changed = true
+			continue
+		}
+		// Built-in price-tier presets are additive: fill rows saved before the
+		// presets existed without overwriting any user-edited capability field.
+		if len(c.ResolutionPresets) == 0 && len(seed.ResolutionPresets) > 0 {
+			c.ResolutionPresets = seed.ResolutionPresets
 			caps[id] = c
 			changed = true
 		}
@@ -311,6 +380,42 @@ func parseImageModelParamsMap(raw any) map[string]ImageModelParams {
 			Protocol:           strings.TrimSpace(strAny(row["protocol"])),
 			MaxReferenceImages: intAny(row["max_reference_images"]),
 		}
+	}
+	return out
+}
+
+func parseResolutionPresets(raw any) []OmniResolutionPreset {
+	arr, ok := raw.([]any)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	out := make([]OmniResolutionPreset, 0, len(arr))
+	for _, v := range arr {
+		row, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		preset := OmniResolutionPreset{
+			Tier:      strings.TrimSpace(strAny(row["tier"])),
+			Landscape: strings.TrimSpace(strAny(row["landscape"])),
+			Portrait:  strings.TrimSpace(strAny(row["portrait"])),
+		}
+		if preset.Tier == "" || preset.Landscape == "" || preset.Portrait == "" {
+			continue
+		}
+		out = append(out, preset)
+	}
+	return out
+}
+
+func resolutionPresetsToAny(in []OmniResolutionPreset) []any {
+	out := make([]any, 0, len(in))
+	for _, p := range in {
+		out = append(out, map[string]any{
+			"tier":      p.Tier,
+			"landscape": p.Landscape,
+			"portrait":  p.Portrait,
+		})
 	}
 	return out
 }
@@ -491,7 +596,7 @@ func SeedImageModelParamsFromPresets() map[string]ImageModelParams {
 }
 
 // ensureMediaModelParamsSeeds fills missing image keys from seed catalogs and
-// replaces the video catalog with verified v4 capability rows.
+// replaces the video catalog with verified capability rows.
 func ensureMediaModelParamsSeeds(s Settings) {
 	providers := s.Map("providers")
 	ensureOmniCapabilitySeeds(s)

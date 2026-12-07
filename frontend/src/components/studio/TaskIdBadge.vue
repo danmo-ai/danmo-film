@@ -76,7 +76,7 @@ async function onCopy() {
   font-size: var(--dq-font-size-caption);
   line-height: 1.35;
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--film-radius-xs);
   background: var(--dq-fill-on-glass);
   color: var(--dq-label-secondary);
   max-width: 100%;

@@ -1,6 +1,7 @@
 package edl
 
 import (
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,8 +21,8 @@ func sampleInput() CompileInput {
 			}},
 		},
 		Takes: []GroupTake{
-			{GroupID: "SG_sc1_01", ShotIDs: []string{"sh1", "sh2"}, AssetRef: "fas_v1", TakeRef: "take1", HasAudio: true},
-			{GroupID: "SG_sc2_01", ShotIDs: []string{"sh3"}, AssetRef: "fas_v2", TakeRef: "take2"},
+			{GroupID: "SG_sc1_01", ShotIDs: []string{"sh1", "sh2"}, AssetRef: "fas_v1", TakeRef: "take1", HasAudio: true, DurationSec: 7},
+			{GroupID: "SG_sc2_01", ShotIDs: []string{"sh3"}, AssetRef: "fas_v2", TakeRef: "take2", DurationSec: 5},
 		},
 		Audio: []AudioAsset{{AssetRef: "fas_mus", Kind: TrackMusic, LoopToEnd: true, Gain: 0.3}},
 	}
@@ -81,6 +82,61 @@ func TestCompileFailsOnDialogueOverflow(t *testing.T) {
 	in.Shots[0].Dialogue[0].EndSec = 9
 	if _, err := Compile(in); err == nil || !strings.Contains(err.Error(), "exceeds shot") {
 		t.Fatalf("want dialogue overflow error, got %v", err)
+	}
+}
+
+// The measured take duration, not the planned shot sum, drives the timeline:
+// a provider that returns a longer first group must push every later clip, cue
+// and dialogue window instead of silently truncating or desyncing.
+func TestCompileUsesMeasuredTakeDuration(t *testing.T) {
+	in := sampleInput()
+	in.Takes[0].DurationSec = 8.2 // planned 4+3=7
+	in.Takes[1].DurationSec = 4   // planned 5
+	tl, err := Compile(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tl.DurationSec != 12.2 {
+		t.Fatalf("duration = %v, want the measured 12.2", tl.DurationSec)
+	}
+	video := tl.Track(TrackVideo)
+	if video.Clips[0].DurationSec != 8.2 || video.Clips[0].SourceOutSec != 8.2 {
+		t.Fatalf("first clip must play the full measured take: %+v", video.Clips[0])
+	}
+	if video.Clips[1].TimelineStartSec != 8.2 {
+		t.Fatalf("second clip starts at %v, want 8.2", video.Clips[1].TimelineStartSec)
+	}
+	if s := tl.Track(TrackSubtitle); s.Cues[1].StartSec != 8.2 {
+		t.Fatalf("subtitle must follow the measured clock, got %+v", s.Cues[1])
+	}
+	if vo := tl.Track(TrackVoiceover); vo.Clips[0].TimelineStartSec != 8.2 {
+		t.Fatalf("voiceover must follow the measured clock, got %+v", vo.Clips[0])
+	}
+	// Inside a multi-shot group the planned durations become relative shares.
+	if got := tl.Track(TrackSubtitle).Cues[0].StartSec; math.Abs(got-0.5*(8.2/7)) > 1e-9 {
+		t.Fatalf("shot-internal dialogue offset = %v, want the scaled %v", got, 0.5*(8.2/7))
+	}
+}
+
+func TestCompileFailsOnUnmeasuredTake(t *testing.T) {
+	in := sampleInput()
+	in.Takes[0].DurationSec = 0
+	if _, err := Compile(in); err == nil || !strings.Contains(err.Error(), "no measured media duration") {
+		t.Fatalf("want measured-duration error, got %v", err)
+	}
+}
+
+func TestCompilePlacesShotAmbienceOnMeasuredClock(t *testing.T) {
+	in := sampleInput()
+	in.Takes[0].DurationSec = 10
+	in.Shots[2].AmbienceAssetRef = "fas_rain"
+	tl, err := Compile(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beds := tl.Track(TrackAmbience).Clips
+	if len(beds) != 1 || beds[0].TimelineStartSec != 10 || beds[0].DurationSec != 5 {
+		t.Fatalf("ambience must follow the measured shot window: %+v", beds)
 	}
 }
 

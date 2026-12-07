@@ -1,23 +1,23 @@
 import { onUnmounted, ref, watch, type Ref } from 'vue';
-import type { LongVideoProjectState } from '@/types';
+import type { LongVideoEpisodeState } from '@/types';
 
 export type LongVideoAutoSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
 const DEBOUNCE_MS = 2000;
 
 export function useLongVideoAutoSave(options: {
-  project: Ref<LongVideoProjectState | null>;
+  episode: Ref<LongVideoEpisodeState | null>;
   suppress: Ref<number>;
-  hasPersistableContent: (lv: LongVideoProjectState) => boolean;
+  hasPersistableContent: (lv: LongVideoEpisodeState) => boolean;
   save: (opts: { silent: boolean }) => Promise<boolean>;
 }) {
   const status = ref<LongVideoAutoSaveStatus>('idle');
   let timer: ReturnType<typeof setTimeout> | null = null;
   let chain: Promise<void> = Promise.resolve();
 
-  function canAutoSave(lv: LongVideoProjectState | null): lv is LongVideoProjectState {
+  function canAutoSave(lv: LongVideoEpisodeState | null): lv is LongVideoEpisodeState {
     if (!lv || options.suppress.value > 0) return false;
-    return Boolean(lv.project_id) || options.hasPersistableContent(lv);
+    return Boolean(lv.episode_id) || options.hasPersistableContent(lv);
   }
 
   function cancelPending() {
@@ -32,21 +32,21 @@ export function useLongVideoAutoSave(options: {
 
   function scheduleSave() {
     cancelPending();
-    if (!canAutoSave(options.project.value)) {
+    if (!canAutoSave(options.episode.value)) {
       return;
     }
     status.value = 'pending';
     timer = setTimeout(() => {
       timer = null;
       chain = chain.then(async () => {
-        const lv = options.project.value;
+        const lv = options.episode.value;
         if (!canAutoSave(lv)) return;
         status.value = 'saving';
         let ok = await options.save({ silent: true });
         // One quiet retry for transient API blips (e.g. backend restart).
         if (!ok) {
           await new Promise((r) => setTimeout(r, 600));
-          if (!canAutoSave(options.project.value)) return;
+          if (!canAutoSave(options.episode.value)) return;
           ok = await options.save({ silent: true });
         }
         status.value = ok ? 'saved' : 'error';
@@ -54,16 +54,16 @@ export function useLongVideoAutoSave(options: {
     }, DEBOUNCE_MS);
   }
 
-  /** Cancel debounce and await in-flight / immediate save for the current project. */
+  /** Cancel debounce and await in-flight / immediate save for the current episode. */
   async function flush(): Promise<boolean> {
     cancelPending();
-    if (!canAutoSave(options.project.value)) {
+    if (!canAutoSave(options.episode.value)) {
       await chain;
       return true;
     }
     status.value = 'saving';
     const run = chain.then(async () => {
-      const lv = options.project.value;
+      const lv = options.episode.value;
       if (!canAutoSave(lv)) return true;
       const ok = await options.save({ silent: true });
       status.value = ok ? 'saved' : 'error';
@@ -74,7 +74,7 @@ export function useLongVideoAutoSave(options: {
   }
 
   watch(
-    () => options.project.value,
+    () => options.episode.value,
     () => scheduleSave(),
     { deep: true },
   );

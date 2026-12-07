@@ -48,6 +48,12 @@ type FieldConsumer struct {
 	Kind     FieldConsumerKind `json:"kind"`
 	Consumer string            `json:"consumer"`
 	UIPath   string            `json:"ui_path"`
+	// Expansion is the direction layer's licence to write this field:
+	//   A = production craft, freely expanded without approval;
+	//   B = visible detail the script does not state, allowed but declared in
+	//       shot proposals and reviewable one field at a time;
+	//   C = story canon or canon-bound references, never expanded by direction.
+	Expansion string `json:"expansion,omitempty"`
 }
 
 // ProductionFieldConsumers is the canonical field ownership matrix. A field
@@ -67,22 +73,24 @@ var ProductionFieldConsumers = []FieldConsumer{
 	{Artifact: "scene_story", Field: "action_occurrences", Kind: ConsumerDirection, Consumer: "beats, shot action and media review", UIPath: "script.scenes"},
 	{Artifact: "scene_story", Field: "beats", Kind: ConsumerDirection, Consumer: "shot coverage", UIPath: "script.beats"},
 	{Artifact: "scene_story", Field: "state_deltas", Kind: ConsumerContinuity, Consumer: "scene and episode continuity", UIPath: "script.continuity"},
-	{Artifact: "shot_task", Field: "source_beat_ids", Kind: ConsumerDirection, Consumer: "narrative coverage and lineage", UIPath: "storyboard.task"},
-	{Artifact: "shot_task", Field: "composition", Kind: ConsumerExecutionIR, Consumer: "visual plan and compiled request", UIPath: "storyboard.task"},
-	{Artifact: "shot_task", Field: "camera_move", Kind: ConsumerExecutionIR, Consumer: "timed camera intent and compiled request", UIPath: "storyboard.execution"},
-	{Artifact: "shot_task", Field: "performance_plans", Kind: ConsumerExecutionIR, Consumer: "timed performance and media acceptance", UIPath: "storyboard.execution"},
-	{Artifact: "shot_task", Field: "lighting", Kind: ConsumerExecutionIR, Consumer: "visual plan and compiled request", UIPath: "storyboard.execution"},
-	{Artifact: "shot_task", Field: "start_state", Kind: ConsumerExecutionIR, Consumer: "entry continuity and visual plan", UIPath: "storyboard.execution"},
-	{Artifact: "shot_task", Field: "end_state", Kind: ConsumerExecutionIR, Consumer: "exit continuity and tail-frame intent", UIPath: "storyboard.execution"},
-	{Artifact: "shot_task", Field: "continuity_notes", Kind: ConsumerExecutionIR, Consumer: "invariant constraints and media review", UIPath: "storyboard.execution"},
-	{Artifact: "shot_task", Field: "prop_ids", Kind: ConsumerExecutionIR, Consumer: "prop binding and visual plan", UIPath: "storyboard.assets"},
+	{Artifact: "shot_task", Field: "source_beat_ids", Kind: ConsumerDirection, Consumer: "narrative coverage and lineage", UIPath: "storyboard.task", Expansion: "C"},
+	{Artifact: "shot_task", Field: "composition", Kind: ConsumerExecutionIR, Consumer: "visual plan and compiled request", UIPath: "storyboard.task", Expansion: "A"},
+	{Artifact: "shot_task", Field: "camera_move", Kind: ConsumerExecutionIR, Consumer: "timed camera intent and compiled request", UIPath: "storyboard.execution", Expansion: "A"},
+	{Artifact: "shot_task", Field: "performance_plans", Kind: ConsumerExecutionIR, Consumer: "timed performance and media acceptance", UIPath: "storyboard.execution", Expansion: "A"},
+	{Artifact: "shot_task", Field: "lighting", Kind: ConsumerExecutionIR, Consumer: "visual plan and compiled request", UIPath: "storyboard.execution", Expansion: "A"},
+	{Artifact: "shot_task", Field: "start_state", Kind: ConsumerExecutionIR, Consumer: "entry continuity and visual plan", UIPath: "storyboard.execution", Expansion: "A"},
+	{Artifact: "shot_task", Field: "end_state", Kind: ConsumerExecutionIR, Consumer: "exit continuity and tail-frame intent", UIPath: "storyboard.execution", Expansion: "A"},
+	{Artifact: "shot_task", Field: "continuity_notes", Kind: ConsumerExecutionIR, Consumer: "invariant constraints and media review", UIPath: "storyboard.execution", Expansion: "A"},
+	{Artifact: "shot_task", Field: "prop_ids", Kind: ConsumerExecutionIR, Consumer: "prop binding and visual plan", UIPath: "storyboard.assets", Expansion: "C"},
 	{Artifact: "shot_execution", Field: "preview_frame", Kind: ConsumerReview, Consumer: "storyboard preview and animatic", UIPath: "storyboard.preview"},
-	{Artifact: "shot_execution", Field: "start_frame_asset_ref", Kind: ConsumerCompiler, Consumer: "keyframed_shot first-frame condition", UIPath: "storyboard.execution"},
-	{Artifact: "shot_execution", Field: "end_frame_asset_ref", Kind: ConsumerCompiler, Consumer: "keyframed_shot tail-frame condition", UIPath: "storyboard.execution"},
+	{Artifact: "shot_execution", Field: "start_frame_asset_ref", Kind: ConsumerCompiler, Consumer: "keyframed_shot first-frame condition", UIPath: "storyboard.execution", Expansion: "A"},
+	{Artifact: "shot_execution", Field: "end_frame_asset_ref", Kind: ConsumerCompiler, Consumer: "keyframed_shot tail-frame condition", UIPath: "storyboard.execution", Expansion: "A"},
 	{Artifact: "shot_execution", Field: "acceptance", Kind: ConsumerReview, Consumer: "media QA semantic acceptance clauses", UIPath: "storyboard.takes"},
 	{Artifact: "shot_task", Field: "audio_plan.ambience_asset_ref", Kind: ConsumerEDL, Consumer: "animatic and EDL ambience bed from a bound Film asset", UIPath: "delivery.timeline"},
 	{Artifact: "shot_task", Field: "audio_plan.music_note", Kind: ConsumerReview, Consumer: "BGM selection guidance; the bed itself is a bound episode asset", UIPath: "delivery.music"},
-	{Artifact: "shot_group", Field: "shot_specs", Kind: ConsumerCompiler, Consumer: "typed provider request", UIPath: "storyboard.request"},
+	{Artifact: "shot_task", Field: "blocking", Kind: ConsumerExecutionIR, Consumer: "deterministic seam checks and compiled spatial constraints", UIPath: "storyboard.blocking", Expansion: "A"},
+	{Artifact: "shot_task", Field: "transition_in", Kind: ConsumerCompiler, Consumer: "seam semantics, grouping barriers and pixel-continuity dependency", UIPath: "storyboard.transition", Expansion: "A"},
+	{Artifact: "shot_task", Field: "proposals", Kind: ConsumerReview, Consumer: "declared level-B expansions, vetoed one field at a time", UIPath: "storyboard.proposals", Expansion: "B"}, {Artifact: "shot_group", Field: "shot_specs", Kind: ConsumerCompiler, Consumer: "typed provider request", UIPath: "storyboard.request"},
 	{Artifact: "media_take", Field: "qa_card", Kind: ConsumerReview, Consumer: "automatic or human take acceptance", UIPath: "storyboard.takes"},
 	{Artifact: "episode_edl", Field: "tracks", Kind: ConsumerEDL, Consumer: "deterministic ffmpeg render", UIPath: "delivery.timeline"},
 	{Artifact: "render_manifest", Field: "timeline_hash", Kind: ConsumerEDL, Consumer: "immutable render and final approval", UIPath: "delivery.render"},
@@ -203,6 +211,55 @@ func BuildReviewPacket(pipe *ScriptPipeline, kind, id string) (*ReviewPacket, er
 	return packet, nil
 }
 
+// stableReviewContent removes the approval act itself from the fingerprint.
+// Review status is workflow metadata, not story/space/camera content. Every real
+// narrative, spatial, shot and execution field remains covered by the hash.
+func stableReviewContent(pipe *ScriptPipeline) *ScriptPipeline {
+	if pipe == nil {
+		return nil
+	}
+	out := cloneJSONValue(*pipe, &ScriptPipeline{})
+	if out == nil {
+		return nil
+	}
+	if out.StoryMap != nil {
+		out.StoryMap.ReviewStatus = ""
+	}
+	if out.Continuity != nil {
+		out.Continuity.ReviewStatus = ""
+	}
+	if out.EntityRegistry != nil {
+		for i := range out.EntityRegistry.Characters {
+			out.EntityRegistry.Characters[i].ReviewStatus = ""
+		}
+		for i := range out.EntityRegistry.Locations {
+			out.EntityRegistry.Locations[i].ReviewStatus = ""
+		}
+		for i := range out.EntityRegistry.Props {
+			out.EntityRegistry.Props[i].ReviewStatus = ""
+		}
+	}
+	for _, art := range out.SceneArtifacts {
+		if art == nil {
+			continue
+		}
+		art.ReviewStatus = ""
+		if art.Breakdown != nil {
+			art.Breakdown.ReviewStatus = ""
+		}
+		if art.Analysis != nil {
+			art.Analysis.ReviewStatus = ""
+		}
+	}
+	for i := range out.ShotList {
+		out.ShotList[i].ReviewStatus = ""
+	}
+	for i := range out.VisualDesigns {
+		out.VisualDesigns[i].ReviewStatus = ""
+	}
+	return out
+}
+
 func hashReviewContent(body any) (string, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -213,11 +270,12 @@ func hashReviewContent(body any) (string, error) {
 }
 
 func artifactBodyForReview(pipe *ScriptPipeline, kind string) (any, error) {
+	pipe = stableReviewContent(pipe)
 	switch kind {
 	case "episode_story":
-		return map[string]any{"story": pipe.StoryMap, "global_beats": pipe.GlobalBeats, "registry": pipe.EntityRegistry, "scenes": pipe.SceneArtifacts, "continuity": pipe.Continuity}, nil
+		return map[string]any{"story": pipe.StoryMap, "global_beats": pipe.GlobalBeats, "registry": pipe.EntityRegistry, "scenes": pipe.SceneArtifacts, "spaces": pipe.SceneSpaces, "continuity": pipe.Continuity}, nil
 	case "production_blueprint":
-		return map[string]any{"story": pipe.StoryMap, "global_beats": pipe.GlobalBeats, "registry": pipe.EntityRegistry, "scenes": pipe.SceneArtifacts, "continuity": pipe.Continuity, "shots": pipe.ShotList, "visual_designs": pipe.VisualDesigns}, nil
+		return map[string]any{"story": pipe.StoryMap, "global_beats": pipe.GlobalBeats, "registry": pipe.EntityRegistry, "scenes": pipe.SceneArtifacts, "spaces": pipe.SceneSpaces, "continuity": pipe.Continuity, "shots": pipe.ShotList, "visual_designs": pipe.VisualDesigns}, nil
 	default:
 		return nil, fmt.Errorf("unsupported review artifact kind %q", kind)
 	}

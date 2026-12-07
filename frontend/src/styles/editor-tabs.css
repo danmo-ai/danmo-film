@@ -1,4 +1,4 @@
-/* Editor tabs: one quiet rail, with the same hierarchy as Danmo Novel. */
+/* Peer workspace tabs: no step, completion or progress treatment. */
 .lv-editor-tabs-shell {
   width: 100%;
   min-width: 0;
@@ -7,57 +7,68 @@
   scrollbar-width: none;
 }
 .lv-editor-tabs-shell::-webkit-scrollbar { display: none; }
+
 .lv-editor-tabs {
   display: flex;
   align-items: center;
   gap: 4px;
   width: max-content;
   min-width: 100%;
+  padding: 4px;
+  border: 1px solid var(--dq-border-subtle);
+  border-radius: var(--film-radius-md);
+  background: var(--dq-fill-muted-surface);
+  box-sizing: border-box;
 }
-.lv-editor-tabs__connector { display: none; }
+.lv-editor-tabs__label { color: inherit; }
 .lv-editor-tabs__tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  min-height: 38px;
-  padding: 7px 10px;
-  border: 0;
-  border-radius: 8px;
+  gap: 8px;
+  min-height: 40px;
+  padding: 7px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--film-radius-sm);
   background: transparent;
   color: var(--dq-label-secondary);
-  font: 500 13px/1.3 var(--font-ui);
+  font: 500 var(--film-text-sm)/1.3 var(--font-ui);
   white-space: nowrap;
   cursor: pointer;
+  transition: background .15s ease, border-color .15s ease, box-shadow .15s ease, color .15s ease;
 }
-.lv-editor-tabs__tab:hover:not(:disabled) { background: var(--dq-fill-control-hover); color: var(--ink); }
-.lv-editor-tabs__tab--active { background: var(--dq-accent-tint); color: var(--accent); }
-.lv-editor-tabs__tab--active .lv-editor-tabs__label { color: var(--accent); font-weight: 600; }
-.lv-editor-tabs__icon { display: inline-grid; place-items: center; width: 16px; height: 16px; color: var(--dq-label-tertiary); font-size: 11px; }
-.lv-editor-tabs__icon--done { color: var(--accent); }
-.lv-editor-tabs__tab--active .lv-editor-tabs__icon { color: var(--accent); }
-.lv-editor-tabs__text { display: inline-flex; align-items: center; gap: 4px; }
-.lv-editor-tabs__label { color: inherit; }
+.lv-editor-tabs__tab:hover:not(:disabled):not(.lv-editor-tabs__tab--active) {
+  background: var(--dq-fill-control-hover);
+  color: var(--ink);
+}
+.lv-editor-tabs__tab--active {
+  border-color: var(--dq-border-subtle);
+  background: var(--dq-bg-elevated);
+  color: var(--dq-accent);
+  box-shadow: var(--dq-shadow-sm);
+}
+.lv-editor-tabs__tab--active .lv-editor-tabs__label { color: var(--dq-accent); font-weight: 600; }
 .lv-editor-tabs__desc { display: none; }
 .lv-editor-tabs__badge {
-  min-width: 16px;
+  min-width: 19px;
+  height: 19px;
   padding: 1px 5px;
-  border-radius: 999px;
+  border-radius: var(--film-radius-xs);
   background: var(--dq-fill-muted-control);
-  color: var(--dq-label-secondary);
-  font-size: 10px;
+  color: var(--dq-label-tertiary);
+  font-size: var(--film-text-2xs);
   font-variant-numeric: tabular-nums;
+  line-height: 17px;
   text-align: center;
-}
-.lv-editor-tabs__tab--active .lv-editor-tabs__badge { background: var(--dq-accent-tint-strong); color: var(--accent); }
-.lv-editor-tabs__tab--disabled { opacity: 0.5; cursor: not-allowed; }
-
-.lv-editor-tabs--cards {
-  width: 100%;
-  padding: 4px;
-  border-radius: 12px;
-  background: var(--dq-fill-muted-control);
   box-sizing: border-box;
 }
-.lv-editor-tabs--cards .lv-editor-tabs__tab { flex: 1; min-width: 0; padding-inline: 14px; }
-.lv-editor-tabs--cards .lv-editor-tabs__tab--active { background: #fff; box-shadow: 0 2px 8px rgba(20,35,31,.08); }
+.lv-editor-tabs__tab--active .lv-editor-tabs__badge { background: var(--dq-accent-tint); color: var(--dq-accent); }
+.lv-editor-tabs__tab--disabled { opacity: 0.5; cursor: not-allowed; }
+
+@media (max-width: 800px) {
+  .lv-editor-tabs { gap: 3px; }
+  .lv-editor-tabs__tab { min-height: 40px; padding-inline: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lv-editor-tabs__tab { transition: none; }
+}

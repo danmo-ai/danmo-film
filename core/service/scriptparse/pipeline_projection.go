@@ -40,7 +40,7 @@ func ShotsFromPipeline(pipe *ScriptPipeline) []map[string]any {
 		}
 		start, video, keyframe, scenePrompt := resolveShotPrompts(gp, sh)
 		sceneLook := resolveShotSceneLook(pipe, gp, sh)
-		// v4: reference bindings are deterministic look/location asset pointers;
+		// Reference bindings are deterministic look/location asset pointers;
 		// the media phase compiles them into typed group references.
 		refs := []map[string]any{}
 		for _, b := range sh.CastBindings {
@@ -55,11 +55,11 @@ func ShotsFromPipeline(pipe *ScriptPipeline) []map[string]any {
 			"id": sh.ShotID, "order": i, "scene_id": sh.SceneID, "source_beat_ids": sh.SourceBeatIDs,
 			// Canonical UI shot state fields so a server-projected storyboard is
 			// directly renderable without client-side patching.
-			// v4 hard cutover: no per-shot keyframe/tail-chain slot state is
+			// hard cutover: no per-shot keyframe/tail-chain slot state is
 			// projected. Shots carry narrative + cut timing; media is compiled
 			// into ShotGroups at the group layer.
 			"status":       "draft",
-			"duration_sec": sh.DurationSec, "shot_size": sh.ShotSize, "camera_angle": sh.CameraAngle, "camera_movement": sh.CameraMovement,
+			"duration_sec": sh.DurationSec, "shot_size": sh.ShotSize, "shot_function": firstNonEmpty(sh.ShotFunction, ShotFunctionNarrative), "camera_angle": sh.CameraAngle, "camera_movement": sh.CameraMovement,
 			"composition": sh.Composition, "camera_move": sh.CameraMove, "performance_plans": sh.PerformancePlans, "lighting": sh.Lighting, "audio_plan": sh.AudioPlan,
 			"reference_assets": refs, "artifact_version": sh.ArtifactVersion, "plan_version": sh.PlanVersion, "input_manifest_hash": sh.InputManifestHash, "visual_action": sh.VisualAction,
 			"visual_prompt": firstNonEmpty(keyframe, start, sh.VisualAction), "start_visual_prompt": start, "end_visual_prompt": firstNonEmpty(gp.EndVisual, sh.EndState),
@@ -70,6 +70,8 @@ func ShotsFromPipeline(pipe *ScriptPipeline) []map[string]any {
 			"negative_prompt": gp.NegativePrompt, "audio_prompt": gp.AudioPrompt, "prop_ids": firstNonEmptySlice(gp.PropIDs, sh.PropIDs),
 			"clip_start_state": firstNonEmpty(sh.StartState, start), "clip_end_state": firstNonEmpty(sh.EndState, gp.EndVisual),
 			"preview_frame_asset_id": sh.PreviewFrameAssetID, "start_frame_asset_ref": sh.StartFrameAssetRef, "end_frame_asset_ref": sh.EndFrameAssetRef, "source_video_asset_ref": sh.SourceVideoAssetRef,
+			"control_mode": firstNonEmpty(sh.ControlMode, ControlModeReference),
+			"blocking":     sh.Blocking, "transition_in": sh.TransitionIn, "proposals": sh.Proposals,
 			"execution_ir": sh.ExecutionIR, "quality_tier": firstNonEmpty(sh.QualityTier, "B"),
 		})
 	}
@@ -116,7 +118,9 @@ func RosterFromPipeline(pipe *ScriptPipeline) (characters, scenes []map[string]a
 		}
 		characters = append(characters, map[string]any{"id": c.CharacterID, "name": c.Name, "role": firstNonEmpty(c.Role, "supporting"), "aliases": c.Aliases,
 			"age_range": c.AgeRange, "gender_presentation": c.GenderPresentation, "identity_baseline": c.IdentityBaseline,
-			"visual_identity": c.VisualIdentity, "voice_id": c.VoiceID, "voice_manner": c.VoiceManner, "performance_notes": c.PerformanceNotes,
+			"visual_identity": c.VisualIdentity, "voice_id": c.VoiceID, "voice_manner": c.VoiceManner,
+			"voice_preset_id":   c.VoicePresetID,
+			"voice_description": c.VoiceDescription, "performance_notes": c.PerformanceNotes,
 			"default_look_id": defaultLookID(c.CharacterID, c.Looks), "looks": looks, "decision": c.Decision, "scope": c.Scope, "episode_only": c.Scope == "episode"})
 	}
 	for _, loc := range pipe.EntityRegistry.Locations {
@@ -226,8 +230,29 @@ func attachMatch(incoming map[string]any, masters []map[string]any, idField stri
 
 // AttachRosterToEpisode applies explicit episode scope and exact IDs/names;
 // fuzzy matching never substitutes an unrelated series identity.
+// PropsFromPipeline episodes the optional prop asset registry without inventing
+// Media. Descriptions alone are sufficient for generation.
+func PropsFromPipeline(pipe *ScriptPipeline) []map[string]any {
+	if pipe == nil || pipe.EntityRegistry == nil {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(pipe.EntityRegistry.Props))
+	for _, prop := range pipe.EntityRegistry.Props {
+		out = append(out, map[string]any{
+			"id": prop.ElementID, "name": prop.Name, "description": prop.Description,
+			"category": prop.Category, "scope": ScopeEpisode, "scene_ids": jsonStrings(prop.SceneIDs),
+			"reference_asset_id": prop.ReferenceAssetID, "holder_character_id": prop.HolderCharacterID,
+		})
+	}
+	return out
+}
+
 func AttachRosterToEpisode(pipe *ScriptPipeline, episodeState, seriesState map[string]any) EpisodeRosterAttachment {
 	chars, locations := RosterFromPipeline(pipe)
+	episodeState["props"] = mergePropsFromPipeline(episodeState["props"], PropsFromPipeline(pipe), pipe.EntityRegistry)
+	if seriesProps := rosterRows(seriesState["props"]); len(seriesProps) > 0 {
+		episodeState["props"] = append(stateMaps(episodeState["props"]), seriesProps...)
+	}
 	seriesCharacters := rosterRows(seriesState["characters"])
 	seriesLocations := rosterRows(seriesState["scenes"])
 	ownedCharacters := rosterRowByID(rosterRows(episodeState["characters"]), "id")
@@ -325,13 +350,45 @@ func AttachRosterToEpisode(pipe *ScriptPipeline, episodeState, seriesState map[s
 	return out
 }
 
+// mergePropsFromPipeline keeps user-owned descriptions and asset decisions.
+// Registries without a new prop still inherit a matching persisted prop; newly
+// parsed props are additive, never destructive to the user's asset library.
+func mergePropsFromPipeline(prior any, projected []map[string]any, reg *EntityRegistry) []any {
+	byID := map[string]map[string]any{}
+	for _, prop := range rosterRows(prior) {
+		byID[asStringStateProjection(prop["id"])] = prop
+	}
+	if reg != nil {
+		for _, prop := range reg.Props {
+			if _, ok := byID[prop.ElementID]; !ok {
+				byID[prop.ElementID] = map[string]any{
+					"id": prop.ElementID, "name": prop.Name, "description": prop.Description,
+					"category": prop.Category, "scope": ScopeEpisode, "scene_ids": jsonStrings(prop.SceneIDs),
+				}
+			}
+		}
+	}
+	out := []any{}
+	for _, prop := range projected {
+		if old := byID[asStringStateProjection(prop["id"])]; old != nil {
+			for _, key := range []string{"description", "reference_asset_id", "holder_character_id", "scope"} {
+				if old[key] != nil {
+					prop[key] = old[key]
+				}
+			}
+		}
+		out = append(out, prop)
+	}
+	return out
+}
+
 func mergeRosterLooks(incoming any, prior any) []any {
 	rows := rosterRows(incoming)
 	old := rosterRowByID(rosterRows(prior), "id")
 	out := []any{}
 	for _, row := range rows {
 		if previous := old[asStringStateProjection(row["id"])]; previous != nil {
-			for _, key := range []string{"wardrobe_ref_asset_id", "reference_asset_id", "environment_prompt", "vision_description"} {
+			for _, key := range []string{"wardrobe_ref_asset_id", "reference_asset_id", "vision_description"} {
 				if previous[key] != nil {
 					row[key] = previous[key]
 				}

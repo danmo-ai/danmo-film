@@ -6,7 +6,17 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/danmo-ai/danmo-film/core/service/scriptparse"
 )
+
+func (a *App) productionVoicePresets(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"items": scriptparse.VoicePresets()})
+}
+
+func (a *App) productionVisualStyles(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"items": scriptparse.VisualStyles()})
+}
 
 // productionVoices lists one audio profile's live vendor voices for the cast
 // voice selector. No local curated catalog.

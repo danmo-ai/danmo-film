@@ -22,10 +22,11 @@ type PreviewFrameBinding struct {
 }
 
 func (s *ProductionService) PreviewFramePlan(episodeID, shotID string) (*PreviewFramePlan, error) {
-	_, pipe, err := s.loadRun(episodeID)
+	agg, pipe, err := s.loadRun(episodeID)
 	if err != nil {
 		return nil, err
 	}
+	s.hydrateRegistryVoices(pipe, agg.SeriesID)
 	sh := shotByID(pipe, shotID)
 	if sh == nil {
 		return nil, fmt.Errorf("shot %s not found", shotID)
@@ -41,9 +42,14 @@ func (s *ProductionService) PreviewFramePlan(episodeID, shotID string) (*Preview
 	if ir := ExecutionIRPrompt(sh.ExecutionIR); ir != "" {
 		plan.Prompt = strings.TrimSpace(plan.Prompt + "\n" + ir)
 	}
-	for _, ref := range groupReferenceAssets(pipe, *sh) {
+	refs := groupReferenceAssets(pipe, *sh, 0, false)
+	for _, ref := range refs {
 		plan.References = append(plan.References, ref.AssetRef)
 	}
+	scene, props := groupEntityPromptContext(pipe, *sh)
+	characters := groupCharacterPromptContext(pipe, *sh)
+	port.SortOmniReferences(refs)
+	plan.Prompt = appendEntityPromptContext(plan.Prompt, scene, props, refs, characters)
 	if strings.EqualFold(sh.QualityTier, "A") || sh.StartFrameAssetRef != "" || sh.EndFrameAssetRef != "" {
 		plan.Count = 2
 	}
@@ -97,7 +103,7 @@ func (s *ProductionService) BindPreviewFrame(episodeID string, binding PreviewFr
 	if err := s.persistAfterRun(agg, pipe, nil); err != nil {
 		return nil, err
 	}
-	fresh, err := s.V4.GetAggregate(port.AggProductionPipeline, agg.ID)
+	fresh, err := s.Records.GetAggregate(port.AggProductionPipeline, agg.ID)
 	if err != nil || fresh == nil {
 		return nil, err
 	}
@@ -113,7 +119,7 @@ func (s *ProductionService) BindPreviewFrame(episodeID string, binding PreviewFr
 		// using the existing approved ShotGroup until a controlled binding changes.
 		state["preview_revision"] = binding.AssetID
 	}
-	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, agg.Status, state, "", ""); err != nil {
+	if _, err := s.Records.UpdateAggregate(port.AggProductionPipeline, agg.ID, agg.Status, state); err != nil {
 		return nil, err
 	}
 	return s.GetProduction(episodeID)
@@ -149,9 +155,9 @@ func EvaluateMediaQA(asset *port.FilmAsset, expectedDuration float64, tier strin
 	card.AssetID = asset.ID
 	card.TechnicalStatus = "passed"
 	card.Checks = append(card.Checks, QACheck{Kind: "local_bytes", Status: "passed"})
-	duration := asFloatV4(asset.Metadata["duration_sec"])
+	duration := stateFloat(asset.Metadata["duration_sec"])
 	if duration <= 0 {
-		duration = asFloatV4(asset.Metadata["video_duration_sec"])
+		duration = stateFloat(asset.Metadata["video_duration_sec"])
 	}
 	if expectedDuration > 0 && duration > 0 {
 		status := "passed"
@@ -164,6 +170,7 @@ func EvaluateMediaQA(asset *port.FilmAsset, expectedDuration float64, tier strin
 		card.NeedsHuman = true
 	}
 	card.Checks = append(card.Checks, QACheck{Kind: "semantic_acceptance", Status: "pending", Detail: "independent visual/audio review has not run"})
+	card.Checks = append(card.Checks, QACheck{Kind: "spatial_continuity", Status: "pending", Detail: "camera, blocking, prop and cross-shot spatial review has not run"})
 	card.AutoAcceptEligible = card.TechnicalStatus == "passed" && card.ContentStatus == "passed" && !strings.EqualFold(tier, "A")
 	return card
 }

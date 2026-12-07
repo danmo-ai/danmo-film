@@ -6,12 +6,12 @@ import (
 	"io"
 	"mime"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/danmo-ai/danmo-film/core/port"
+	"github.com/danmo-ai/danmo-film/core/service/assemble"
 	"github.com/danmo-ai/danmo-film/core/store/sqlite"
 )
 
@@ -88,6 +88,18 @@ func IngestProviderAsset(ctx context.Context, gen port.GenerationProvider, store
 	if cached != nil {
 		return cached, nil
 	}
+	// The same finished task can arrive twice at once (SSE result event and a
+	// poll/refresh). Serialize ingest per provider ref so the second caller sees
+	// the first row instead of writing a duplicate file.
+	unlock := lockProviderRef(gen.ID(), ref)
+	defer unlock()
+	cached, err = store.FindByProviderRef(gen.ID(), ref)
+	if err != nil {
+		return nil, err
+	}
+	if cached != nil {
+		return cached, nil
+	}
 	suffix := ".mp4"
 	switch kind {
 	case "image":
@@ -121,7 +133,7 @@ func IngestProviderAsset(ctx context.Context, gen port.GenerationProvider, store
 	// Probe real duration so media QA judges against measured bytes, not
 	// provider claims. A missing probe leaves QA pending (human), never fake.
 	if (kind == "video" || kind == "audio") && metadata["duration_sec"] == nil {
-		if d, probeErr := probeMediaDuration(tmp.Name()); probeErr == nil && d > 0 {
+		if d, probeErr := assemble.ProbeMediaDuration(tmp.Name()); probeErr == nil && d > 0 {
 			if metadata == nil {
 				metadata = map[string]any{}
 			}
@@ -152,16 +164,7 @@ func IngestTaskAssetIDs(ctx context.Context, gen port.GenerationProvider, store 
 	case "queued", "pending", "running", "cancelled", "canceled", "failed", "error":
 		return out
 	}
-	kind := defaultKind
-	if kind == "" {
-		kind = "video"
-	}
-	tk := strings.ToLower(str(out["kind"]) + str(out["task_kind"]))
-	if strings.Contains(tk, "image") {
-		kind = "image"
-	} else if strings.Contains(tk, "audio") {
-		kind = "audio"
-	}
+	kind := TaskMediaKind(out, defaultKind)
 	tid := str(out["id"])
 	if tid == "" {
 		tid = str(out["task_id"])
@@ -378,6 +381,95 @@ func str(v any) string {
 	return s
 }
 
+var providerRefLocks = struct {
+	sync.Mutex
+	entries map[string]*providerRefLock
+}{entries: map[string]*providerRefLock{}}
+
+type providerRefLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockProviderRef serializes ingest of one provider asset across concurrent
+// result transports in this process. Entries are dropped when the last waiter
+// leaves, so the map does not grow with asset count.
+func lockProviderRef(provider, ref string) func() {
+	key := provider + "\x00" + ref
+	providerRefLocks.Lock()
+	entry := providerRefLocks.entries[key]
+	if entry == nil {
+		entry = &providerRefLock{}
+		providerRefLocks.entries[key] = entry
+	}
+	entry.refs++
+	providerRefLocks.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		providerRefLocks.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(providerRefLocks.entries, key)
+		}
+		providerRefLocks.Unlock()
+	}
+}
+
+// TaskMediaKind reads the asset kind a finished generation task produced. Task
+// payloads differ per provider and per transport (poll response vs SSE result
+// event), so infer from every neutral signal the contract may carry: an explicit
+// `media` field, a task/action label (`image.generation`, `image.create`), the
+// produced file extension, or an audio-format hint. Only then fall back.
+func TaskMediaKind(task map[string]any, fallback string) string {
+	switch media := strings.ToLower(strings.TrimSpace(str(task["media"]))); media {
+	case "image", "video", "audio":
+		return media
+	}
+	label := strings.ToLower(strings.Join([]string{
+		str(task["kind"]), str(task["task_kind"]), str(task["action"]),
+	}, " "))
+	switch {
+	case strings.Contains(label, "image"):
+		return "image"
+	case strings.Contains(label, "audio"):
+		return "audio"
+	case strings.Contains(label, "video"):
+		return "video"
+	}
+	for _, path := range stringList(task["output_paths"]) {
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".png", ".jpg", ".jpeg", ".webp":
+			return "image"
+		case ".wav", ".mp3", ".m4a", ".flac":
+			return "audio"
+		case ".mp4", ".mov", ".webm":
+			return "video"
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return "video"
+}
+
+func stringList(v any) []string {
+	switch list := v.(type) {
+	case []string:
+		return list
+	case []any:
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			if s := str(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
 func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -394,17 +486,4 @@ func copyFile(src, dst string) error {
 	defer out.Close()
 	_, err = io.Copy(out, in)
 	return err
-}
-
-// probeMediaDuration measures the real container duration with ffprobe.
-func probeMediaDuration(path string) (float64, error) {
-	exe, err := exec.LookPath("ffprobe")
-	if err != nil {
-		return 0, err
-	}
-	out, err := exec.Command(exe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path).Output()
-	if err != nil {
-		return 0, err
-	}
-	return strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
 }

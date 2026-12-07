@@ -6,7 +6,7 @@ import (
 )
 
 // KnownGenVendors are adapter presets (not unique instance ids).
-// v4 video: Wan 3.0 (dashscope), MiniMax H3 (minimax), LTX 2.5 (ltx),
+// video: Wan 3.0 (dashscope), MiniMax H3 (minimax), LTX 2.5 (ltx),
 // Seedance (volcengine). danmo-make stays an image/audio peer.
 var KnownGenVendors = []string{"danmo-make", "dashscope", "minimax", "ltx", "volcengine"}
 
@@ -58,6 +58,8 @@ func GenVendorLabel(id string) string {
 		return "MiniMax"
 	case "ltx":
 		return "LTX"
+	case "volcengine":
+		return "火山引擎"
 	case "danmo-make":
 		return "Danmo Make"
 	default:
@@ -299,8 +301,15 @@ func FindGenVendorForModel(s Settings, ref string) (GenVendor, string, error) {
 	return GenVendor{}, "", fmt.Errorf("model %q is not enabled on provider %q", modelID, providerID)
 }
 
-// GenProfilesToAny serializes profiles for settings JSON.
+// GenProfilesToAny serializes video profiles for settings JSON.
 func GenProfilesToAny(profiles []GenProfile) []any {
+	return genProfilesToAny(profiles, NormalizeGenVendorID)
+}
+
+// genProfilesToAny keeps each profile kind's vendor id intact; using one
+// normalizer for every media would drop vendors owned by another kind
+// (e.g. openai images or dashscope-token-plan audio).
+func genProfilesToAny(profiles []GenProfile, normalizeVendor func(string) string) []any {
 	out := make([]any, 0, len(profiles))
 	for _, p := range profiles {
 		models := make([]any, 0, len(p.Models))
@@ -312,7 +321,7 @@ func GenProfilesToAny(profiles []GenProfile) []any {
 		out = append(out, map[string]any{
 			"id":       p.ID,
 			"label":    p.Label,
-			"vendor":   NormalizeGenVendorID(p.Vendor),
+			"vendor":   normalizeVendor(p.Vendor),
 			"base_url": p.BaseURL,
 			"api_key":  p.APIKey,
 			"enabled":  p.Enabled,

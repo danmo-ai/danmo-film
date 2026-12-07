@@ -16,12 +16,12 @@ const { t } = useI18n();
 interface NavItem {
   id: string;
   label: string;
-  action: 'route' | 'task_queue';
 }
 
 const items = computed((): NavItem[] => [
-  { id: 'long_video_create', label: t('nav.library'), action: 'route' },
-  { id: 'model_logs', label: t('nav.model_logs'), action: 'route' },
+  { id: 'long_video_create', label: t('nav.library') },
+  { id: 'model_logs', label: t('nav.model_logs') },
+  { id: 'task_logs', label: t('nav.task_logs') },
 ]);
 
 function go(item: NavItem) {
@@ -34,7 +34,7 @@ function go(item: NavItem) {
     <button
       type="button"
       class="dq-sidebar-nav__brand-link"
-      :aria-label="t('video.filmAllProjects')"
+      :aria-label="t('video.filmAllSeries')"
       @click="emit('navigate', 'long_video_create')"
     >
       <span class="dq-sidebar-nav__brand" aria-hidden="true">
@@ -90,7 +90,7 @@ function go(item: NavItem) {
   min-height: 36px;
   padding: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--film-radius-sm);
   background: transparent;
   color: var(--dq-label-primary);
   cursor: pointer;
@@ -101,7 +101,7 @@ function go(item: NavItem) {
   place-items: center;
   width: 34px;
   height: 34px;
-  border-radius: 10px;
+  border-radius: var(--film-radius-sm);
   background: var(--dq-label-primary);
   color: var(--film-panel);
   flex-shrink: 0;
@@ -109,7 +109,7 @@ function go(item: NavItem) {
 
 .dq-sidebar-nav__wordmark {
   color: var(--dq-label-primary);
-  font-size: 15px;
+  font-size: var(--film-text-md);
   font-weight: 650;
   letter-spacing: -0.02em;
   white-space: nowrap;
@@ -127,10 +127,10 @@ function go(item: NavItem) {
   min-height: 36px;
   padding: 7px 12px;
   border: 0;
-  border-radius: 9px;
+  border-radius: var(--film-radius-sm);
   background: transparent;
   color: var(--dq-label-secondary);
-  font-size: 13px;
+  font-size: var(--film-text-sm);
   font-weight: 500;
   cursor: pointer;
   transition: color 150ms ease, background-color 150ms ease;
@@ -154,7 +154,7 @@ function go(item: NavItem) {
   bottom: 1px;
   left: 12px;
   height: 2px;
-  border-radius: 2px;
+  border-radius: var(--film-radius-xs);
   background: var(--film-accent);
 }
 
@@ -168,6 +168,6 @@ function go(item: NavItem) {
   .dq-sidebar-nav { gap: 12px; }
   .dq-sidebar-nav__wordmark { display: none; }
   .dq-sidebar-nav__group { gap: 0; }
-  .dq-sidebar-nav__item { padding-right: 9px; padding-left: 9px; font-size: 11px; }
+  .dq-sidebar-nav__item { padding-right: 9px; padding-left: 9px; font-size: var(--film-text-2xs); }
 }
 </style>

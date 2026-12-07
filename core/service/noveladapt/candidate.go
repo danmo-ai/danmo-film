@@ -40,25 +40,25 @@ type CandidateResult struct {
 // human outline acceptance for its exact active version. Only text LLM cost is
 // incurred here — never media calls.
 func (s *Service) GenerateCandidate(ctx context.Context, seriesID, planID string, episodeNumber int, model, route string) (*CandidateResult, error) {
-	planAgg, err := s.V4.GetAggregate(port.AggAdaptationPlan, planID)
+	planAgg, err := s.Records.GetAggregate(port.AggAdaptationPlan, planID)
 	if err != nil || planAgg == nil {
 		return nil, fmt.Errorf("plan %s not found", planID)
 	}
 	if planAgg.Status != "approved" {
 		return nil, fmt.Errorf("outline plan must be human-approved before candidate generation (status=%s)", planAgg.Status)
 	}
-	approvals, err := s.V4.ListApprovals(port.AggAdaptationPlan, planID)
+	approvals, err := s.Records.ListApprovals(port.AggAdaptationPlan, planID)
 	if err != nil {
 		return nil, err
 	}
 	accepted := false
 	for _, a := range approvals {
-		if a.Kind == port.ApprovalOutlineAcceptance && a.Decision == "approved" && a.Version == planAgg.ActiveVersion && a.Hash == planAgg.ActiveHash {
+		if a.Kind == port.ApprovalOutlineAcceptance && a.Decision == "approved" {
 			accepted = true
 		}
 	}
 	if !accepted {
-		return nil, fmt.Errorf("no outline acceptance bound to plan version %s", planAgg.ActiveVersion)
+		return nil, fmt.Errorf("plan %s has no outline acceptance", planID)
 	}
 	planRefMap, _ := planAgg.State["plan_ref"].(map[string]any)
 	planRef, err := refFromMap(planRefMap)
@@ -151,20 +151,12 @@ func (s *Service) GenerateCandidate(ctx context.Context, seriesID, planID string
 	if route != "" && route != "default" {
 		candID = fmt.Sprintf("%s_ep%02d_%s", planID, episodeNumber, route)
 	}
-	candVersion, err := s.nextVersion(seriesID, "novel.candidate", candID)
-	if err != nil {
-		return nil, err
-	}
 	// Scene files first; candidate references them.
 	var sceneRefs []artifacts.Ref
 	var rendered []map[string]any
 	for si, sc := range scenes {
 		order := orInt(asInt(sc["order"]), si+1)
-		scID := fmt.Sprintf("%s_%s_s%02d", candID, candVersion, order)
-		scVersion, err := s.nextVersion(seriesID, "novel.scene", scID)
-		if err != nil {
-			return nil, err
-		}
+		scID := fmt.Sprintf("%s_s%02d", candID, order)
 		dialogue := normalizeOccurrences(asMaps(sc["dialogue"]), "line")
 		actions := normalizeOccurrences(asMaps(sc["actions"]), "text")
 		if len(actions) == 0 {
@@ -181,7 +173,7 @@ func (s *Service) GenerateCandidate(ctx context.Context, seriesID, planID string
 			"dialogue": dialogue, "actions": actions,
 			"evidence_refs": sc["evidence"], "source_event_refs": eventRefMapsFor(bibleBody, asStrings(sc["source_event_ids"])),
 		}
-		e, err := artifacts.NewEnvelope("novel.scene", scID, scVersion, body, nil, []artifacts.Ref{outlineRef}, producer)
+		e, err := artifacts.NewEnvelope("novel.scene", scID, body, nil, []artifacts.Ref{outlineRef}, producer)
 		if err != nil {
 			return nil, err
 		}
@@ -204,21 +196,21 @@ func (s *Service) GenerateCandidate(ctx context.Context, seriesID, planID string
 		return nil, fmt.Errorf("candidate failed production preprocess: %w", err)
 	}
 	sceneRefMaps := make([]any, 0, len(sceneRefs))
-	var edges []port.V4LineageEdge
+	var edges []port.LineageEdge
 	for _, r := range sceneRefs {
 		sceneRefMaps = append(sceneRefMaps, refMap(r))
-		edges = append(edges, port.V4LineageEdge{
-			SeriesID: seriesID, FromKind: outlineRef.Kind, FromID: outlineRef.ArtifactID, FromVer: outlineRef.Version, FromHash: outlineRef.Hash,
-			ToKind: r.Kind, ToID: r.ArtifactID, ToVer: r.Version, ToHash: r.Hash, Relation: "adapted_scene",
+		edges = append(edges, port.LineageEdge{
+			SeriesID: seriesID, FromKind: outlineRef.Kind, FromID: outlineRef.ArtifactID,
+			ToKind: r.Kind, ToID: r.ArtifactID, Relation: "adapted_scene",
 		})
 	}
 	candBody := map[string]any{
 		"outline_ref": refMap(outlineRef), "route": orDefault(route, "default"),
 		"scene_refs": sceneRefMaps, "script_hash": hashText(scriptMD),
 		"coverage":      map[string]any{"scenes": len(scenes), "allocations": len(asMaps(outlineBody["event_allocations"]))},
-		"open_blockers": []any{}, "base_revision": 0,
+		"open_blockers": []any{},
 	}
-	ce, err := artifacts.NewEnvelope("novel.candidate", candID, candVersion, candBody, nil, append([]artifacts.Ref{outlineRef}, sourceRefs...), producer)
+	ce, err := artifacts.NewEnvelope("novel.candidate", candID, candBody, nil, append([]artifacts.Ref{outlineRef}, sourceRefs...), producer)
 	if err != nil {
 		return nil, err
 	}
@@ -227,20 +219,18 @@ func (s *Service) GenerateCandidate(ctx context.Context, seriesID, planID string
 		return nil, err
 	}
 	if _, err := s.Files.WriteSeriesFile(seriesID,
-		fmt.Sprintf("adaptations/%s/candidates/%s/%s/script.md", planID, candID, candVersion), []byte(scriptMD)); err != nil {
+		fmt.Sprintf("adaptations/%s/candidates/%s/script.md", planID, candID), []byte(scriptMD)); err != nil {
 		return nil, err
 	}
-	if err := s.V4.AppendLineage(edges); err != nil {
+	if err := s.Records.AppendLineage(edges); err != nil {
 		return nil, err
 	}
-	if existing, _ := s.V4.GetAggregate(port.AggScriptCandidate, candID); existing != nil {
-		if _, err := s.V4.UpdateAggregate(port.AggScriptCandidate, candID, existing.Revision, "draft",
-			map[string]any{"candidate_ref": refMap(candRef), "plan_id": planID, "episode_number": episodeNumber}, candRef.Version, candRef.Hash); err != nil {
+	if existing, _ := s.Records.GetAggregate(port.AggScriptCandidate, candID); existing != nil {
+		if _, err := s.Records.UpdateAggregate(port.AggScriptCandidate, candID, "draft", map[string]any{"candidate_ref": refMap(candRef), "plan_id": planID, "episode_number": episodeNumber}); err != nil {
 			return nil, err
 		}
-	} else if _, err := s.V4.CreateAggregate(port.V4Aggregate{
+	} else if _, err := s.Records.CreateAggregate(port.ProductionRecord{
 		Kind: port.AggScriptCandidate, ID: candID, SeriesID: seriesID, Status: "draft",
-		ActiveVersion: candRef.Version, ActiveHash: candRef.Hash,
 		State: map[string]any{"candidate_ref": refMap(candRef), "plan_id": planID, "episode_number": episodeNumber},
 	}); err != nil {
 		return nil, err

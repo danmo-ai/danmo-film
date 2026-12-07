@@ -319,6 +319,77 @@ func TestMergeArtifactFieldsSupportsNewArtifactKinds(t *testing.T) {
 	}
 }
 
+func TestMergeArtifactFieldsAcceptsParentArrayPatch(t *testing.T) {
+	pipe := reviewTestPipeline()
+	pipe.ShotList[0].CastBindings = []ShotCastBinding{{CharacterID: "c1", LookID: "old"}}
+	target := RepairTarget{FindingID: "RULE_008", ArtifactID: "SHOT_s1", FieldPath: "shot_list[0].cast_bindings[0].look_id"}
+	artifact, _, kind := resolveArtifactJSON(pipe, target)
+	if kind != "shot" || artifact == nil {
+		t.Fatalf("artifact did not resolve: kind=%s", kind)
+	}
+	patch := map[string]any{"cast_bindings": []any{map[string]any{"character_id": "c1", "look_id": "new"}}}
+	if err := mergeArtifactFields(pipe, target, kind, artifact, patch, []string{"shot_list[0].cast_bindings[0].look_id"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pipe.ShotList[0].CastBindings[0].LookID; got != "new" {
+		t.Fatalf("look_id=%q", got)
+	}
+}
+
+func TestMergeArtifactFieldsMatchesRegistryRowsByID(t *testing.T) {
+	// A partial patch echoes the artifact root but only carries the changed row,
+	// so the live array index no longer addresses it: resolve by character_id.
+	pipe := reviewTestPipeline()
+	pipe.EntityRegistry.Characters = []RegistryCharacter{
+		{CharacterID: "c1", Name: "A"},
+		{CharacterID: "c2", Name: "B"},
+		{CharacterID: "c3", Name: "C", IdentityBaseline: "task force member"},
+	}
+	target := RepairTarget{FindingID: "RULE_003", ArtifactID: "CHARACTER_c3"}
+	artifact, _, kind := resolveArtifactJSON(pipe, target)
+	if kind != "character" || artifact == nil {
+		t.Fatalf("artifact did not resolve: kind=%s", kind)
+	}
+	patch := map[string]any{"entity_registry": map[string]any{
+		"characters": []any{map[string]any{"character_id": "c3", "identity_baseline": "network security analyst"}},
+	}}
+	if err := mergeArtifactFields(pipe, target, kind, artifact, patch, []string{"entity_registry.characters[2].identity_baseline"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pipe.EntityRegistry.Characters[2].IdentityBaseline; got != "network security analyst" {
+		t.Fatalf("identity_baseline=%q", got)
+	}
+	if pipe.EntityRegistry.Characters[0].IdentityBaseline != "" {
+		t.Fatalf("unrelated row mutated: %+v", pipe.EntityRegistry.Characters[0])
+	}
+}
+
+func TestProtectedByStoryInvariant(t *testing.T) {
+	protected := []string{
+		"entity_registry.characters[2].identity_baseline",
+		"entity_registry.characters[0].visual_identity",
+		"analysis.beats[1]",
+		"breakdown.cast_present",
+		"continuity_report.scene_states.c1",
+	}
+	for _, path := range protected {
+		if !protectedByStoryInvariant(path) {
+			t.Fatalf("%s must stay under human approval", path)
+		}
+	}
+	production := []string{
+		"entity_registry.characters[0].looks[1].wardrobe",
+		"location.body",
+		"visual_prompt",
+		"video_prompt",
+	}
+	for _, path := range production {
+		if protectedByStoryInvariant(path) {
+			t.Fatalf("%s is production detail and may be auto-repaired", path)
+		}
+	}
+}
+
 func reviewTestPipeline() *ScriptPipeline {
 	return &ScriptPipeline{
 		SchemaVersion: PipelineSchemaVersion,

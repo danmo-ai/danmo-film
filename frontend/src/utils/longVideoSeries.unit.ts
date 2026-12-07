@@ -87,8 +87,8 @@ assert(persisted.cast[0]?.source === 'series', 'persist series ref');
 assert((persisted.cast[0]?.episode_looks ?? []).some((lk) => lk.id === 'l_ep'), 'persist episode look');
 assert(persisted.characters.length === 0, 'no episode-owned body for series ref');
 
-const rev = workspaceRosterRevisions({ series_id: 'lvs_1' }, { ...series, revision: 4 });
-assert(rev.c1 === 4, 'workspace revisions follow the current series revision');
+const rev = workspaceRosterRevisions({ series_id: 'lvs_1' }, series);
+assert(rev.c1 === 0, 'workspace revisions are no longer versioned');
 
 const lookPromoted = promoteCastLookToSeries(
   series,
@@ -134,7 +134,7 @@ assert(withS2.map((s) => s.season_number).join(',') === '1,2', 'season order');
 const epRows: LongVideoSeriesEpisodeSummary[] = [
   {
     series_id: 's1',
-    episode_project_id: 'p1',
+    episode_id: 'p1',
     season_number: 1,
     episode_number: 2,
     title: 'E2',
@@ -147,7 +147,7 @@ const epRows: LongVideoSeriesEpisodeSummary[] = [
   },
   {
     series_id: 's1',
-    episode_project_id: 'p2',
+    episode_id: 'p2',
     season_number: 1,
     episode_number: 1,
     title: 'E1',
@@ -160,7 +160,7 @@ const epRows: LongVideoSeriesEpisodeSummary[] = [
   },
   {
     series_id: 's1',
-    episode_project_id: 'p3',
+    episode_id: 'p3',
     season_number: 2,
     episode_number: 1,
     title: 'S2E1',

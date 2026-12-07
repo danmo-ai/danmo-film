@@ -9,34 +9,40 @@ import (
 // Story facts and dialogue text/speakers are deliberately absent: those are
 // story-layer changes that re-open the whole blueprint.
 type ShotProductionEdit struct {
-	NarrativePurpose    *string            `json:"narrative_purpose,omitempty"`
-	ShotSize            *string            `json:"shot_size,omitempty"`
-	CameraAngle         *string            `json:"camera_angle,omitempty"`
-	CameraMovement      *string            `json:"camera_movement,omitempty"`
-	Composition         *string            `json:"composition,omitempty"`
-	VisualAction        *string            `json:"visual_action,omitempty"`
-	DurationSec         *float64           `json:"duration_sec,omitempty"`
-	PerformancePlans    *[]PerformancePlan `json:"performance_plans,omitempty"`
-	Lighting            **LightingPlan     `json:"lighting,omitempty"`
-	AudioMode           *string            `json:"audio_mode,omitempty"`
-	DialogueLines       *[]DialogueLine    `json:"dialogue_lines,omitempty"`
-	KeyframePrompt      *string            `json:"keyframe_prompt,omitempty"`
-	VideoPrompt         *string            `json:"video_prompt,omitempty"`
-	StartVisual         *string            `json:"start_visual,omitempty"`
-	EndVisual           *string            `json:"end_visual,omitempty"`
-	NegativePrompt      *string            `json:"negative_prompt,omitempty"`
-	AudioPrompt         *string            `json:"audio_prompt,omitempty"`
-	CameraMove          **CameraMove       `json:"camera_move,omitempty"`
-	StartState          *string            `json:"start_state,omitempty"`
-	EndState            *string            `json:"end_state,omitempty"`
-	ContinuityNotes     *string            `json:"continuity_notes,omitempty"`
-	PropIDs             *[]string          `json:"prop_ids,omitempty"`
-	PreviewFrameAssetID *string            `json:"preview_frame_asset_id,omitempty"`
-	StartFrameAssetRef  *string            `json:"start_frame_asset_ref,omitempty"`
-	EndFrameAssetRef    *string            `json:"end_frame_asset_ref,omitempty"`
-	SourceVideoAssetRef *string            `json:"source_video_asset_ref,omitempty"`
-	AmbienceAssetRef    *string            `json:"ambience_asset_ref,omitempty"`
-	QualityTier         *string            `json:"quality_tier,omitempty"`
+	NarrativePurpose    *string             `json:"narrative_purpose,omitempty"`
+	ShotSize            *string             `json:"shot_size,omitempty"`
+	ShotFunction        *string             `json:"shot_function,omitempty"`
+	CameraAngle         *string             `json:"camera_angle,omitempty"`
+	CameraMovement      *string             `json:"camera_movement,omitempty"`
+	Composition         *string             `json:"composition,omitempty"`
+	VisualAction        *string             `json:"visual_action,omitempty"`
+	DurationSec         *float64            `json:"duration_sec,omitempty"`
+	PerformancePlans    *[]PerformancePlan  `json:"performance_plans,omitempty"`
+	Lighting            **LightingPlan      `json:"lighting,omitempty"`
+	AudioMode           *string             `json:"audio_mode,omitempty"`
+	DialogueLines       *[]DialogueLine     `json:"dialogue_lines,omitempty"`
+	KeyframePrompt      *string             `json:"keyframe_prompt,omitempty"`
+	VideoPrompt         *string             `json:"video_prompt,omitempty"`
+	StartVisual         *string             `json:"start_visual,omitempty"`
+	EndVisual           *string             `json:"end_visual,omitempty"`
+	NegativePrompt      *string             `json:"negative_prompt,omitempty"`
+	AudioPrompt         *string             `json:"audio_prompt,omitempty"`
+	CameraMove          **CameraMove        `json:"camera_move,omitempty"`
+	StartState          *string             `json:"start_state,omitempty"`
+	EndState            *string             `json:"end_state,omitempty"`
+	ContinuityNotes     *string             `json:"continuity_notes,omitempty"`
+	PropIDs             *[]string           `json:"prop_ids,omitempty"`
+	PreviewFrameAssetID *string             `json:"preview_frame_asset_id,omitempty"`
+	StartFrameAssetRef  *string             `json:"start_frame_asset_ref,omitempty"`
+	EndFrameAssetRef    *string             `json:"end_frame_asset_ref,omitempty"`
+	SourceVideoAssetRef *string             `json:"source_video_asset_ref,omitempty"`
+	ControlMode         *string             `json:"control_mode,omitempty"`
+	Blocking            **ShotBlocking      `json:"blocking,omitempty"`
+	SpatialIntent       **ShotSpatialIntent `json:"spatial_intent,omitempty"`
+	TransitionIn        **ShotTransition    `json:"transition_in,omitempty"`
+	Proposals           *[]ShotProposal     `json:"proposals,omitempty"`
+	AmbienceAssetRef    *string             `json:"ambience_asset_ref,omitempty"`
+	QualityTier         *string             `json:"quality_tier,omitempty"`
 }
 
 func EditShotProduction(pipe *ScriptPipeline, shotID string, edit ShotProductionEdit) error {
@@ -73,9 +79,23 @@ func EditShotProduction(pipe *ScriptPipeline, shotID string, edit ShotProduction
 	setString(&sh.EndState, edit.EndState)
 	setString(&sh.ContinuityNotes, edit.ContinuityNotes)
 	setString(&sh.PreviewFrameAssetID, edit.PreviewFrameAssetID)
+	if edit.ShotFunction != nil {
+		fn, err := NormalizeShotFunction(*edit.ShotFunction)
+		if err != nil {
+			return err
+		}
+		sh.ShotFunction = fn
+	}
 	setString(&sh.StartFrameAssetRef, edit.StartFrameAssetRef)
 	setString(&sh.EndFrameAssetRef, edit.EndFrameAssetRef)
 	setString(&sh.SourceVideoAssetRef, edit.SourceVideoAssetRef)
+	if edit.ControlMode != nil {
+		mode, err := NormalizeShotControlMode(*edit.ControlMode)
+		if err != nil {
+			return err
+		}
+		sh.ControlMode = mode
+	}
 	if edit.CameraMove != nil {
 		sh.CameraMove = *edit.CameraMove
 	}
@@ -121,6 +141,41 @@ func EditShotProduction(pipe *ScriptPipeline, shotID string, edit ShotProduction
 			return fmt.Errorf("quality_tier must be A, B or C")
 		}
 		sh.QualityTier = tier
+	}
+	if edit.Blocking != nil {
+		return fmt.Errorf("blocking is derived; edit spatial_intent and SceneSpace instead")
+	}
+	if edit.SpatialIntent != nil {
+		sh.SpatialIntent = *edit.SpatialIntent
+		if sh.SpatialIntent == nil {
+			sh.Spatial = nil
+			sh.Blocking = nil
+		}
+	}
+	if edit.TransitionIn != nil {
+		sh.TransitionIn = *edit.TransitionIn
+	}
+	if edit.Proposals != nil {
+		sh.Proposals = *edit.Proposals
+	}
+	if err := CompileShotSpatial(pipe, sh); err != nil {
+		return err
+	}
+	if err := normalizeShotBlocking(pipe, sh); err != nil {
+		return err
+	}
+	shotIndex := 0
+	for i := range pipe.ShotList {
+		if pipe.ShotList[i].ShotID == shotID {
+			shotIndex = i
+			break
+		}
+	}
+	if err := applyShotSeam(sh, shotIndex > 0); err != nil {
+		return err
+	}
+	if err := normalizeShotProposals(sh); err != nil {
+		return err
 	}
 	var pack *GenerationPackage
 	for i := range pipe.GenPackages {

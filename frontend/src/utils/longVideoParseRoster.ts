@@ -1,6 +1,6 @@
 /**
- * Text-only series (项目级) roster catalog for script-parse Story Map
- * (reuse|create decisions against project characters / scenes / looks).
+ * Text-only series-level roster catalog for script-parse Story Map
+ * (reuse|create decisions against episode characters / scenes / looks).
  */
 import type { LongVideoCharacter, LongVideoScene } from '@/types';
 
@@ -32,15 +32,11 @@ export type ExistingParseRoster = {
 
 function lookBodyFromSceneLook(lk: {
   body?: string;
-  environment_prompt?: string;
   vision_description?: string;
 }): string {
-  return (
-    lk.environment_prompt?.trim()
-    || lk.vision_description?.trim()
-    || lk.body?.trim()
-    || ''
-  );
+  // Only the human scene description is parse input. Prompt boilerplate never
+  // belongs in the next parse or downstream video prompts.
+  return lk.vision_description?.trim() || lk.body?.trim() || '';
 }
 
 /** Prefer series catalog; fall back to episode-local lists when not in a series. */

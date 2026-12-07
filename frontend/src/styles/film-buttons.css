@@ -1,0 +1,44 @@
+/*
+ * Film button conventions layered on @danqing/dq-ui.
+ * Shape, height, padding and radius stay in dq-ui; Film only adds semantics.
+ *
+ * Roles:
+ *   primary      one commit action per block
+ *   default      secondary actions (cancel, refresh, add, navigate)
+ *   text         inline tertiary actions
+ *   danger-text  inline destructive actions (delete / remove / reject)
+ *   danger       block-level destructive confirmation
+ * Do not override dq-btn height/padding/border-radius from page CSS.
+ */
+.dq-btn.dq-btn--danger-text { color: var(--dq-danger); }
+
+.dq-btn.dq-btn--danger-text:hover:not(:disabled),
+.dq-btn.dq-btn--danger-text:focus-visible {
+  color: var(--dq-danger-hover);
+  background: color-mix(in srgb, var(--dq-danger) 10%, transparent);
+}
+
+.dq-btn.dq-btn--danger-text:active:not(:disabled) {
+  background: color-mix(in srgb, var(--dq-danger) 14%, transparent);
+}
+
+.dq-icon-btn.dq-icon-btn--danger-hover { color: var(--dq-label-tertiary); }
+
+.dq-icon-btn.dq-icon-btn--danger-hover:hover:not(:disabled),
+.dq-icon-btn.dq-icon-btn--danger-hover:focus-visible {
+  color: var(--dq-danger);
+  background: color-mix(in srgb, var(--dq-danger) 10%, transparent);
+}
+
+/* Novel-desk skin for dq-ui's default (secondary) button. */
+html.film-studio .dq-btn--default {
+  background: var(--film-panel);
+  border-color: var(--line);
+  color: var(--dq-label-primary);
+}
+
+html.film-studio .dq-btn--default:hover:not(:disabled) {
+  background: rgba(15, 107, 92, 0.045);
+  border-color: rgba(15, 107, 92, 0.4);
+  color: var(--film-accent);
+}

@@ -49,6 +49,7 @@ func Preprocess(scriptText, title string) (*ScriptPipeline, error) {
 
 	pipe := &ScriptPipeline{
 		SchemaVersion: PipelineSchemaVersion,
+		ContractVersion: CurrentPipelineContract(),
 		ScriptID:      scriptID,
 		VersionID:     versionID,
 		SourceHash:    hash,

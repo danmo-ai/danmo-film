@@ -1,10 +1,16 @@
 package httpapi
 
 import (
+	"fmt"
+	"image"
+	"image/draw"
+	_ "image/jpeg"
+	"image/png"
 	"io"
 	"mime"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -25,8 +31,10 @@ func (a *App) registerAssets(r *gin.Engine) {
 	g.GET("/groups", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"items": []any{}}) })
 	g.GET("/:asset_id", a.getAsset)
 	g.GET("/:asset_id/file", a.getAssetFile)
+	g.GET("/:asset_id/preview", a.getAssetPreview)
 	g.GET("/:asset_id/thumbnail", a.getAssetThumb)
 	g.DELETE("/:asset_id", a.deleteAsset)
+	g.POST("/:asset_id/crop", a.cropAsset)
 	g.POST("/:asset_id/extract-last-frame", a.extractLastFrame)
 }
 
@@ -125,6 +133,36 @@ func (a *App) getAsset(c *gin.Context) {
 	c.JSON(http.StatusOK, row)
 }
 
+// getAssetPreview serves a browser-safe VP8/WebM proxy for video assets. Some
+// Chromium builds (including the embedded workbench browser) have no H.264
+// decoder, so the original MP4 cannot be played even though it is valid.
+func (a *App) getAssetPreview(c *gin.Context) {
+	id := c.Param("asset_id")
+	row, err := a.Assets.Get(id)
+	if err != nil || row == nil {
+		fail(c, 404, fmt.Errorf("asset not found: %s", id))
+		return
+	}
+	if row.Kind != "video" {
+		a.getAssetFile(c)
+		return
+	}
+	source, err := a.Assets.ResolvePath(id)
+	if err != nil {
+		fail(c, 404, err)
+		return
+	}
+	preview := filepath.Join(filepath.Dir(source), ".previews", id+".webm")
+	if _, statErr := os.Stat(preview); statErr != nil {
+		if err := assemble.TranscodeBrowserPreview(source, preview); err != nil {
+			fail(c, 502, err)
+			return
+		}
+	}
+	c.Header("Content-Type", "video/webm")
+	c.File(preview)
+}
+
 func (a *App) getAssetFile(c *gin.Context) {
 	id := c.Param("asset_id")
 	if !sqlite.IsFilmAssetID(id) {
@@ -163,7 +201,110 @@ func (a *App) getAssetThumb(c *gin.Context) {
 		a.getAssetFile(c)
 		return
 	}
+	if row.Kind == "video" {
+		if path, err := a.Assets.ResolvePath(id); err == nil {
+			if thumb, err := ensureVideoThumb(path, id); err == nil {
+				c.Header("Content-Type", "image/jpeg")
+				c.File(thumb)
+				return
+			}
+		}
+	}
 	c.JSON(404, gin.H{"detail": "thumbnail not available"})
+}
+
+// ensureVideoThumb lazily extracts one frame for model-log/list previews. The
+// cache lives beside the asset so it never enters the asset SoR as a new row.
+func ensureVideoThumb(sourcePath, assetID string) (string, error) {
+	dir := filepath.Join(filepath.Dir(sourcePath), ".thumbs")
+	out := filepath.Join(dir, assetID+".jpg")
+	if info, err := os.Stat(out); err == nil && info.Size() > 0 {
+		return out, nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	cmd := exec.Command("ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+		"-ss", "0.2", "-i", sourcePath, "-frames:v", "1", "-vf", "scale=480:-2", out)
+	if err := cmd.Run(); err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+// cropAsset creates a new Film asset from a pixel rectangle of an existing
+// image. Identity sheets are generated once and sliced into model-sized views.
+func (a *App) cropAsset(c *gin.Context) {
+	var body struct {
+		X      int `json:"x"`
+		Y      int `json:"y"`
+		Width  int `json:"width"`
+		Height int `json:"height"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.Width < 1 || body.Height < 1 {
+		fail(c, 400, fmt.Errorf("crop requires x, y, width, height"))
+		return
+	}
+	id := c.Param("asset_id")
+	row, err := a.Assets.Get(id)
+	if err != nil || row == nil {
+		fail(c, 404, fmt.Errorf("asset not found: %s", id))
+		return
+	}
+	path, err := a.Assets.ResolvePath(id)
+	if err != nil {
+		fail(c, 404, err)
+		return
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	img, _, err := image.Decode(file)
+	file.Close()
+	if err != nil {
+		fail(c, 400, fmt.Errorf("decode image: %w", err))
+		return
+	}
+	rect := image.Rect(body.X, body.Y, body.X+body.Width, body.Y+body.Height).Intersect(img.Bounds())
+	if rect.Empty() {
+		fail(c, 400, fmt.Errorf("crop rectangle is outside the image"))
+		return
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy()))
+	draw.Draw(dst, dst.Bounds(), img, rect.Min, draw.Src)
+	tmp, err := os.CreateTemp("", "film_crop_*.png")
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	tmpPath := tmp.Name()
+	tmp.Close()
+	defer os.Remove(tmpPath)
+	outFile, err := os.Create(tmpPath)
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	if err := png.Encode(outFile, dst); err != nil {
+		outFile.Close()
+		fail(c, 500, err)
+		return
+	}
+	outFile.Close()
+	out, err := a.Assets.CreateFromFile(tmpPath, port.CreateAssetOpts{
+		Kind: "image", MimeType: "image/png", SourceProvider: "film-crop",
+		Metadata: map[string]any{
+			"source_asset_id": id,
+			"crop":            map[string]any{"x": body.X, "y": body.Y, "width": body.Width, "height": body.Height},
+		},
+	})
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 func (a *App) extractLastFrame(c *gin.Context) {

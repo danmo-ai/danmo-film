@@ -82,11 +82,40 @@ func TestCompileVideoExtendAndInputConflicts(t *testing.T) {
 	}
 }
 
-func TestCompileRejectsControlledVideoMultishotGroup(t *testing.T) {
+func TestCompileControlledVideoRejectsEditorialMultishot(t *testing.T) {
 	input := controlledVideoCompileInput()
-	input.StartFrameAssetRef = "fas_start_v1"
 	input.Shots = append(input.Shots, OmniShotInput{ShotRef: "shot-2", SceneRef: "scene-1", DurationSec: 4})
-	if _, err := CompileOmniGroup(input, SemanticKeyframedShot, "test/controlled-video-test", controlledVideoTestCapability()); err == nil || !strings.Contains(err.Error(), "exactly one shot") {
-		t.Fatalf("keyframed multishot compile error = %v", err)
+	if _, err := CompileOmniGroup(input, SemanticKeyframedShot, "test/controlled-video-test", controlledVideoTestCapability()); err == nil || !strings.Contains(err.Error(), "exactly one continuous editorial shot") {
+		t.Fatalf("editorial cuts must not be hidden inside a provider group: %v", err)
+	}
+}
+
+func TestCompileOmniGroupRendersAndHashesBlocking(t *testing.T) {
+	input := controlledVideoCompileInput()
+	input.ScenePrompt = "茶室双人戏"
+	input.Shots[0].Action = "两人隔桌对视"
+	input.Shots[0].Blocking = "开始：林夏，画面左；青山，画面右"
+	compiled, err := CompileOmniGroup(input, SemanticOmniMultishot, "test/controlled-video-test", controlledVideoTestCapability())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compiled.Request.ShotSpecs[0].Blocking != input.Shots[0].Blocking {
+		t.Fatalf("compiled shot spec lost blocking: %+v", compiled.Request.ShotSpecs[0])
+	}
+	for _, want := range []string{"站位约束（画面左右以观众视角为准）", "林夏，画面左；青山，画面右"} {
+		if !strings.Contains(compiled.Request.ScenePrompt, want) {
+			t.Fatalf("scene prompt missing %q:\n%s", want, compiled.Request.ScenePrompt)
+		}
+	}
+
+	changedInput := input
+	changedInput.Shots = append([]OmniShotInput(nil), input.Shots...)
+	changedInput.Shots[0].Blocking = "开始：林夏，画面右；青山，画面左"
+	changed, err := CompileOmniGroup(changedInput, SemanticOmniMultishot, "test/controlled-video-test", controlledVideoTestCapability())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.RequestHash == compiled.RequestHash || changed.Request.GroupManifest == compiled.Request.GroupManifest {
+		t.Fatal("changing blocking must invalidate both the request hash and group manifest")
 	}
 }

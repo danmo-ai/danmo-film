@@ -9,11 +9,11 @@ import type {
   LongVideoSceneLook,
   LongVideoSeriesState,
 } from '@/types';
-import { createSceneEntry, createSceneLookEntry } from '@/utils/longVideoProject';
+import { createSceneEntry, createSceneLookEntry } from '@/utils/longVideoEpisode';
 
 export interface EffectiveEpisodeScene extends LongVideoScene {
   source: EpisodeSceneSource;
-  /** Project-master look ids — read-only on the episode UI. */
+  /** Episode-master look ids — read-only on the episode UI. */
   series_look_ids: string[];
 }
 

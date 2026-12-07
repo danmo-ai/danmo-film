@@ -55,9 +55,17 @@ func applyReasoningDialectRequest(body map[string]any, dialect, effort string, g
 	case config.DialectKimiCode:
 		body["thinking"] = map[string]any{"type": "enabled", "keep": "all"}
 	case config.DialectKimiK3:
+		// K3 / K3.1 Pro / K2.8 Preview: thinking is always on and the sampling is
+		// fixed (temperature=1, top_p=0.95, penalties=0). Sending temperature or
+		// top_p is an API 400, so the client must omit them — same contract as
+		// danmo-novel's protocol_dialect.go, not a runtime retry.
+		delete(body, "temperature")
+		delete(body, "top_p")
+		delete(body, "presence_penalty")
+		delete(body, "frequency_penalty")
 		e := effort
 		if !on {
-			e = "low"
+			e = "low" // K3.1 Pro rejects thinking disabled
 		}
 		body["reasoning_effort"] = e
 	case config.DialectGLM:

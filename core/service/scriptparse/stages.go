@@ -34,8 +34,19 @@ type ProcessOpts struct {
 	OnlyShotIDs        []string
 	Artifacts          ArtifactStore
 	StageRunID         string
+	// RunID is the operator-visible parse run (prun_...). Every provider call
+	// made for this run is stamped with it, so the model log can show one
+	// aggregated row per parse and expand its internal rounds.
+	RunID              string
 	RerunStage         string
 	Instruction        string
+	// DirectorProfileID optionally overrides the story layer's directing preset
+	// for this run (hook_fast, emotional_close, action_clean, ...).
+	DirectorProfileID string
+	// SceneHints carries a validated scene split produced by the script
+	// normalization entry, so prose keeps its line-referenced scene index
+	// instead of falling back to one giant scene.
+	SceneHints []SceneHint
 }
 
 func emit(on StageProgressFn, stage, sceneID, msg string, pct int) {
@@ -112,7 +123,7 @@ func mergePropsFromBreakdown(pipe *ScriptPipeline, bd *SceneBreakdown) {
 			}
 		}
 		if !found {
-			pipe.EntityRegistry.Props = append(pipe.EntityRegistry.Props, RegistryProp{ElementID: el.ElementID, Name: el.Name, Category: el.Category, SceneIDs: []string{bd.SceneID}, Basis: firstNonEmpty(el.Basis, "explicit"), ReviewStatus: ReviewPending})
+			pipe.EntityRegistry.Props = append(pipe.EntityRegistry.Props, RegistryProp{ElementID: el.ElementID, Decision: DecisionCreate, Scope: ScopeEpisode, Name: el.Name, Description: el.Description, Category: el.Category, SceneIDs: []string{bd.SceneID}, Basis: firstNonEmpty(el.Basis, "explicit"), ReviewStatus: ReviewPending})
 		}
 	}
 }

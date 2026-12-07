@@ -2,7 +2,6 @@ package noveladapt
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/danmo-ai/danmo-film/core/port"
+	"github.com/danmo-ai/danmo-film/core/store/jsonl"
+	"github.com/danmo-ai/danmo-film/core/store/library"
 	"github.com/danmo-ai/danmo-film/core/store/sqlite"
 )
 
@@ -106,13 +107,13 @@ func newTestService(t *testing.T) (*Service, *pipelineLLM, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	seriesStore := sqlite.NewSeriesStore(db)
+	seriesStore := library.NewSeriesStore(workspace)
 	series, err := seriesStore.Create("测试短剧", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	llm := &pipelineLLM{}
-	svc := New(workspace, sqlite.NewV4Store(db), sqlite.NewProjectStore(db), seriesStore, llm, sqlite.NewModelCallStore(db))
+	svc := New(workspace, library.NewProductionStore(workspace), library.NewEpisodeStore(workspace), seriesStore, llm, jsonl.NewModelCallStore(workspace))
 	return svc, llm, series.ID
 }
 
@@ -185,7 +186,7 @@ func TestFullNovelPipeline(t *testing.T) {
 	if len(llm.calls) != callsBefore {
 		t.Fatal("rejected candidate must not incur LLM cost")
 	}
-	if _, err := svc.ApprovePlan(seriesID, plan.PlanID, "", "", "tester", "大纲通过"); err != nil {
+	if _, err := svc.ApprovePlan(seriesID, plan.PlanID, "tester", "大纲通过"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -207,22 +208,15 @@ func TestFullNovelPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agg, _ := svc.V4.GetAggregate(port.AggScriptCandidate, cand.CandidateID)
-	if _, err := svc.RepairCandidate(ctx, seriesID, cand.CandidateID, "test/model", agg.Revision+5, audit.RunID, nil, ""); err == nil {
-		t.Fatal("stale base revision must fail")
-	}
-	if _, err := svc.RepairCandidate(ctx, seriesID, cand.CandidateID, "test/model", agg.Revision, "run_wrong", nil, ""); err == nil {
+	if _, err := svc.RepairCandidate(ctx, seriesID, cand.CandidateID, "test/model", "run_wrong", nil, ""); err == nil {
 		t.Fatal("wrong audit run must fail")
 	}
-	repaired, err := svc.RepairCandidate(ctx, seriesID, cand.CandidateID, "test/model", agg.Revision, audit.RunID, []string{"F001"}, "更冷峻")
+	repaired, err := svc.RepairCandidate(ctx, seriesID, cand.CandidateID, "test/model", audit.RunID, []string{"F001"}, "更冷峻")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(repaired.ScriptMD, "朝北的房") {
 		t.Fatal("repair not applied")
-	}
-	if repaired.CandidateRef.Version != "v002" {
-		t.Fatalf("repair must create v002, got %s", repaired.CandidateRef.Version)
 	}
 	// Re-audit the repaired version so it can be locked.
 	if _, err := svc.AuditCandidate(ctx, seriesID, cand.CandidateID, "test/model"); err != nil {
@@ -251,28 +245,28 @@ func TestFullNovelPipeline(t *testing.T) {
 		t.Fatalf("episodes: %+v", eps)
 	}
 	// Episode shell carries the locked_script_ref pointer.
-	project, err := svc.Projects.Get(eps[0].EpisodeProjectID)
-	if err != nil || project == nil {
+	episode, err := svc.Episodes.Get(eps[0].EpisodeID)
+	if err != nil || episode == nil {
 		t.Fatal(err)
 	}
-	if project.State["locked_script_ref"] == nil {
+	if episode.State["locked_script_ref"] == nil {
 		t.Fatal("episode missing locked_script_ref")
 	}
 	// Script copy exists under episodes/.
-	lockAgg, _ := svc.V4.GetAggregate(port.AggLockedScript, locks[0].LockedScriptID)
+	lockAgg, _ := svc.Records.GetAggregate(port.AggLockedScript, locks[0].LockedScriptID)
 	lockRefMap, _ := lockAgg.State["lock_ref"].(map[string]any)
 	lockRef, _ := refFromMap(lockRefMap)
-	scriptBytes, err := svc.Files.ReadSeriesFile(fmt.Sprintf("series/%s/episodes/%s/scripts/%s_%s/script.md",
-		seriesID, eps[0].EpisodeProjectID, lockRef.ArtifactID, lockRef.Version))
+	scriptBytes, err := svc.Files.ReadSeriesFile(fmt.Sprintf("series/%s/episodes/%s/scripts/%s/script.md",
+		seriesID, eps[0].EpisodeID, lockRef.ArtifactID))
 	if err != nil || !strings.Contains(string(scriptBytes), "朝北的房") {
 		t.Fatalf("episode script copy: %v", err)
 	}
 	// Replacement without confirmation fails.
-	if _, err := svc.WriteToSeason(seriesID, 1, []WriteEpisode{{LockedScriptID: locks[0].LockedScriptID, ReplaceProjectID: eps[0].EpisodeProjectID}}, false); err == nil {
+	if _, err := svc.WriteToSeason(seriesID, 1, []WriteEpisode{{LockedScriptID: locks[0].LockedScriptID, ReplaceEpisodeID: eps[0].EpisodeID}}, false); err == nil {
 		t.Fatal("replace without confirmation must fail")
 	}
 	// No media tasks were created anywhere in the pipeline.
-	takes, err := svc.V4.ListAggregates(port.AggMediaTake, seriesID, "", 10)
+	takes, err := svc.Records.ListAggregates(port.AggMediaTake, seriesID, "", 10)
 	if err != nil || len(takes) != 0 {
 		t.Fatalf("novel pipeline must not create media takes: %v %d", err, len(takes))
 	}
@@ -290,29 +284,12 @@ func TestBibleEvidenceTamperRejected(t *testing.T) {
 	}
 	// Tamper with the immutable chapter text file: extraction must fail loud.
 	chRef := imp.ChapterRefs[0]
-	path := filepath.Join(svc.Files.Root, "series", seriesID, "adaptations", "source", imp.SourceID, "chapters", chRef.ArtifactID, "source.txt")
+	path := filepath.Join(svc.Files.Root, "series", seriesID, "adaptation", "source", imp.SourceID, "chapters", chRef.ArtifactID, "source.txt")
 	if err := writeFile(path, "被篡改的正文"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.ExtractBible(context.Background(), seriesID, imp.SourceID, "test/model"); err == nil {
 		t.Fatal("tampered chapter text must fail evidence verification")
-	}
-}
-
-func TestLegacySeriesRejected(t *testing.T) {
-	svc, _, _ := newTestService(t)
-	db, err := sqlite.Open(filepath.Join(t.TempDir(), "film.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	raw, _ := json.Marshal(map[string]any{"version": 1})
-	if _, err := db.SQL.Exec(`INSERT INTO film_series (id, title, state_json, created_at, updated_at) VALUES ('lvs_old', 'old', ?, '2026-01-01', '2026-01-01')`, string(raw)); err != nil {
-		t.Fatal(err)
-	}
-	svc.Series = sqlite.NewSeriesStore(db)
-	if _, err := svc.ImportSource("lvs_old", "t", testNovel, "paste", "zh", nil); err == nil {
-		t.Fatal("legacy series import must fail")
 	}
 }
 

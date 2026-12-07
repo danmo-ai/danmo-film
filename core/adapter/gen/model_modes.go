@@ -8,7 +8,7 @@ import (
 )
 
 // AssertImageModeSupported fails loud when a model row advertises modes[] without mode.
-// Images only create entity reference assets; video mode catalogs are removed in v4.
+// Images only create entity reference assets; video mode catalogs are removed in .
 func AssertImageModeSupported(modelConfig map[string]any, mode port.ImageMode) error {
 	modes := modelModesList(modelConfig)
 	if len(modes) == 0 {

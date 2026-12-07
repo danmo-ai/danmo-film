@@ -3,7 +3,55 @@ package gen
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/danmo-ai/danmo-film/core/port"
 )
+
+func TestMakeEditBodyTranslatesSingleReferenceI2I(t *testing.T) {
+	body := map[string]any{
+		"model":               "z-image-turbo",
+		"prompt":              "three quarter view",
+		"reference_asset_ids": []any{"ast_front"},
+		"negative_prompt":     "blurry",
+		"size":                "768x1280",
+	}
+	normalized, req, err := NormalizeImageBody(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Mode != port.ImageModeI2I {
+		t.Fatalf("mode=%q want i2i", req.Mode)
+	}
+	out := makeEditBody(normalized, req)
+	if strVal(out["operation"]) != "rewrite" {
+		t.Fatalf("operation=%q", out["operation"])
+	}
+	if strVal(out["source_asset_id"]) != "ast_front" {
+		t.Fatalf("source_asset_id=%q", out["source_asset_id"])
+	}
+	if _, has := out["reference_asset_ids"]; has {
+		t.Fatal("single reference must move to source_asset_id")
+	}
+}
+
+func TestMakeEditBodyKeepsMultiReferenceForLoudFailure(t *testing.T) {
+	body := map[string]any{
+		"model":               "z-image-turbo",
+		"prompt":              "portrait",
+		"reference_asset_ids": []any{"ast_front", "ast_side"},
+	}
+	normalized, req, err := NormalizeImageBody(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := makeEditBody(normalized, req)
+	if _, has := out["reference_asset_ids"]; !has {
+		t.Fatal("multi reference must stay for Make to reject it")
+	}
+	if strVal(out["source_asset_id"]) != "" {
+		t.Fatal("multi reference must not invent a source")
+	}
+}
 
 func TestParseMakeModelsPayloadMap(t *testing.T) {
 	// Make GET /api/models?installed=true&media=video returns only matching installed models.

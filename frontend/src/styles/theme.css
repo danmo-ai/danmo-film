@@ -95,7 +95,7 @@ body {
  margin: 0 4px;
  padding: 0 12px;
  border: none;
- border-radius: 8px;
+ border-radius: var(--film-radius-sm);
  background: transparent;
  color: var(--dq-label-secondary);
  font-size: var(--dq-font-size-body);
@@ -137,7 +137,7 @@ body {
  margin: 0 0 3px;
  padding: 0 12px;
  border: none;
- border-radius: 10px;
+ border-radius: var(--film-radius-sm);
  background: transparent;
  color: var(--dq-label-secondary);
  font-size: var(--dq-font-size-body);
@@ -195,7 +195,7 @@ body {
  justify-content: center;
  width: 16px;
  height: 16px;
- border-radius: 4px;
+ border-radius: var(--film-radius-xs);
  border: 1px solid color-mix(in srgb, var(--dq-border) 80%, transparent);
  background: var(--dq-bg-base);
  box-shadow: 0 1px 2px var(--dq-shadow-sm);
@@ -262,7 +262,7 @@ body {
 
 ::-webkit-scrollbar-thumb {
  background: var(--dq-border);
- border-radius: 4px;
+ border-radius: var(--film-radius-xs);
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -406,7 +406,7 @@ body {
 .template-card {
   background: var(--dq-fill-control);
   border: 1px solid var(--dq-border-subtle);
-  border-radius: 12px;
+  border-radius: var(--film-radius-md);
   padding: 18px 20px;
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
@@ -595,7 +595,7 @@ body {
 .dq-media-player__screen {
  position: relative;
  aspect-ratio: var(--dq-video-aspect-ratio, 16 / 9);
- border-radius: 12px;
+ border-radius: var(--film-radius-md);
  overflow: hidden;
  background: hsl(0 0% 0% / 0.85);
  border: 0.5px solid var(--dq-border-subtle);
@@ -737,7 +737,7 @@ body {
  --dq-music-art-size: 108px;
  width: 108px;
  height: 108px;
- border-radius: 18px;
+ border-radius: var(--film-radius-lg);
  color: hsl(0 0% 100% / 0.92);
  background:
   linear-gradient(155deg, hsl(var(--dq-music-hue) 42% 38%) 0%, hsl(calc(var(--dq-music-hue) + 28) 36% 22%) 100%);
@@ -796,7 +796,7 @@ body {
 .dq-music-player__wave-bar {
  flex: 0 0 3px;
  width: 3px;
- border-radius: 2px;
+ border-radius: var(--film-radius-xs);
  background: color-mix(in srgb, var(--dq-accent) 70%, hsl(var(--dq-music-hue) 50% 50%));
  opacity: 0.28;
  height: 5px;
@@ -948,7 +948,7 @@ body {
  width: var(--dq-music-art-size);
  height: var(--dq-music-art-size);
  flex-shrink: 0;
- border-radius: 10px;
+ border-radius: var(--film-radius-sm);
  display: flex;
  align-items: center;
  justify-content: center;
@@ -965,7 +965,7 @@ body {
  --dq-music-art-size: 44px;
  width: 44px;
  height: 44px;
- border-radius: 8px;
+ border-radius: var(--film-radius-sm);
 }
 
 .dq-music-player__art .dq-icon,
@@ -1020,7 +1020,7 @@ body {
 .dq-music-player__progress-track {
  position: relative;
  height: 3px;
- border-radius: 999px;
+ border-radius: var(--film-radius-pill);
  background: var(--dq-fill-on-glass-pressed, color-mix(in srgb, var(--dq-label-tertiary) 18%, transparent));
  overflow: hidden;
 }
@@ -1149,7 +1149,7 @@ body {
  padding: 10px 12px 10px 18px;
  background: var(--dq-bg-base);
  border: 1px solid var(--dq-border);
- border-radius: 16px;
+ border-radius: var(--film-radius-md);
  box-shadow: 0 12px 40px var(--dq-shadow-popover);
  pointer-events: auto;
 }
@@ -1195,7 +1195,7 @@ body {
  height: 30px;
  padding: 0 10px;
  font-weight: 500;
- border-radius: 8px;
+ border-radius: var(--film-radius-sm);
  display: inline-flex;
  align-items: center;
  justify-content: center;
@@ -1254,7 +1254,7 @@ body {
  height: 34px;
  padding: 0 12px;
  font-weight: 500;
- border-radius: 9px;
+ border-radius: var(--film-radius-sm);
  display: inline-flex;
  align-items: center;
  gap: 6px;
@@ -1271,7 +1271,7 @@ body {
  list-style: none;
  margin: 12px 0 0;
  padding: 0;
- border-radius: 10px;
+ border-radius: var(--film-radius-sm);
  border: 1px solid var(--dq-border-subtle);
  background: var(--dq-fill-control);
  overflow: visible;
@@ -1391,7 +1391,7 @@ body {
  display: flex;
  flex-direction: column;
  border: 1px solid var(--dq-border-subtle);
- border-radius: 8px;
+ border-radius: var(--film-radius-sm);
  overflow: hidden;
  background: var(--dq-bg-base);
 }
@@ -1482,7 +1482,7 @@ body {
  'path path';
  gap: 6px 16px;
  padding: 14px 16px;
- border-radius: 12px;
+ border-radius: var(--film-radius-md);
  border: 1px solid var(--dq-border-subtle);
  background: var(--dq-fill-control);
 }
@@ -1937,7 +1937,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 .lora-search-row__thumb {
  width: 56px;
  height: 56px;
- border-radius: 8px;
+ border-radius: var(--film-radius-sm);
  overflow: hidden;
  background: var(--dq-fill-tertiary);
  flex-shrink: 0;
@@ -2411,7 +2411,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
  white-space: pre-wrap;
  word-break: break-word;
  color: var(--dq-label-primary);
- border-radius: 8px;
+ border-radius: var(--film-radius-sm);
  background: color-mix(in srgb, var(--dq-label-tertiary) 6%, transparent);
  scrollbar-width: thin;
 }
@@ -2421,7 +2421,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 }
 
 .studio-audio-effective-lyrics__body::-webkit-scrollbar-thumb {
- border-radius: 4px;
+ border-radius: var(--film-radius-xs);
  background: var(--dq-scrollbar-thumb, color-mix(in srgb, var(--dq-label-tertiary) 35%, transparent));
 }
 
@@ -2443,7 +2443,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
  margin-top: 16px;
  padding: 12px 13px 10px;
  border: 0.5px solid var(--dq-border-subtle, var(--dq-border));
- border-radius: 12px;
+ border-radius: var(--film-radius-md);
  background: color-mix(in srgb, var(--dq-bg-page) 50%, transparent);
 }
 
@@ -2696,7 +2696,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 
 /* iOS 设置式分组表单 */
 .settings-grouped-form {
- border-radius: 14px;
+ border-radius: var(--film-radius-md);
  overflow: hidden;
  border: 1px solid var(--dq-border-subtle);
  background: var(--dq-fill-control);
@@ -3160,7 +3160,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 .settings-model-save-btn {
  min-width: 148px;
  height: 44px;
- border-radius: 12px;
+ border-radius: var(--film-radius-md);
  font-weight: 600;
  font-size: var(--dq-font-size-title);
 }
@@ -3326,7 +3326,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 }
 
 .settings-cap-panel .settings-cap-cell {
- border-radius: 8px;
+ border-radius: var(--film-radius-sm);
  padding: 8px 10px;
  min-width: 0;
 }
@@ -3467,7 +3467,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 
 .settings-inset-alert {
  margin-top: 10px;
- border-radius: 10px;
+ border-radius: var(--film-radius-sm);
 }
 
 .settings-hardware-alert.settings-inset-alert {
@@ -3481,7 +3481,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 .settings-model-hero-panel .settings-overview__avatar {
  width: 60px;
  height: 60px;
- border-radius: 14px;
+ border-radius: var(--film-radius-md);
  font-size: var(--dq-font-size-title);
 }
 
@@ -3511,7 +3511,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 }
 
 .settings-page--macos .settings-model-tab--macos .settings-grouped-form--model {
- border-radius: 8px;
+ border-radius: var(--film-radius-sm);
 }
 
 .settings-page--macos .settings-model-tab--macos .settings-mac-chevron-row {
@@ -3541,7 +3541,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 .settings-page--macos .settings-model-tab--macos .settings-model-hero-panel .settings-overview__avatar {
  width: 44px;
  height: 44px;
- border-radius: 10px;
+ border-radius: var(--film-radius-sm);
  font-size: var(--dq-font-size-body);
 }
 
@@ -3555,7 +3555,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 }
 
 .settings-page--macos .settings-model-tab--macos .settings-preset-tags--inset {
- border-radius: 8px;
+ border-radius: var(--film-radius-sm);
  padding: 8px 10px;
 }
 
@@ -3574,7 +3574,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
  padding: 0 16px;
  font-size: var(--dq-font-size-body);
  font-weight: 500;
- border-radius: 6px;
+ border-radius: var(--film-radius-xs);
 }
 
 .settings-page--macos .settings-model-tab--macos .settings-model-save-row {
@@ -3624,7 +3624,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 .settings-system-save-btn {
  min-width: 148px;
  height: 44px;
- border-radius: 12px;
+ border-radius: var(--film-radius-md);
  font-weight: 600;
  font-size: var(--dq-font-size-title);
 }
@@ -3929,7 +3929,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
  width: 100%;
  margin-top: 4px;
  padding: 10px 12px;
- border-radius: 10px;
+ border-radius: var(--film-radius-sm);
  background: var(--dq-fill-tertiary);
  border: 1px solid var(--dq-border-subtle);
 }
@@ -4330,7 +4330,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
  height: 100px;
  flex-shrink: 0;
  background: var(--dq-fill-tertiary);
- border-radius: 8px;
+ border-radius: var(--film-radius-sm);
  overflow: hidden;
 }
 
@@ -4604,7 +4604,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
  font-size: var(--dq-font-size-caption);
  font-weight: 600;
  letter-spacing: var(--dq-tracking-wide);
- border-radius: 999px;
+ border-radius: var(--film-radius-pill);
  border: 1px solid color-mix(in srgb, var(--dq-accent) 30%, transparent);
  background: color-mix(in srgb, var(--dq-accent) 14%, transparent);
  box-shadow:
@@ -4671,7 +4671,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 }
 
 .models-page .model-card-meta .dq-tag {
- border-radius: 999px;
+ border-radius: var(--film-radius-pill);
  font-weight: 500;
 }
 
@@ -4693,7 +4693,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
  padding: 12px 14px;
  min-width: 0;
  background: var(--dq-fill-tertiary);
- border-radius: 12px;
+ border-radius: var(--film-radius-md);
  border: 1px solid var(--dq-border);
  transition: all 0.2s ease;
 }
@@ -4827,7 +4827,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 .settings-param-panel .save-button {
  min-width: 140px;
  height: 44px;
- border-radius: 12px;
+ border-radius: var(--film-radius-md);
  font-weight: 600;
 }
 
@@ -4843,7 +4843,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
  position: relative;
  min-height: 200px;
  border: 2px dashed var(--dq-border);
- border-radius: 8px;
+ border-radius: var(--film-radius-sm);
  overflow: auto;
  background: var(--dq-bg-base);
 }
@@ -4900,7 +4900,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
  flex-wrap: wrap;
  padding: 8px 12px;
  background: var(--dq-bg-base);
- border-radius: 8px;
+ border-radius: var(--film-radius-sm);
  border: 1px solid var(--dq-border);
 }
 
@@ -4935,7 +4935,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
  position: relative;
  width: 80px;
  height: 80px;
- border-radius: 8px;
+ border-radius: var(--film-radius-sm);
  overflow: hidden;
  border: 2px solid var(--dq-border);
  cursor: pointer;
@@ -5034,7 +5034,7 @@ html.dark .dq-app-main:has(.models-page) > .models-page {
 .asset-picker__thumb {
  width: 52px;
  height: 52px;
- border-radius: 6px;
+ border-radius: var(--film-radius-xs);
  overflow: hidden;
  cursor: pointer;
  border: 1px solid var(--dq-border);

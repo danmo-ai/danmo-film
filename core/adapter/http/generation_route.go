@@ -11,7 +11,7 @@ import (
 
 // generationForBody picks the vendor client for body.model (profile_id/model_id)
 // and rewrites model to the bare upstream id. Staging must use this same client.
-// action is "image" — image_profiles resolve correctly. v4 video/audio jobs are
+// action is "image" — image_profiles resolve correctly. video/audio jobs are
 // typed (OmniVideoRequest / AudioRequest) and never pass through this map path.
 func (a *App) generationForBody(body map[string]any, action string) (port.GenerationProvider, map[string]any, error) {
 	if body == nil {
@@ -21,7 +21,7 @@ func (a *App) generationForBody(body map[string]any, action string) (port.Genera
 	root := a.generation()
 	if r, ok := root.(*genadapt.Router); ok {
 		if action != "image" {
-			return nil, body, fmt.Errorf("map-based %s submit is removed in v4; use the typed omni/audio contract", action)
+			return nil, body, fmt.Errorf("map-based %s submit is removed in ; use the typed omni/audio contract", action)
 		}
 		client, bare, profileID, err := r.ResolveImageModel(ref)
 		if err != nil {

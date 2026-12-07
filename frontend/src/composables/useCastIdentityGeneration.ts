@@ -4,8 +4,8 @@
  */
 import { ref, type Ref } from 'vue';
 import { useRegistryStore } from '@/stores/registry';
-import { useTasksStore } from '@/stores/tasks';
 import { api, taskIdFromSubmitResponse } from '@/utils/api';
+import { waitForJobAsset } from '@/utils/jobWait';
 import { toast } from '@/utils/feedback';
 import { $tt } from '@/utils/i18n';
 import type { CharacterIdentityAngle, LongVideoCharacter } from '@/types';
@@ -13,15 +13,20 @@ import { appendImageInferenceFields } from '@/composables/useStructuralGuide';
 import {
   PORTRAIT_NEGATIVE_PROMPT_EN,
   PORTRAIT_NEGATIVE_PROMPT_ZH,
-  projectReferencePixels,
+  IDENTITY_PANEL_PIXELS,
+  IDENTITY_SHEET_PIXELS,
+  WARDROBE_REFERENCE_PIXELS,
   buildIdentityAnglePrompt,
-  buildIdentityFrontPrompt,
+  buildIdentitySheetPrompt,
   buildWardrobeRefPrompt,
   identityFrontAssetId,
   normalizeCharacterRoster,
+  patchIdentitySheetPack,
   patchIdentityView,
   resolveLongVideoLocale,
-} from '@/utils/longVideoProject';
+} from '@/utils/longVideoEpisode';
+import { cropIdentitySheet } from '@/utils/longVideoIdentitySheet';
+import { imageSizeForTarget, parseSizeValue } from '@/utils/registryParamSchema';
 
 export function useCastIdentityGeneration(opts: {
   getCharacters: () => LongVideoCharacter[];
@@ -29,17 +34,16 @@ export function useCastIdentityGeneration(opts: {
   getModel: () => string;
   getStyleAnchor: () => string;
   getLocale: () => string;
-  /** Optional project/series id for task metadata. */
+  /** Optional episode/series id for task metadata. */
   getOwnerId?: () => string;
   ensureSaved?: () => Promise<void>;
   /** Called after a successful image apply (e.g. quiet series persist). */
   afterSuccess?: () => Promise<void> | void;
   composeParams?: () => { steps?: unknown; guidance?: unknown };
-  /** Project output_size — identity / wardrobe refs match storyboard resolution. */
+  /** Episode output_size — identity / wardrobe refs match storyboard resolution. */
   getOutputSize?: () => string;
 }) {
   const registryStore = useRegistryStore();
-  const tasksStore = useTasksStore();
   const portraitGeneratingKey: Ref<string | null> = ref(null);
   const batchGenerating = ref(false);
 
@@ -51,26 +55,10 @@ export function useCastIdentityGeneration(opts: {
     return `${ci}-${li}`;
   }
 
-  function waitForImageTask(tid: string): Promise<{ assetId: string | null }> {
-    return new Promise((resolve, reject) => {
-      let assetId: string | null = null;
-      api.gen.streamMediaTask(tid, {
-        onResult: (resultData: unknown) => {
-          const data = resultData as { asset_ids?: string[] };
-          const ids = data?.asset_ids || [];
-          if (ids.length > 0) assetId = ids[0] ?? null;
-        },
-        onDone: (doneData: unknown) => {
-          tasksStore.unregisterPageOwnedStream(tid);
-          const data = doneData as { status: string };
-          if (data.status === 'completed') resolve({ assetId });
-          else reject(new Error('image generation failed'));
-        },
-        onError: () => {
-          tasksStore.unregisterPageOwnedStream(tid);
-          reject(new Error('connection lost'));
-        },
-      });
+  function waitForImageTask(jobId: string): Promise<{ assetId: string | null }> {
+    // The server reconciler owns the terminal transition; this just observes it.
+    return waitForJobAsset(jobId).catch((error: unknown) => {
+      throw error instanceof Error ? error : new Error('image generation failed');
     });
   }
 
@@ -79,6 +67,7 @@ export function useCastIdentityGeneration(opts: {
     prompt: string;
     metadata: Record<string, unknown>;
     referenceAssetIds?: string[];
+    pixels: { width: number; height: number };
   }): Promise<string> {
     const model = String(opts.getModel() || '').trim();
     if (!model) {
@@ -88,7 +77,7 @@ export function useCastIdentityGeneration(opts: {
     const modelParameters = (registryStore.registry?.models?.[model] as Record<string, unknown> | undefined)
       ?.parameters as Record<string, unknown> | undefined;
     const compose = opts.composeParams?.() ?? {};
-    const { width, height } = projectReferencePixels(opts.getOutputSize?.());
+    const { width, height } = optsSubmit.pixels;
     portraitGeneratingKey.value = optsSubmit.key;
     if (opts.ensureSaved) await opts.ensureSaved();
     const genBody: Record<string, unknown> = {
@@ -110,10 +99,21 @@ export function useCastIdentityGeneration(opts: {
     const submitRes = await api.gen.createImageGeneration(genBody);
     const tid = taskIdFromSubmitResponse(submitRes);
     if (!tid) throw new Error('no task id');
-    tasksStore.registerPageOwnedStream(tid);
     const { assetId } = await waitForImageTask(tid);
     if (!assetId) throw new Error('no asset');
     return assetId;
+  }
+
+  function modelParameters(): Record<string, unknown> | undefined {
+    const model = String(opts.getModel() || '').trim();
+    return (registryStore.registry?.models?.[model] as Record<string, unknown> | undefined)
+      ?.parameters as Record<string, unknown> | undefined;
+  }
+
+  /** Map a fixed reference-image target onto the image model's size enum. */
+  function modelPixels(target: { width: number; height: number }): { width: number; height: number } {
+    const parsed = parseSizeValue(imageSizeForTarget(modelParameters(), target));
+    return parsed ? { width: parsed.width, height: parsed.height } : target;
   }
 
   function applyCharacters(mutator: (chars: LongVideoCharacter[]) => LongVideoCharacter[]) {
@@ -126,21 +126,23 @@ export function useCastIdentityGeneration(opts: {
     const ch = chars[ci];
     if (!ch) return;
     const locale = resolveLongVideoLocale(opts.getLocale());
-    const prompt = buildIdentityFrontPrompt(ch, opts.getStyleAnchor(), locale, { useCache: false });
+    const prompt = buildIdentitySheetPrompt(ch, opts.getStyleAnchor(), locale);
     const key = identityGenKey(ci, 'front');
     try {
-      const assetId = await submitImage({
+      const sheetAssetId = await submitImage({
         key,
         prompt,
+        pixels: IDENTITY_SHEET_PIXELS,
         metadata: {
           long_video_phase: 'cast_identity',
           cast_character_id: ch.id,
-          cast_identity_angle: 'front',
+          cast_identity_angle: 'sheet',
           owner_id: opts.getOwnerId?.() ?? '',
         },
       });
+      const pack = await cropIdentitySheet(sheetAssetId);
       applyCharacters((list) =>
-        list.map((c, i) => (i === ci ? patchIdentityView(c, 'front', { asset_id: assetId, prompt }) : c)),
+        list.map((c, i) => (i === ci ? patchIdentitySheetPack(c, { ...pack, sheetPrompt: prompt }) : c)),
       );
       await opts.afterSuccess?.();
       toast.success($tt('video.longVideoIdentityFrontDone'));
@@ -157,6 +159,7 @@ export function useCastIdentityGeneration(opts: {
       await generateIdentityFront(ci);
       return;
     }
+    if (angle === 'three_quarter' || angle === 'profile') return;
     const chars = normalizeCharacterRoster(opts.getCharacters());
     const ch = chars[ci];
     if (!ch) return;
@@ -172,6 +175,7 @@ export function useCastIdentityGeneration(opts: {
       const assetId = await submitImage({
         key,
         prompt,
+        pixels: modelPixels(IDENTITY_PANEL_PIXELS),
         metadata: {
           long_video_phase: 'cast_identity',
           cast_character_id: ch.id,
@@ -181,7 +185,7 @@ export function useCastIdentityGeneration(opts: {
         referenceAssetIds: [frontId],
       });
       applyCharacters((list) =>
-        list.map((c, i) => (i === ci ? patchIdentityView(c, angle, { asset_id: assetId, prompt }) : c)),
+        list.map((c, i) => (i === ci ? patchIdentityView(c, angle, { asset_id: assetId, prompt, source: 'generated' }) : c)),
       );
       await opts.afterSuccess?.();
       toast.success($tt('video.longVideoIdentityAngleDone'));
@@ -227,6 +231,7 @@ export function useCastIdentityGeneration(opts: {
       const assetId = await submitImage({
         key,
         prompt,
+        pixels: modelPixels(WARDROBE_REFERENCE_PIXELS),
         metadata: {
           long_video_phase: 'cast_wardrobe',
           cast_character_id: ch.id,

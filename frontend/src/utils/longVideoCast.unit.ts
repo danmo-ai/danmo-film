@@ -3,7 +3,7 @@
  * Run: npx tsx frontend/src/utils/longVideoCast.unit.ts
  */
 import type { LongVideoCharacter, LongVideoShotState } from '@/types';
-import { normalizeLookLabel, resolveShotCastLooks, shotCastMatchText } from './longVideoProject';
+import { normalizeLookLabel, resolveShotCastLooks, shotCastMatchText } from './longVideoEpisode';
 
 function assert(cond: boolean, msg: string) {
   if (!cond) throw new Error(msg);

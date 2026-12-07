@@ -1,10 +1,10 @@
 <template>
   <div class="settings-page settings-page--rail">
-    <header class="settings-hero">
-      <p class="settings-eyebrow">Settings</p>
-      <h1>{{ $tt('settings.heroTitle') }}</h1>
-      <p>{{ $tt('settings.heroLead') }}</p>
-    </header>
+    <FilmPageHeader
+      :eyebrow="$tt('settings.eyebrow')"
+      :title="$tt('settings.heroTitle')"
+      :lead="$tt('settings.heroLead')"
+    />
     <nav class="settings-nav" role="navigation" :aria-label="$tt('settings.title')">
       <button
         v-for="item in navItems"
@@ -45,7 +45,23 @@
           @apply-preset="applyPresetToProfile"
           @refresh-models="refreshProviderModels"
           @toggle-remote-model="toggleRemoteModel"
-        />
+        >
+          <template #head-action>
+            <div class="settings-head-actions">
+              <span
+                v-if="providerSaveStatusLabel"
+                class="settings-save-status"
+                :data-status="providerSaveStatus"
+              >{{ providerSaveStatusLabel }}</span>
+              <DqButton size="sm" @click="openAddLlmProvider">
+                {{ $tt('settings.llmAddProvider') }}
+              </DqButton>
+              <DqButton type="primary" size="sm" :loading="saving" @click="save()">
+                {{ $tt('settings.saveProviders') }}
+              </DqButton>
+            </div>
+          </template>
+        </SettingsLlmPanel>
 
         <SettingsGenerationPanel
           v-else-if="activeSection === 'generation'"
@@ -62,10 +78,26 @@
           @refresh-models="refreshGenModels"
           @remove-profile="removeGenProfile"
           @toggle-model="toggleGenModel"
-        />
+        >
+          <template #head-action>
+            <div class="settings-head-actions">
+              <span
+                v-if="providerSaveStatusLabel"
+                class="settings-save-status"
+                :data-status="providerSaveStatus"
+              >{{ providerSaveStatusLabel }}</span>
+              <DqButton size="sm" @click="openAddGenProvider">
+                {{ $tt('settings.llmAddProvider') }}
+              </DqButton>
+              <DqButton type="primary" size="sm" :loading="saving" @click="save()">
+                {{ $tt('settings.saveProviders') }}
+              </DqButton>
+            </div>
+          </template>
+        </SettingsGenerationPanel>
 
         <SettingsGenerationPanel
-          v-else
+          v-else-if="activeSection === 'image'"
           :title="$tt('settings.imgProvider')"
           :default-model-label="$tt('settings.imgDefaultModel')"
           :empty-hint="$tt('settings.imgProvidersEmpty')"
@@ -79,40 +111,57 @@
           @refresh-models="refreshImgModels"
           @remove-profile="removeImgProfile"
           @toggle-model="toggleImgModel"
-        />
-      </div>
+        >
+          <template #head-action>
+            <div class="settings-head-actions">
+              <span
+                v-if="providerSaveStatusLabel"
+                class="settings-save-status"
+                :data-status="providerSaveStatus"
+              >{{ providerSaveStatusLabel }}</span>
+              <DqButton size="sm" @click="openAddImgProvider">
+                {{ $tt('settings.llmAddProvider') }}
+              </DqButton>
+              <DqButton type="primary" size="sm" :loading="saving" @click="save()">
+                {{ $tt('settings.saveProviders') }}
+              </DqButton>
+            </div>
+          </template>
+        </SettingsGenerationPanel>
 
-      <LongVideoStepSaveBar
-        v-if="activeSection === 'llm' || activeSection === 'generation' || activeSection === 'image'"
-        :save-label="$tt('settings.saveProviders')"
-        :hint="
-          activeSection === 'llm'
-            ? $tt('settings.saveLlmProvidersHint')
-            : activeSection === 'image'
-              ? $tt('settings.saveImgProvidersHint')
-              : $tt('settings.saveGenProvidersHint')
-        "
-        :status="providerSaveStatus"
-        :status-label="providerSaveStatusLabel"
-        :loading="saving"
-        @save="save"
-      >
-        <template v-if="activeSection === 'llm'" #actions-before>
-          <DqButton size="sm" @click="openAddLlmProvider">
-            {{ $tt('settings.llmAddProvider') }}
-          </DqButton>
-        </template>
-        <template v-else-if="activeSection === 'generation'" #actions-before>
-          <DqButton size="sm" @click="openAddGenProvider">
-            {{ $tt('settings.llmAddProvider') }}
-          </DqButton>
-        </template>
-        <template v-else-if="activeSection === 'image'" #actions-before>
-          <DqButton size="sm" @click="openAddImgProvider">
-            {{ $tt('settings.llmAddProvider') }}
-          </DqButton>
-        </template>
-      </LongVideoStepSaveBar>
+        <SettingsGenerationPanel
+          v-else
+          :title="$tt('settings.audioProvider')"
+          :default-model-label="$tt('settings.audioDefaultModel')"
+          :empty-hint="$tt('settings.audioProvidersEmpty')"
+          :profiles="audioProfiles"
+          :presets="audioPresets"
+          :default-model="audioDefaultModel"
+          :model-options="enabledAudioModelRefs()"
+          :saving="saving"
+          :refresh-state="audioRefreshState"
+          @update:default-model="setAudioDefaultModel"
+          @refresh-models="refreshAudioModels"
+          @remove-profile="removeAudioProfile"
+          @toggle-model="toggleAudioModel"
+        >
+          <template #head-action>
+            <div class="settings-head-actions">
+              <span
+                v-if="providerSaveStatusLabel"
+                class="settings-save-status"
+                :data-status="providerSaveStatus"
+              >{{ providerSaveStatusLabel }}</span>
+              <DqButton size="sm" @click="openAddAudioProvider">
+                {{ $tt('settings.llmAddProvider') }}
+              </DqButton>
+              <DqButton type="primary" size="sm" :loading="saving" @click="save()">
+                {{ $tt('settings.saveProviders') }}
+              </DqButton>
+            </div>
+          </template>
+        </SettingsGenerationPanel>
+      </div>
     </div>
 
     <DqDrawer
@@ -231,6 +280,45 @@
         </div>
       </div>
     </DqDrawer>
+
+    <DqDrawer
+      v-model:open="audioAddDrawerOpen"
+      :title="$tt('settings.llmAddProvider')"
+      direction="rtl"
+      size="400px"
+      class="settings-provider-drawer"
+    >
+      <div class="settings-provider-drawer__body">
+        <p class="settings-provider-drawer__hint">{{ $tt('settings.audioAddProviderHint') }}</p>
+        <label class="settings-provider-drawer__field">
+          <span class="settings-provider-drawer__label">{{ $tt('settings.genPreset') }}</span>
+          <DqSelect
+            size="sm"
+            class="settings-provider-drawer__select"
+            :model-value="audioAddPresetId"
+            @update:model-value="(v: unknown) => (audioAddPresetId = String(v ?? 'volcengine'))"
+          >
+            <DqOption
+              v-for="opt in audioPresets"
+              :key="opt.value"
+              :value="opt.value"
+              :label="opt.label"
+            />
+          </DqSelect>
+        </label>
+        <p v-if="audioAddPresetMeta" class="settings-provider-drawer__meta">
+          {{ audioAddPresetMeta }}
+        </p>
+        <div class="settings-provider-drawer__actions">
+          <DqButton size="sm" @click="audioAddDrawerOpen = false">
+            {{ $tt('common.cancel') }}
+          </DqButton>
+          <DqButton type="primary" size="sm" @click="confirmAddAudioProvider">
+            {{ $tt('settings.llmAddProviderConfirm') }}
+          </DqButton>
+        </div>
+      </div>
+    </DqDrawer>
   </div>
 </template>
 
@@ -246,25 +334,26 @@ import {
   type FilmSettingsPayload,
 } from '@/utils/api';
 import { DQ_STORAGE, getItem, setItem } from '@/utils/storage';
+import FilmPageHeader from '@/components/shell/FilmPageHeader.vue';
 import SettingsGeneralPanel from '@/components/settings/SettingsGeneralPanel.vue';
 import SettingsLlmPanel from '@/components/settings/SettingsLlmPanel.vue';
 import SettingsGenerationPanel from '@/components/settings/SettingsGenerationPanel.vue';
-import LongVideoStepSaveBar from '@/components/long-video/LongVideoStepSaveBar.vue';
 
-type SectionId = 'general' | 'llm' | 'generation' | 'image';
+type SectionId = 'general' | 'llm' | 'generation' | 'image' | 'audio';
 
 interface NavItem {
   id: SectionId;
   labelKey: string;
 }
 
-const SECTION_IDS: SectionId[] = ['general', 'llm', 'generation', 'image'];
+const SECTION_IDS: SectionId[] = ['general', 'llm', 'generation', 'image', 'audio'];
 
 const navItems: NavItem[] = [
   { id: 'general', labelKey: 'settings.general' },
   { id: 'llm', labelKey: 'settings.llmProvider' },
   { id: 'image', labelKey: 'settings.imgProvider' },
   { id: 'generation', labelKey: 'settings.genProvider' },
+  { id: 'audio', labelKey: 'settings.audioProvider' },
 ];
 
 function readStoredSection(): SectionId {
@@ -276,6 +365,8 @@ const activeSection = ref<SectionId>(readStoredSection());
 
 watch(activeSection, (id) => {
   setItem(DQ_STORAGE.SETTINGS_TAB, id);
+  saveMsg.value = '';
+  saveError.value = '';
 });
 
 const llmUrlPlaceholder = 'https://api.openai.com/v1';
@@ -305,6 +396,14 @@ const imgPresets = computed(() => [
   { value: 'openai', label: $tt('settings.imgVendorOpenAI') },
 ]);
 
+const audioPresets = computed(() => [
+  { value: 'volcengine', label: $tt('settings.audioVendorVolcengine') },
+  { value: 'dashscope-token-plan', label: $tt('settings.audioVendorQwenTokenPlan') },
+  { value: 'dashscope', label: $tt('settings.audioVendorDashscope') },
+  { value: 'minimax', label: $tt('settings.audioVendorMinimax') },
+  { value: 'danmo-make', label: $tt('settings.genVendorMake') },
+]);
+
 const PATH_LABEL_KEYS: Record<string, string> = {
   assets_root: 'settings.pathAssetsRoot',
   film_db: 'settings.pathFilmDb',
@@ -315,6 +414,7 @@ const PATH_LABEL_KEYS: Record<string, string> = {
 
 const genProfiles = ref<FilmGenProfile[]>([]);
 const imgProfiles = ref<FilmGenProfile[]>([]);
+const audioProfiles = ref<FilmGenProfile[]>([]);
 const paths = ref<Record<string, string>>({});
 const llmProfiles = ref<FilmLlmProfile[]>([]);
 const llmDefaultModel = ref('');
@@ -327,7 +427,7 @@ const llmModelParams = ref<Record<string, {
   thinking_mode?: string;
   thinking_budget?: number;
 }>>({});
-/** Verified v4 omni capability catalog; round-tripped like llm_model_params. */
+/** Verified omni capability catalog; round-tripped like llm_model_params. */
 const videoModelParams = ref<Record<string, import('@/utils/api').FilmVideoModelParams>>({});
 const imageModelParams = ref<Record<string, {
   modes?: string[];
@@ -353,21 +453,29 @@ const genRefreshState = reactive<
 const imgRefreshState = reactive<
   Record<string, { loading?: boolean; error?: string; items?: Array<{ id: string; label: string }> }>
 >({});
+const audioRefreshState = reactive<
+  Record<string, { loading?: boolean; error?: string; items?: Array<{ id: string; label: string }> }>
+>({});
 const llmAddPresetId = ref('openai-chat');
 const llmAddDrawerOpen = ref(false);
 const genAddPresetId = ref('volcengine');
 const genAddDrawerOpen = ref(false);
 const imgAddPresetId = ref('danmo-make');
 const imgAddDrawerOpen = ref(false);
+const audioAddPresetId = ref('volcengine');
+const audioAddDrawerOpen = ref(false);
 const genDefaultModel = ref('');
 const imgDefaultModel = ref('');
+const audioDefaultModel = ref('');
 
 const GEN_DEFAULTS: Record<string, { base_url: string }> = {
   'danmo-make': { base_url: 'http://127.0.0.1:7800' },
   volcengine: { base_url: 'https://ark.cn-beijing.volces.com' },
   dashscope: { base_url: 'https://dashscope.aliyuncs.com' },
+  'dashscope-token-plan': { base_url: 'https://token-plan.cn-beijing.maas.aliyuncs.com' },
   minimax: { base_url: 'https://api.minimax.chat' },
   openai: { base_url: 'https://api.openai.com/v1' },
+  ltx: { base_url: 'https://api.ltx.io' },
 };
 
 const llmAddPresetMeta = computed(() => {
@@ -386,6 +494,11 @@ const genAddPresetMeta = computed(() => {
 
 const imgAddPresetMeta = computed(() => {
   const id = normalizeImgVendor(imgAddPresetId.value);
+  return GEN_DEFAULTS[id]?.base_url || '';
+});
+
+const audioAddPresetMeta = computed(() => {
+  const id = normalizeAudioVendor(audioAddPresetId.value);
   return GEN_DEFAULTS[id]?.base_url || '';
 });
 
@@ -459,6 +572,11 @@ function normalizeGenVendor(v: unknown): string {
 function normalizeImgVendor(v: unknown): string {
   const raw = String(v ?? '').trim();
   return imgPresets.value.some((p) => p.value === raw) ? raw : 'danmo-make';
+}
+
+function normalizeAudioVendor(v: unknown): string {
+  const raw = String(v ?? '').trim();
+  return audioPresets.value.some((p) => p.value === raw) ? raw : 'volcengine';
 }
 
 function newGenProfile(partial?: Partial<FilmGenProfile>): FilmGenProfile {
@@ -664,6 +782,130 @@ function toggleImgModel(
   }
   syncImgDefaultModel();
   void save({ quiet: true });
+}
+
+function newAudioProfile(partial?: Partial<FilmGenProfile>): FilmGenProfile {
+  const vendor = normalizeAudioVendor(partial?.vendor || 'volcengine');
+  const preset = audioPresets.value.find((p) => p.value === vendor);
+  const id = partial?.id?.trim() || `${vendor}-${Date.now().toString(36)}`;
+  return {
+    id,
+    label: (partial?.label || preset?.label || vendor).trim(),
+    vendor,
+    base_url: (partial?.base_url || GEN_DEFAULTS[vendor]?.base_url || '').trim(),
+    api_key: partial?.api_key || '',
+    enabled: partial?.enabled ?? true,
+    models: (partial?.models || [])
+      .map((m) => ({
+        id: String(m.id || '').trim(),
+        label: String(m.label || m.id || '').trim(),
+        enabled: m.enabled !== false,
+      }))
+      .filter((m) => m.id),
+  };
+}
+
+function enabledAudioModelRefs(): Array<{ value: string; label: string }> {
+  const opts: Array<{ value: string; label: string }> = [];
+  for (const p of audioProfiles.value) {
+    if (!p.enabled) continue;
+    const pid = (p.id || '').trim();
+    if (!pid) continue;
+    const plabel = (p.label || pid).trim();
+    for (const m of p.models || []) {
+      if (!m.enabled || !m.id?.trim()) continue;
+      const mid = m.id.trim();
+      opts.push({
+        value: `${pid}/${mid}`,
+        label: `${plabel} / ${(m.label || mid).trim()}`,
+      });
+    }
+  }
+  return opts;
+}
+
+function resolveAudioModelRef(raw: string): string {
+  const s = String(raw || '').trim();
+  const opts = enabledAudioModelRefs();
+  if (s && opts.some((o) => o.value === s)) return s;
+  return opts[0]?.value || '';
+}
+
+function syncAudioDefaultModel() {
+  audioDefaultModel.value = resolveAudioModelRef(audioDefaultModel.value);
+}
+
+function setAudioDefaultModel(v: unknown) {
+  audioDefaultModel.value = String(v ?? '').trim();
+  syncAudioDefaultModel();
+  void save({ quiet: true });
+}
+
+function openAddAudioProvider() {
+  if (!audioPresets.value.some((p) => p.value === audioAddPresetId.value)) {
+    audioAddPresetId.value = audioPresets.value[0]?.value || 'volcengine';
+  }
+  audioAddDrawerOpen.value = true;
+}
+
+function confirmAddAudioProvider() {
+  const vendor = normalizeAudioVendor(audioAddPresetId.value);
+  if (!audioPresets.value.some((o) => o.value === vendor)) return;
+  audioProfiles.value = [...audioProfiles.value, newAudioProfile({ vendor })];
+  syncAudioDefaultModel();
+  audioAddDrawerOpen.value = false;
+  void save({ quiet: true });
+}
+
+function removeAudioProfile(idx: number) {
+  if (idx < 0 || idx >= audioProfiles.value.length) return;
+  audioProfiles.value = audioProfiles.value.filter((_, i) => i !== idx);
+  syncAudioDefaultModel();
+  void save({ quiet: true });
+}
+
+function toggleAudioModel(
+  profile: FilmGenProfile,
+  model: { id: string; label?: string },
+  on: boolean,
+) {
+  if (!profile.models) profile.models = [];
+  const id = model.id.trim();
+  const idx = profile.models.findIndex((m) => m.id === id);
+  if (on) {
+    if (idx >= 0) {
+      profile.models[idx].enabled = true;
+      if (model.label) profile.models[idx].label = model.label;
+    } else {
+      profile.models.push({ id, label: model.label || id, enabled: true });
+    }
+  } else if (idx >= 0) {
+    profile.models[idx].enabled = false;
+  }
+  syncAudioDefaultModel();
+  void save({ quiet: true });
+}
+
+function parseAudioProfilesFromSettings(data: FilmSettingsPayload): FilmGenProfile[] {
+  const raw = data.providers?.audio_profiles as unknown;
+  const known = new Set(audioPresets.value.map((o) => o.value));
+  if (!Array.isArray(raw) || !raw.length) return [];
+  if (typeof raw[0] === 'object' && raw[0] !== null) {
+    return (raw as FilmGenProfile[])
+      .map((p) =>
+        newAudioProfile({
+          id: p.id,
+          label: p.label,
+          vendor: p.vendor,
+          base_url: p.base_url,
+          api_key: p.api_key,
+          enabled: p.enabled,
+          models: p.models,
+        }),
+      )
+      .filter((p) => known.has(p.vendor) && p.id);
+  }
+  return [];
 }
 
 function parseImgProfilesFromSettings(data: FilmSettingsPayload): FilmGenProfile[] {
@@ -902,10 +1144,13 @@ async function load() {
     const data = await api.settings.getFilmSettings();
     genProfiles.value = parseGenProfilesFromSettings(data);
     imgProfiles.value = parseImgProfilesFromSettings(data);
+    audioProfiles.value = parseAudioProfilesFromSettings(data);
     genDefaultModel.value = data.providers?.generation_default_model || '';
     imgDefaultModel.value = data.providers?.image_default_model || '';
+    audioDefaultModel.value = data.providers?.audio_default_model || '';
     syncGenDefaultModel();
     syncImgDefaultModel();
+    syncAudioDefaultModel();
     paths.value = data.paths ?? {};
 
     try {
@@ -1006,6 +1251,22 @@ function payload(): FilmSettingsPayload {
           })),
       })),
       image_default_model: imgDefaultModel.value || enabledImgModelRefs()[0]?.value || '',
+      audio_profiles: audioProfiles.value.map((p) => ({
+        id: p.id.trim(),
+        label: (p.label || '').trim() || p.id,
+        vendor: normalizeAudioVendor(p.vendor),
+        base_url: (p.base_url || '').trim(),
+        api_key: p.api_key ?? '',
+        enabled: Boolean(p.enabled),
+        models: (p.models || [])
+          .filter((m) => m.id?.trim())
+          .map((m) => ({
+            id: m.id.trim(),
+            label: (m.label || m.id).trim(),
+            enabled: Boolean(m.enabled),
+          })),
+      })),
+      audio_default_model: audioDefaultModel.value || enabledAudioModelRefs()[0]?.value || '',
     },
   };
 }
@@ -1030,7 +1291,7 @@ async function save(opts?: { quiet?: boolean }) {
 
 async function refreshProviderCatalog(
   profile: FilmGenProfile,
-  media: 'video' | 'image',
+  media: 'video' | 'image' | 'audio',
   state: Record<string, { loading?: boolean; error?: string; items?: Array<{ id: string; label: string }> }>,
   onSync: () => void,
   okKey: string,
@@ -1043,7 +1304,9 @@ async function refreshProviderCatalog(
     // Make has a real media tag — pass it. Cloud catalogs / untyped vendor lists:
     // omit media so everything is shown; user enables what they want.
     const params: Record<string, unknown> = { provider: id };
-    if (normalizeGenVendor(profile.vendor) === 'danmo-make' || normalizeImgVendor(profile.vendor) === 'danmo-make') {
+    // Make has a real media tag — pass it. Cloud catalogs are untyped (or mix
+    // modalities), so omit media and let the user enable what they need.
+    if (String(profile.vendor || '').trim() === 'danmo-make') {
       params.media = media;
     }
     const data = (await api.models.list(params)) as {
@@ -1100,6 +1363,16 @@ async function refreshImgModels(profile: FilmGenProfile) {
   );
 }
 
+async function refreshAudioModels(profile: FilmGenProfile) {
+  await refreshProviderCatalog(
+    profile,
+    'audio',
+    audioRefreshState,
+    syncAudioDefaultModel,
+    'settings.audioRefreshModelsOk',
+  );
+}
+
 onMounted(async () => {
   await load();
 });
@@ -1115,17 +1388,12 @@ onMounted(async () => {
   box-sizing: border-box;
 }
 
-.settings-hero { padding: 32px 4px 24px; }
-.settings-eyebrow { margin: 0; color: var(--film-accent); font-size: 11px; letter-spacing: .16em; text-transform: uppercase; }
-.settings-hero h1 { margin: 8px 0; font-family: var(--dq-font-serif, var(--dq-font-sans)); font-size: clamp(28px, 3.5vw, 40px); font-weight: 600; line-height: 1.1; letter-spacing: -.035em; }
-.settings-hero > p:last-child { margin: 0; color: var(--dq-label-secondary); font-size: 13px; }
 
 .settings-nav {
   display: flex;
-  gap: 24px;
-  margin: 0 0 24px;
+  gap: 28px;
+  margin: 0 0 20px;
   padding: 0 4px;
-  border-bottom: 1px solid var(--film-line);
 }
 
 .settings-nav__item {
@@ -1137,33 +1405,27 @@ onMounted(async () => {
   color: var(--dq-label-secondary);
   cursor: pointer;
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--film-text-sm);
 }
 .settings-nav__item:hover { color: var(--dq-label-primary); }
 .settings-nav__item--active { color: var(--film-accent); font-weight: 600; }
-.settings-nav__item--active::after { content: ''; position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--film-accent); }
+.settings-nav__item--active::after { content: ''; position: absolute; right: 0; bottom: 0; left: 0; height: 2px; background: var(--film-accent); }
 
 .settings-content {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: 0 4px 24px;
+  padding: 0 4px 32px;
   box-sizing: border-box;
 }
 
-.settings-content__body { flex: 1; min-width: 0; padding-bottom: 16px; }
+.settings-content__body { flex: 1; min-width: 0; padding-bottom: 20px; }
 
-.settings-content :deep(.lv-step-save) {
-  margin-top: 4px;
-  padding: 14px 2px;
-  border-top-color: var(--film-line);
-}
-
-.settings-content :deep(.lv-step-save__hint) { max-width: 520px; }
-.settings-content :deep(.lv-step-save__status) { max-width: 160px; }
-.settings-content :deep(.lv-step-save__actions .dq-btn[type='button']) { min-height: 32px; }
-.settings-content :deep(.lv-step-save__actions .dq-btn--text:last-child) { padding: 6px 14px; border: 1px solid var(--film-accent); border-radius: 7px; background: var(--film-accent); color: white; }
+.settings-head-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.settings-save-status { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--film-text-xs); line-height: 1.4; color: var(--dq-label-secondary); }
+.settings-save-status[data-status='saved'] { color: var(--film-accent); }
+.settings-save-status[data-status='error'] { color: var(--dq-danger, var(--dq-danger)); }
 
 .settings-provider-drawer__body {
   display: flex;
@@ -1174,7 +1436,7 @@ onMounted(async () => {
 
 .settings-provider-drawer__hint {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--film-text-sm);
   line-height: 1.45;
   color: var(--dq-label-secondary);
 }
@@ -1186,7 +1448,7 @@ onMounted(async () => {
 }
 
 .settings-provider-drawer__label {
-  font-size: 12px;
+  font-size: var(--film-text-xs);
   font-weight: 600;
   color: var(--dq-label-secondary);
 }
@@ -1197,7 +1459,7 @@ onMounted(async () => {
 
 .settings-provider-drawer__meta {
   margin: -8px 0 0;
-  font-size: 12px;
+  font-size: var(--film-text-xs);
   line-height: 1.4;
   color: var(--dq-label-tertiary);
   word-break: break-all;
@@ -1212,8 +1474,8 @@ onMounted(async () => {
 
 .settings-panel__error {
   margin: 0 0 12px;
-  color: var(--dq-danger, #ff453a);
-  font-size: 13px;
+  color: var(--dq-danger, var(--dq-danger));
+  font-size: var(--film-text-sm);
 }
 </style>
 
@@ -1222,87 +1484,98 @@ onMounted(async () => {
 .settings-page--rail .settings-grouped-form,
 .settings-page--rail .dq-pref-pane.settings-pref-pane-form {
   border: 1px solid var(--dq-border-subtle);
-  border-radius: 10px;
+  border-radius: var(--film-radius-md);
   background: var(--dq-surface-elevated);
-  box-shadow: none;
+  box-shadow: 0 1px 2px rgb(20 35 31 / 3%);
   overflow: hidden;
 }
 
 .settings-page--rail .dq-pref-pane.settings-pref-pane-form .dq-pref-row {
-  min-height: 52px;
-  padding: 12px 18px;
-  gap: 16px 24px;
+  min-height: 54px;
+  padding: 12px 20px;
+  gap: 16px 28px;
 }
 
 .settings-page--rail .dq-pref-pane.settings-pref-pane-form .dq-pref-row + .dq-pref-row {
   border-top: 1px solid var(--dq-border-subtle);
 }
 
-.settings-page--rail .dq-pref-row__label { flex: 0 0 148px; font-size: 13px; }
-.settings-page--rail .dq-pref-row__content { flex-direction: row; align-items: center; justify-content: flex-end; }
+.film-llm-card__connection { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; }
+.film-llm-card__connection > .dq-pref-row { border-top: 1px solid var(--dq-border-subtle); }
+.film-llm-card__connection > .dq-pref-row:nth-child(-n + 2) { border-top: 0; }
+
+.settings-page--rail .dq-pref-row__label { flex: 0 0 168px; font-size: var(--film-text-sm); }
+.settings-page--rail .dq-pref-row__content { flex: 1; min-width: 0; flex-direction: row; align-items: center; justify-content: flex-end; }
 .settings-page--rail .dq-pref-row__content > .dq-input,
-.settings-page--rail .dq-pref-row__content > .dq-select { width: min(100%, 480px); }
+.settings-page--rail .dq-pref-row__content > .dq-select { width: min(100%, 640px); }
 .settings-page--rail .dq-pref-row__content > .dq-input input,
 .settings-page--rail .dq-pref-row__content > .dq-input textarea { text-align: left; }
-.settings-page--rail .dq-pref-row__content > .film-page__path { max-width: 100%; overflow-wrap: anywhere; text-align: right; font-family: var(--dq-font-sans); font-size: 12px; color: var(--dq-label-secondary); }
+.settings-page--rail .dq-pref-row__content > .film-page__path { max-width: min(100%, 760px); overflow-wrap: anywhere; text-align: right; font-family: var(--dq-font-sans); font-size: var(--film-text-xs); color: var(--dq-label-secondary); }
 
 .settings-panel {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 16px;
   width: 100%;
   max-width: 100%;
+  min-width: 0;
 }
 
-.settings-panel__head { margin-bottom: -10px; }
-.settings-panel__head h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; color: var(--dq-label-primary); }
-.settings-panel__head p { margin: 0; font-size: 12px; line-height: 1.5; color: var(--dq-label-secondary); }
-.settings-group-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 62px; padding: 10px 18px; border-bottom: 1px solid var(--dq-border-subtle); background: color-mix(in srgb, var(--dq-fill-secondary) 36%, var(--dq-surface-elevated)); box-sizing: border-box; }
+.settings-panel__head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 2px 16px; margin: 0; }
+.settings-panel__head > h2 { grid-column: 1; grid-row: 1; margin: 0 0 4px; font-size: var(--film-text-lg); font-weight: 600; color: var(--dq-label-primary); }
+.settings-panel__head > p { grid-column: 1; grid-row: 2; margin: 0; font-size: var(--film-text-xs); line-height: 1.5; color: var(--dq-label-secondary); }
+.settings-panel__head > .dq-btn,
+.settings-panel__head > .settings-head-actions { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.settings-group-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 62px; padding: 14px 20px; border-bottom: 1px solid var(--dq-border-subtle); background: color-mix(in srgb, var(--dq-fill-secondary) 36%, var(--dq-surface-elevated)); box-sizing: border-box; }
 .settings-group-heading__identity { min-width: 0; }
-.settings-group-heading h3 { margin: 0 0 3px; font-size: 14px; font-weight: 600; line-height: 1.35; color: var(--dq-label-primary); }
-.settings-group-heading p { margin: 0; color: var(--dq-label-tertiary); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
-.settings-group-heading__delete { flex: none; margin-right: -8px; color: var(--dq-danger); }
+.settings-group-heading h3 { margin: 0 0 3px; font-size: var(--film-text); font-weight: 600; line-height: 1.35; color: var(--dq-label-primary); }
+.settings-group-heading p { margin: 0; color: var(--dq-label-tertiary); font-size: var(--film-text-2xs); line-height: 1.4; overflow-wrap: anywhere; }
+.settings-group-heading__delete { flex: none; }
 .settings-group-heading__delete:disabled { color: var(--dq-label-tertiary); }
 
 .settings-panel__head--row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .settings-panel__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
-.settings-panel__ok { margin: 0; font-size: 13px; color: var(--dq-success, #30d158); }
-.settings-panel__error { margin: 0; font-size: 12px; color: var(--dq-danger, #ff453a); }
-.settings-panel__hint { margin: 0; font-size: 11px; line-height: 1.55; color: var(--dq-label-tertiary); }
-.settings-page--rail .film-llm-models > .settings-panel__error { padding: 10px 18px; }
-.settings-page--rail .film-llm-models > .settings-panel__hint { padding: 14px 18px; }
+.settings-panel__ok { margin: 0; font-size: var(--film-text-sm); color: var(--dq-success, #30d158); }
+.settings-panel__error { margin: 0; font-size: var(--film-text-xs); color: var(--dq-danger, var(--dq-danger)); }
+.settings-panel__hint { margin: 0; font-size: var(--film-text-2xs); line-height: 1.55; color: var(--dq-label-tertiary); }
+.settings-page--rail .film-llm-models > .settings-panel__error { padding: 12px 20px; }
+.settings-page--rail .film-llm-models > .settings-panel__hint { padding: 16px 20px; }
+.settings-panel > .settings-panel__hint { padding: 4px 2px; }
 
 .film-llm-default { margin: 0; }
 .film-llm-card { display: block; margin: 0; }
-.film-llm-card + .film-llm-card { margin-top: 4px; }
+.film-llm-card + .film-llm-card { margin-top: 0; }
 .film-llm-card__connection { background: var(--dq-surface-elevated); }
 .film-llm-models { margin: 0; border: 0; border-top: 1px solid var(--dq-border-subtle); background: var(--dq-surface-elevated); overflow: hidden; }
-.film-llm-models__head { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 54px; margin: 0; padding: 10px 18px; border-bottom: 1px solid var(--dq-border-subtle); font-size: 13px; font-weight: 550; color: var(--dq-label-primary); }
+.film-llm-models__head { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 54px; margin: 0; padding: 12px 20px; border-bottom: 1px solid var(--dq-border-subtle); font-size: var(--film-text-sm); font-weight: 550; color: var(--dq-label-primary); }
 .film-llm-models__copy { min-width: 0; }
 .film-llm-models__copy > .settings-panel__hint { margin-top: 3px; }
 .film-llm-models__head > .dq-btn { flex: none; margin-right: -8px; }
 .film-llm-catalog { max-height: none; overflow: visible; }
-.film-llm-catalog__row { min-height: 50px; padding: 8px 18px; gap: 16px; box-sizing: border-box; }
+.film-llm-catalog__row { min-height: 54px; padding: 10px 20px; gap: 16px; box-sizing: border-box; }
 .film-llm-catalog__row + .film-llm-catalog__row { border-top: 1px solid var(--dq-border-subtle); }
+.film-llm-catalog__row:hover { background: var(--dq-fill-secondary); }
 .film-llm-catalog__meta { flex: 1; min-width: 0; }
-.film-llm-catalog__label { font-size: 13px; line-height: 1.35; }
-.film-llm-catalog__id { font-size: 11px; line-height: 1.35; }
+.film-llm-catalog__label { font-size: var(--film-text-sm); line-height: 1.35; }
+.film-llm-catalog__id { font-size: var(--film-text-2xs); line-height: 1.35; }
 .film-llm-catalog__controls { max-width: 50%; }
 .film-llm-catalog__dialect { min-width: 160px; }
 
+@media (max-width: 1180px) {
+  .film-llm-card__connection { grid-template-columns: minmax(0, 1fr); }
+  .film-llm-card__connection > .dq-pref-row:nth-child(2) { border-top: 1px solid var(--dq-border-subtle); }
+}
+
 @media (max-width: 720px) {
   .settings-page--rail { padding: 0 16px; }
-  .settings-hero { padding-top: 24px; }
+  .settings-panel__head { grid-template-columns: minmax(0, 1fr); }
+  .settings-panel__head > .settings-head-actions { grid-column: 1; grid-row: auto; justify-content: flex-start; margin-top: 6px; }
   .settings-nav { gap: 20px; overflow-x: auto; }
   .settings-nav__item { flex: none; white-space: nowrap; }
-  .settings-content :deep(.lv-step-save) { align-items: flex-start; flex-direction: column; }
-  .settings-content :deep(.lv-step-save__hint) { max-width: 100%; }
-  .settings-content :deep(.lv-step-save__actions) { justify-content: flex-start; }
   .settings-page--rail .dq-pref-pane.settings-pref-pane-form .dq-pref-row { align-items: flex-start; flex-direction: column; gap: 8px; padding: 12px 14px; }
   .settings-page--rail .dq-pref-row__label { flex: none; width: 100%; }
   .settings-page--rail .dq-pref-row__content { width: 100%; justify-content: flex-start; }
   .settings-page--rail .dq-pref-row__content > .film-page__path { text-align: left; }
-  .settings-group-heading__delete { margin-right: -6px; }
   .film-llm-models__head { align-items: flex-start; padding: 10px 14px; }
   .film-llm-catalog__row { align-items: flex-start; padding: 8px 14px; }
   .film-llm-catalog__controls { max-width: 55%; }

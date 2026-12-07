@@ -3,23 +3,21 @@
     :open="open"
     class="lv-run-confirm"
     :title="$tt('video.filmRunConfirmTitle')"
-    width="min(720px, 96vw)"
+    width="min(680px, 94vw)"
+    variant="solid"
     @update:open="onOpenChange"
   >
     <div class="lv-run-confirm__layout">
       <header class="lv-run-confirm__head">
         <span class="film-eyebrow">{{ $tt('video.filmRunConfirmKicker') }}</span>
         <h3>{{ title }}</h3>
+        <p>{{ $tt('video.filmRunInstructionHint') }}</p>
       </header>
 
       <div class="lv-run-confirm__meta">
         <div class="lv-run-confirm__meta-item">
-          <small>{{ $tl('scope') }}</small>
-          <strong>{{ title }}</strong>
-        </div>
-        <div class="lv-run-confirm__meta-item">
           <small>{{ $tt('video.filmRunModel') }}</small>
-          <strong>{{ modelLabel || $tt('video.filmRunModelDefault') }}</strong>
+          <strong :title="modelLabel">{{ modelLabel || $tt('video.filmRunModelDefault') }}</strong>
         </div>
         <div class="lv-run-confirm__meta-item">
           <small>{{ $tt('video.filmRunBudget') }}</small>
@@ -146,6 +144,7 @@
         </section>
 
         <footer class="lv-run-confirm__actions">
+          <span>{{ packet ? $tt('video.filmRunBudgetCount', { n: packet.policy.maxCalls }) : $tt('video.filmRunBuildingPreview') }}</span>
           <DqButton type="text" :disabled="running" @click="emit('cancel')">{{ $tt('common.cancel') }}</DqButton>
           <DqButton type="primary" :loading="running" :disabled="loading || Boolean(error) || !packet" @click="confirmRun">
             {{ confirmLabel || $tt('video.filmRunConfirmAction') }}
@@ -270,51 +269,60 @@ watch(() => props.open, (open) => {
   display: flex;
   flex-direction: column;
   gap: 0;
-  max-height: min(86vh, 880px);
+  max-height: calc(90dvh - 112px);
   min-height: 0;
+  overflow: hidden;
 }
 
 .lv-run-confirm__head {
   flex-shrink: 0;
-  padding: 2px 2px 12px;
 }
 
 .lv-run-confirm__head h3 {
-  margin: 8px 0 0;
-  font-size: 22px;
+  margin: 7px 0 0;
+  font-size: var(--film-text-xl);
   font-weight: 600;
   letter-spacing: -0.02em;
-  line-height: 1.25;
+  line-height: 1.35;
   color: var(--dq-label-primary);
 }
 
+.lv-run-confirm__head p {
+  margin: 8px 0 0;
+  color: var(--dq-label-secondary);
+  font-size: var(--film-text-xs);
+  line-height: 1.6;
+}
+
 .lv-run-confirm__meta {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   flex-shrink: 0;
-  gap: 20px 28px;
-  padding: 0 2px 14px;
-  border-bottom: 1px solid var(--film-line);
+  gap: 24px;
+  margin-top: 18px;
+  padding: 14px 0;
+  border-top: 1px solid var(--dq-border-subtle);
+  border-bottom: 1px solid var(--dq-border-subtle);
 }
 
 .lv-run-confirm__meta-item {
   display: grid;
-  gap: 3px;
+  gap: 5px;
   min-width: 0;
 }
 
 .lv-run-confirm__meta-item small {
   color: var(--dq-label-tertiary);
-  font-size: 10px;
+  font-size: var(--film-text-2xs);
 }
 
 .lv-run-confirm__meta-item strong {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--dq-label-primary);
-  font-size: 13px;
-  font-weight: 600;
+  color: var(--dq-label-secondary);
+  font-size: var(--film-text-xs);
+  font-weight: 500;
 }
 
 .lv-run-confirm__parameters {
@@ -323,20 +331,20 @@ watch(() => props.open, (open) => {
   flex-wrap: wrap;
   flex-shrink: 0;
   gap: 12px 16px;
-  padding: 14px 2px 0;
+  padding: 16px 0 0;
 }
 
 .lv-run-confirm__parameters > label {
   display: flex;
   flex: 0 1 180px;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   min-width: 140px;
 }
 
 .lv-run-confirm__parameters > label > span {
   color: var(--dq-label-secondary);
-  font-size: 11px;
+  font-size: var(--film-text-xs);
   font-weight: 500;
 }
 
@@ -344,56 +352,54 @@ watch(() => props.open, (open) => {
   margin-left: auto;
   padding-bottom: 8px;
   color: var(--dq-label-tertiary);
-  font-size: 11px;
+  font-size: var(--film-text-2xs);
   white-space: nowrap;
 }
 
 .lv-run-confirm__body {
   display: flex;
   flex: 1 1 auto;
-  min-height: 0;
-  max-height: min(48vh, 460px);
+  min-height: 40px;
   flex-direction: column;
   gap: 12px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  margin-top: 14px;
-  padding-right: 2px;
+  margin-top: 16px;
 }
 
 .lv-run-confirm__ctx-label {
   display: block;
   color: var(--dq-label-tertiary);
-  font-size: 11px;
+  font-size: var(--film-text-2xs);
   font-weight: 600;
 }
 
 .lv-run-confirm__warning {
   padding: 10px 12px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--film-accent) 10%, transparent);
+  border-radius: var(--film-radius-sm);
+  background: var(--dq-accent-tint);
   color: var(--dq-label-secondary);
-  font-size: 12px;
+  font-size: var(--film-text-xs);
   line-height: 1.55;
 }
 
 .lv-run-confirm__error {
   padding: 12px 14px;
   border: 1px solid color-mix(in srgb, var(--dq-danger) 22%, transparent);
-  border-radius: 10px;
+  border-radius: var(--film-radius-sm);
   background: color-mix(in srgb, var(--dq-danger) 5%, transparent);
 }
 
 .lv-run-confirm__error strong {
   color: var(--dq-danger);
-  font-size: 12px;
+  font-size: var(--film-text-xs);
   font-weight: 600;
 }
 
 .lv-run-confirm__error p {
   margin: 6px 0 0;
   color: var(--dq-label-secondary);
-  font-size: 12px;
+  font-size: var(--film-text-xs);
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
@@ -401,11 +407,9 @@ watch(() => props.open, (open) => {
 .lv-run-confirm__loading,
 .lv-run-confirm__preview-error {
   margin: 0;
-  padding: 16px;
-  border: 1px solid var(--film-line);
-  border-radius: 10px;
+  padding: 14px 0;
   color: var(--dq-label-secondary);
-  font-size: 13px;
+  font-size: var(--film-text-xs);
 }
 
 .lv-run-confirm__preview-error p {
@@ -419,14 +423,13 @@ watch(() => props.open, (open) => {
   border: none;
   background: transparent;
   color: var(--film-accent);
-  font-size: 12px;
+  font-size: var(--film-text-xs);
   cursor: pointer;
 }
 
 .lv-run-confirm__advanced {
-  border: 1px solid var(--film-line);
-  border-radius: 10px;
-  padding: 0 12px;
+  border-top: 1px solid var(--dq-border-subtle);
+  border-bottom: 1px solid var(--dq-border-subtle);
 }
 
 .lv-run-confirm__advanced > summary {
@@ -434,28 +437,34 @@ watch(() => props.open, (open) => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 11px 0;
+  padding: 12px 0;
   cursor: pointer;
   color: var(--dq-label-secondary);
-  font-size: 12px;
+  font-size: var(--film-text-xs);
+  list-style: none;
 }
+
+.lv-run-confirm__advanced > summary::-webkit-details-marker { display: none; }
+.lv-run-confirm__advanced > summary > span { display: inline-flex; align-items: center; gap: 8px; }
+.lv-run-confirm__advanced > summary > span::before { content: '›'; color: var(--dq-label-tertiary); font-size: var(--film-text-lg); transition: transform .15s; }
+.lv-run-confirm__advanced[open] > summary > span::before { transform: rotate(90deg); }
 
 .lv-run-confirm__advanced > summary small {
   color: var(--dq-label-tertiary);
-  font-size: 10px;
+  font-size: var(--film-text-2xs);
 }
 
 .lv-run-confirm__blocks {
   display: grid;
-  gap: 6px;
-  padding-bottom: 10px;
+  gap: 8px;
+  padding-bottom: 12px;
 }
 
 .lv-run-confirm__block {
   overflow: hidden;
-  border: 1px solid var(--film-line);
-  border-radius: 10px;
-  background: #fff;
+  border: 1px solid var(--dq-border-subtle);
+  border-radius: var(--film-radius-sm);
+  background: var(--dq-bg-base);
 }
 
 .lv-run-confirm__block summary {
@@ -465,7 +474,6 @@ watch(() => props.open, (open) => {
   gap: 12px;
   padding: 10px 12px;
   cursor: pointer;
-  background: rgba(255, 255, 255, 0.5);
   color: var(--dq-label-primary);
   list-style: none;
 }
@@ -475,14 +483,14 @@ watch(() => props.open, (open) => {
 }
 
 .lv-run-confirm__block-label {
-  font-size: 12px;
+  font-size: var(--film-text-xs);
   font-weight: 600;
 }
 
 .lv-run-confirm__block-meta {
   flex-shrink: 0;
   color: var(--dq-label-tertiary);
-  font-size: 10px;
+  font-size: var(--film-text-2xs);
   font-weight: 400;
 }
 
@@ -494,7 +502,7 @@ watch(() => props.open, (open) => {
   border-top: 1px solid var(--film-line);
   background: var(--film-inset);
   color: var(--dq-label-secondary);
-  font: 11px/1.7 ui-monospace, var(--dq-font-mono), monospace;
+  font: var(--film-text-2xs)/1.7 ui-monospace, var(--dq-font-mono), monospace;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -509,20 +517,20 @@ watch(() => props.open, (open) => {
 .lv-run-confirm__system {
   margin-top: 10px;
   padding: 12px 14px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--film-accent) 6%, transparent);
+  border-radius: var(--film-radius-sm);
+  background: var(--dq-accent-tint);
 }
 
 .lv-run-confirm__system small {
   color: var(--film-accent);
-  font-size: 10px;
+  font-size: var(--film-text-2xs);
   font-weight: 700;
 }
 
 .lv-run-confirm__system p {
   margin: 6px 0 0;
   color: var(--dq-label-secondary);
-  font-size: 12px;
+  font-size: var(--film-text-xs);
   line-height: 1.7;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -533,48 +541,46 @@ watch(() => props.open, (open) => {
   margin: 0;
   padding: 12px;
   overflow: auto;
-  border-radius: 8px;
+  border-radius: var(--film-radius-sm);
   background: var(--film-inset);
   color: var(--dq-label-secondary);
-  font: 11px/1.7 ui-monospace, var(--dq-font-mono), monospace;
+  font: var(--film-text-2xs)/1.7 ui-monospace, var(--dq-font-mono), monospace;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .lv-run-confirm__foot {
   flex-shrink: 0;
-  margin-top: 4px;
-  border-top: 1px solid var(--film-line);
-  background: transparent;
-}
-
-.lv-run-confirm__instruction {
-  padding: 14px 2px 0;
+  padding-top: 16px;
+  background: var(--dq-bg-base);
 }
 
 .lv-run-confirm__instruction > label {
   display: block;
   margin-bottom: 8px;
-  color: var(--ink-soft, var(--dq-label-secondary));
-  font-size: 12px;
+  color: var(--dq-label-secondary);
+  font-size: var(--film-text-xs);
+  font-weight: 500;
 }
 
 .lv-run-confirm__instruction textarea {
   width: 100%;
-  min-height: 72px;
+  min-height: 68px;
+  max-height: 160px;
   padding: 10px 12px;
-  border: 1px solid var(--line, var(--film-line));
-  border-radius: 10px;
+  border: 1px solid var(--dq-border-strong);
+  border-radius: var(--film-radius-sm);
   outline: none;
-  background: rgba(255, 255, 255, 0.85);
-  color: var(--ink, var(--dq-label-primary));
+  background: var(--dq-bg-base);
+  color: var(--dq-label-primary);
   box-sizing: border-box;
-  font: 13px/1.65 var(--dq-font-sans);
+  font: var(--film-text-sm)/1.65 var(--dq-font-sans);
   resize: vertical;
 }
 
 .lv-run-confirm__instruction textarea:focus {
-  border-color: color-mix(in srgb, var(--accent, var(--film-accent)) 45%, transparent);
+  border-color: var(--dq-glass-control-border-focus);
+  box-shadow: var(--dq-glass-control-focus-ring);
 }
 
 .lv-run-confirm__instruction-foot {
@@ -587,7 +593,7 @@ watch(() => props.open, (open) => {
 
 .lv-run-confirm__instruction-foot > span {
   color: var(--film-accent);
-  font-size: 11px;
+  font-size: var(--film-text-2xs);
 }
 
 .lv-run-confirm__refresh {
@@ -595,8 +601,7 @@ watch(() => props.open, (open) => {
   border: none;
   background: transparent;
   color: var(--film-accent);
-  font-size: 11px;
-  text-decoration: underline;
+  font-size: var(--film-text-2xs);
   cursor: pointer;
 }
 
@@ -605,12 +610,20 @@ watch(() => props.open, (open) => {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 14px 2px 4px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--dq-border-subtle);
+}
+
+.lv-run-confirm__actions > span {
+  margin-right: auto;
+  color: var(--dq-label-tertiary);
+  font-size: var(--film-text-2xs);
 }
 
 @media (max-width: 620px) {
-  .lv-run-confirm__estimate {
-    margin-left: 0;
-  }
+  .lv-run-confirm__estimate { margin-left: 0; }
+  .lv-run-confirm__meta { gap: 16px; }
+  .lv-run-confirm__actions > span { display: none; }
 }
 </style>

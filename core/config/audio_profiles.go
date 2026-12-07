@@ -7,7 +7,7 @@ import (
 
 // KnownAudioVendors are TTS adapter presets. Audio jobs are typed port.AudioRequest;
 // voice ids come from the versioned voice registry — never a cross-vendor default.
-var KnownAudioVendors = []string{"danmo-make", "minimax", "dashscope"}
+var KnownAudioVendors = []string{"danmo-make", "minimax", "dashscope", "dashscope-token-plan", "volcengine"}
 
 // AudioProfile is one audio provider instance (same shape as GenProfile / LLM).
 type AudioProfile = GenProfile
@@ -20,6 +20,10 @@ func AudioVendorLabel(id string) string {
 		return "MiniMax"
 	case "dashscope":
 		return "阿里云百炼"
+	case "dashscope-token-plan":
+		return "千问 Token Plan"
+	case "volcengine":
+		return "火山引擎"
 	default:
 		return id
 	}
@@ -33,6 +37,10 @@ func AudioVendorDefaultBaseURL(vendor string) string {
 		return "https://api.minimax.chat"
 	case "dashscope":
 		return "https://dashscope.aliyuncs.com"
+	case "dashscope-token-plan":
+		return "https://token-plan.cn-beijing.maas.aliyuncs.com"
+	case "volcengine":
+		return "https://ark.cn-beijing.volces.com"
 	default:
 		return ""
 	}
@@ -57,6 +65,10 @@ func NormalizeAudioVendorID(raw string) string {
 		return "minimax"
 	case "dashscope":
 		return "dashscope"
+	case "dashscope-token-plan":
+		return "dashscope-token-plan"
+	case "volcengine":
+		return "volcengine"
 	default:
 		return ""
 	}
@@ -195,5 +207,5 @@ func FindAudioVendorForModel(s Settings, ref string) (GenVendor, string, error) 
 
 // AudioProfilesToAny serializes audio profiles for settings JSON.
 func AudioProfilesToAny(profiles []AudioProfile) []any {
-	return GenProfilesToAny(profiles)
+	return genProfilesToAny(profiles, NormalizeAudioVendorID)
 }

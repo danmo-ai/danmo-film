@@ -2,18 +2,18 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { storeToRefs } from 'pinia';
-import { useTasksStore } from '@/stores/tasks';
+import { useJobsStore } from '@/stores/jobs';
 import { appEvents } from '@/utils/appEvents';
-import { api } from '@/utils/api';
 import { toast } from '@/utils/feedback';
+import type { Job } from '@/types';
 
 const { t: $tt } = useI18n();
 const open = ref(false);
-const tasksStore = useTasksStore();
-const { queueState, liveTaskProgress } = storeToRefs(tasksStore);
+const jobsStore = useJobsStore();
+const { activeJobs, liveProgress } = storeToRefs(jobsStore);
 
-const running = computed(() => queueState.value.running || []);
-const queued = computed(() => queueState.value.queued || []);
+const running = computed(() => activeJobs.value.filter((job) => job.status === 'running'));
+const queued = computed(() => activeJobs.value.filter((job) => job.status === 'queued'));
 const isEmpty = computed(() => !running.value.length && !queued.value.length);
 
 function onOpenEvent() {
@@ -22,10 +22,9 @@ function onOpenEvent() {
 
 watch(open, (value) => {
   if (value) {
-    tasksStore.ensureQueuePoller();
-    void tasksStore.pollQueueOnce();
+    jobsStore.ensurePoller();
   } else {
-    tasksStore.releaseQueuePoller();
+    jobsStore.releasePoller();
   }
 });
 
@@ -35,26 +34,25 @@ onMounted(() => {
 
 onUnmounted(() => {
   appEvents.off('open-global-task-queue', onOpenEvent);
-  if (open.value) tasksStore.releaseQueuePoller();
+  if (open.value) jobsStore.releasePoller();
 });
 
-function progressLabel(taskId: string): string {
-  const live = liveTaskProgress.value[taskId];
-  if (!live) return '';
-  if (live.progressMessage) return live.progressMessage;
-  if (typeof live.progress === 'number') return `${Math.round(live.progress * 100)}%`;
-  if (live.step != null && live.total != null) return `${live.step}/${live.total}`;
+function progressLabel(jobId: string): string {
+  const progress = liveProgress.value[jobId];
+  if (typeof progress === 'number') return `${Math.round(progress * 100)}%`;
   return '';
 }
 
-function taskModel(task: { params?: { model?: string; title?: string }; id: string; kind: string }): string {
-  return task.params?.title || task.params?.model || task.kind || task.id;
+function jobLabel(job: Job): string {
+  const target = job.target ?? {};
+  const entity = target.cast_character_id ?? target.scene_id ?? target.prop_id
+    ?? target.long_video_shot_id ?? target.group_id ?? job.episode_title ?? '';
+  return [job.phase || job.kind, entity].filter(Boolean).join(' · ') || job.id;
 }
 
-async function cancelTask(taskId: string) {
+async function cancelJob(jobId: string) {
   try {
-    await api.gen.cancelMediaTask(taskId);
-    await tasksStore.pollQueueOnce();
+    await jobsStore.cancel(jobId);
   } catch (e: unknown) {
     toast.error(e instanceof Error ? e.message : String(e));
   }
@@ -76,18 +74,18 @@ async function cancelTask(taskId: string) {
         <h3 class="dq-task-queue-heading dq-task-queue-heading--dq-accent">
           {{ $tt('studio.running') }}
         </h3>
-        <article v-for="task in running" :key="task.id" class="dq-task-queue-item">
+        <article v-for="job in running" :key="job.id" class="dq-task-queue-item">
           <div class="dq-task-queue-item-head">
             <div class="dq-task-queue-item-main">
-              <span class="dq-task-queue-kind">{{ task.kind || 'task' }}</span>
-              <span class="dq-task-queue-model">{{ taskModel(task) }}</span>
+              <span class="dq-task-queue-kind">{{ job.kind }}</span>
+              <span class="dq-task-queue-model">{{ jobLabel(job) }}</span>
             </div>
-            <button type="button" class="dq-task-queue-cancel-btn" @click="cancelTask(task.id)">
+            <button type="button" class="dq-task-queue-cancel-btn" @click="cancelJob(job.id)">
               {{ $tt('studio.cancelTask') }}
             </button>
           </div>
-          <p v-if="progressLabel(task.id)" class="dq-task-queue-progress-hint">
-            {{ progressLabel(task.id) }}
+          <p v-if="progressLabel(job.id)" class="dq-task-queue-progress-hint">
+            {{ progressLabel(job.id) }}
           </p>
         </article>
       </section>
@@ -96,16 +94,16 @@ async function cancelTask(taskId: string) {
         <h3 class="dq-task-queue-heading dq-task-queue-heading--muted">
           {{ $tt('studio.queued') }}
         </h3>
-        <article v-for="(task, idx) in queued" :key="task.id" class="dq-task-queue-item">
+        <article v-for="(job, idx) in queued" :key="job.id" class="dq-task-queue-item">
           <div class="dq-task-queue-queued-layout">
             <div class="dq-task-queue-queued-left">
               <span class="dq-task-queue-idx">{{ idx + 1 }}</span>
               <div class="dq-task-queue-queued-main">
-                <span class="dq-task-queue-kind">{{ task.kind || 'task' }}</span>
-                <span class="dq-task-queue-row-model">{{ taskModel(task) }}</span>
+                <span class="dq-task-queue-kind">{{ job.kind }}</span>
+                <span class="dq-task-queue-row-model">{{ jobLabel(job) }}</span>
               </div>
             </div>
-            <button type="button" class="dq-task-queue-cancel-btn" @click="cancelTask(task.id)">
+            <button type="button" class="dq-task-queue-cancel-btn" @click="cancelJob(job.id)">
               {{ $tt('studio.cancelTask') }}
             </button>
           </div>
@@ -126,7 +124,7 @@ async function cancelTask(taskId: string) {
 .dq-task-queue-empty {
   margin: 24px 0;
   color: var(--dq-label-tertiary);
-  font-size: 13px;
+  font-size: var(--film-text-sm);
   text-align: center;
 }
 
@@ -138,7 +136,7 @@ async function cancelTask(taskId: string) {
 
 .dq-task-queue-heading {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--film-text-2xs);
   font-weight: 650;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -155,7 +153,7 @@ async function cancelTask(taskId: string) {
 .dq-task-queue-item {
   padding: 12px;
   border: 1px solid var(--film-line, var(--dq-border-subtle));
-  border-radius: 10px;
+  border-radius: var(--film-radius-sm);
   background: var(--film-panel, var(--dq-surface-elevated));
 }
 
@@ -187,17 +185,17 @@ async function cancelTask(taskId: string) {
   place-items: center;
   width: 22px;
   height: 22px;
-  border-radius: 6px;
+  border-radius: var(--film-radius-xs);
   background: var(--film-hover);
   color: var(--dq-label-tertiary);
-  font-size: 10px;
+  font-size: var(--film-text-2xs);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 
 .dq-task-queue-kind {
   color: var(--dq-label-primary);
-  font-size: 12px;
+  font-size: var(--film-text-xs);
   font-weight: 550;
 }
 
@@ -207,23 +205,23 @@ async function cancelTask(taskId: string) {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--dq-label-tertiary);
-  font-size: 11px;
+  font-size: var(--film-text-2xs);
 }
 
 .dq-task-queue-progress-hint {
   margin: 8px 0 0;
   color: var(--dq-label-secondary);
-  font-size: 11px;
+  font-size: var(--film-text-2xs);
 }
 
 .dq-task-queue-cancel-btn {
   flex-shrink: 0;
   padding: 4px 8px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--film-radius-xs);
   background: transparent;
   color: var(--dq-label-tertiary);
-  font-size: 11px;
+  font-size: var(--film-text-2xs);
   cursor: pointer;
 }
 

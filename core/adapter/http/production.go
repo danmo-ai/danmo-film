@@ -5,21 +5,24 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/danmo-ai/danmo-film/core/domain/activity"
 	"github.com/danmo-ai/danmo-film/core/runtimepaths"
 	"github.com/danmo-ai/danmo-film/core/service/artifacts"
 	"github.com/danmo-ai/danmo-film/core/service/scriptparse"
 )
 
-// v4 production authority endpoints. The engine pipeline is never accepted
+// production authority endpoints. The engine pipeline is never accepted
 // from the client: every mutation loads the hash-verified file snapshot.
 func (a *App) productionService() *scriptparse.ProductionService {
-	svc := scriptparse.NewProductionService(runtimepaths.WorkspaceDir(), a.V4, a.Projects, a.Series, a.llm(), a.ModelCalls)
+	svc := scriptparse.NewProductionService(runtimepaths.WorkspaceDir(), a.Records, a.Episodes, a.Series, a.loggedLLM("", "production"), a.ModelCalls)
 	// The HTTP application owns the Film asset store. Keep this wiring local to
 	// the factory so every production route, including media candidates, uses it.
 	svc.Assets = a.Assets
+	svc.Jobs = a.Jobs
 	return svc
 }
 
@@ -28,15 +31,19 @@ func (a *App) registerProductions(r *gin.Engine) {
 	g.POST("/start", a.productionStart)
 	g.GET("/episode/:episode_id", a.productionGet)
 	g.POST("/episode/:episode_id/blueprint/run", a.productionRunBlueprint)
+	g.POST("/episode/:episode_id/reparse", a.productionReparse)
 	g.GET("/episode/:episode_id/blueprint/review", a.productionBlueprintReview)
 	g.POST("/episode/:episode_id/blueprint/approve", a.productionApproveBlueprint)
 	g.POST("/episode/:episode_id/shots/:shot_id/edit", a.productionEditShot)
 	g.POST("/episode/:episode_id/references", a.productionBindReference)
+	g.POST("/episode/:episode_id/entity-inputs", a.productionBindEntityInput)
 	g.GET("/voices", a.productionVoices)
+	g.GET("/voice-presets", a.productionVoicePresets)
+	g.GET("/visual-styles", a.productionVisualStyles)
 	g.POST("/episode/:episode_id/voices/bind", a.productionBindVoice)
 	g.POST("/episode/:episode_id/dialogue-audio/generate", a.productionGenerateDialogueAudio)
 	g.POST("/episode/:episode_id/music-bed", a.productionBindMusicBed)
-	g.POST("/episode/:episode_id/locked-vnext", a.productionLockedVNext)
+	g.POST("/episode/:episode_id/locked-revision", a.productionLockedRevision)
 	g.GET("/episode/:episode_id/impact-report", a.productionImpactReport)
 	g.GET("/episode/:episode_id/artifact-inventory", a.productionArtifactInventory)
 	g.POST("/episode/:episode_id/repair/run", a.productionIncrementalRepair)
@@ -55,7 +62,7 @@ func (a *App) registerProductions(r *gin.Engine) {
 }
 
 func (a *App) requireEpisodeEDL(c *gin.Context) bool {
-	if a.V4 == nil || a.Projects == nil || a.Series == nil || a.Assets == nil {
+	if a.Records == nil || a.Episodes == nil || a.Series == nil || a.Assets == nil {
 		fail(c, http.StatusNotImplemented, fmt.Errorf("EDL stores unavailable"))
 		return false
 	}
@@ -172,8 +179,8 @@ func (a *App) episodeEDLReview(c *gin.Context) {
 }
 
 func (a *App) requireProductionDeps(c *gin.Context) bool {
-	if a.V4 == nil || a.Projects == nil || a.Series == nil {
-		fail(c, http.StatusNotImplemented, fmt.Errorf("v4 stores unavailable"))
+	if a.Records == nil || a.Episodes == nil || a.Series == nil {
+		fail(c, http.StatusNotImplemented, fmt.Errorf("stores unavailable"))
 		return false
 	}
 	return true
@@ -183,7 +190,7 @@ func productionFail(c *gin.Context, err error) {
 	msg := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(msg, "conflict"), strings.Contains(msg, "tampered"), strings.Contains(msg, "mismatch"),
-		strings.Contains(msg, "different lock"), strings.Contains(msg, "locked_vnext"):
+		strings.Contains(msg, "different lock"), strings.Contains(msg, "locked_revision"):
 		fail(c, http.StatusConflict, err)
 	case strings.Contains(msg, "not found"), strings.Contains(msg, "no production"), strings.Contains(msg, "no compiled edl"):
 		fail(c, http.StatusNotFound, err)
@@ -193,20 +200,23 @@ func productionFail(c *gin.Context, err error) {
 }
 
 type productionRunBody struct {
-	Model             string   `json:"model"`
-	Locale            string   `json:"locale"`
-	OnlySceneIDs      []string `json:"only_scene_ids"`
-	TargetDurationSec float64  `json:"target_duration_sec"`
-	PreferredShotSec  float64  `json:"preferred_shot_sec"`
-	MaxShotSec        float64  `json:"max_shot_sec"`
-	Instruction       string   `json:"instruction"`
-	ReviewOnly        bool     `json:"review_only"`
+	Model             string                  `json:"model"`
+	Locale            string                  `json:"locale"`
+	OnlySceneIDs      []string                `json:"only_scene_ids"`
+	TargetDurationSec float64                 `json:"target_duration_sec"`
+	PreferredShotSec  float64                 `json:"preferred_shot_sec"`
+	DirectorProfileID string                  `json:"director_profile_id"`
+	SceneHints        []scriptparse.SceneHint `json:"scene_hints"`
+	MaxShotSec        float64                 `json:"max_shot_sec"`
+	Instruction       string                  `json:"instruction"`
+	ReviewOnly        bool                    `json:"review_only"`
 }
 
 func (b productionRunBody) options(c *gin.Context) scriptparse.ProductionRunOptions {
 	return scriptparse.ProductionRunOptions{
 		Model: b.Model, Locale: localeFrom(c, b.Locale), OnlySceneIDs: b.OnlySceneIDs,
 		TargetDurationSec: b.TargetDurationSec, PreferredShotSec: b.PreferredShotSec, MaxShotSec: b.MaxShotSec,
+		DirectorProfileID: b.DirectorProfileID, SceneHints: b.SceneHints,
 		Instruction: b.Instruction, ReviewOnly: b.ReviewOnly,
 	}
 }
@@ -242,6 +252,46 @@ func (a *App) productionGet(c *gin.Context) {
 	c.JSON(http.StatusOK, snap)
 }
 
+func (a *App) productionReparse(c *gin.Context) {
+	if !a.requireProductionDeps(c) || !a.requireLLM(c) {
+		return
+	}
+	var body struct {
+		PreserveScript     bool                    `json:"preserve_script"`
+		PreserveCharacters bool                    `json:"preserve_characters"`
+		PreserveScenes     bool                    `json:"preserve_scenes"`
+		PreserveProps      bool                    `json:"preserve_props"`
+		ScriptText         string                  `json:"script_text"`
+		Model              string                  `json:"model"`
+		Locale             string                  `json:"locale"`
+		TargetDurationSec  float64                 `json:"target_duration_sec"`
+		PreferredShotSec   float64                 `json:"preferred_shot_sec"`
+		DirectorProfileID  string                  `json:"director_profile_id"`
+		SceneHints         []scriptparse.SceneHint `json:"scene_hints"`
+		MaxShotSec         float64                 `json:"max_shot_sec"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		fail(c, http.StatusBadRequest, err)
+		return
+	}
+	episodeID := c.Param("episode_id")
+	// The reparse is a persisted multi-step job, not a synchronous HTTP call:
+	// the client gets the task id at once and follows the steps through it.
+	job, err := a.productionService().StartBlueprintJob(c.Request.Context(), episodeID, scriptparse.ProductionRunOptions{
+		Reparse:        true,
+		PreserveScript: body.PreserveScript, PreserveCharacters: body.PreserveCharacters,
+		PreserveScenes: body.PreserveScenes, PreserveProps: body.PreserveProps,
+		ScriptText: body.ScriptText, Model: body.Model, Locale: localeFrom(c, body.Locale),
+		TargetDurationSec: body.TargetDurationSec, PreferredShotSec: body.PreferredShotSec, MaxShotSec: body.MaxShotSec,
+		DirectorProfileID: body.DirectorProfileID, SceneHints: body.SceneHints,
+	})
+	if err != nil {
+		productionFail(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"job_id": job.ID, "status": job.Status, "episode_id": episodeID})
+}
+
 func (a *App) productionRunBlueprint(c *gin.Context) {
 	if !a.requireProductionDeps(c) || !a.requireLLM(c) {
 		return
@@ -256,32 +306,39 @@ func (a *App) productionRunBlueprint(c *gin.Context) {
 		return
 	}
 	episodeID := c.Param("episode_id")
+	recorder := activity.NewRecorder(a.Activity, episodeID)
+	// The persistent job is created by the production service; attaching another
+	// job here would produce a duplicate task row for the same run.
+	recorder.Started(body.Title, body.TargetDurationSec)
 	// Manual workbench script: preprocess and lock it before the blueprint run.
 	// AdoptWorkbenchPipeline is idempotent for unchanged text and rejects a
-	// changed cut on produced episodes (locked_vnext only).
+	// changed cut on produced episodes (locked_revision only).
 	if strings.TrimSpace(body.ScriptText) != "" {
 		pipe, err := scriptparse.Preprocess(body.ScriptText, body.Title)
 		if err != nil {
+			recorder.Failed(err.Error())
 			fail(c, http.StatusBadRequest, err)
 			return
 		}
 		pipe.Locale = scriptparse.NormalizeLocale(localeFrom(c, body.Locale))
 		if err := a.productionService().AdoptWorkbenchPipeline(episodeID, pipe); err != nil {
+			recorder.Failed(err.Error())
 			productionFail(c, err)
 			return
 		}
 	}
-	snap, err := a.productionService().RunProductionBlueprint(c.Request.Context(), episodeID, body.options(c))
+	job, err := a.productionService().StartBlueprintJob(c.Request.Context(), episodeID, body.options(c))
 	if err != nil {
+		recorder.Failed(err.Error())
 		productionFail(c, err)
 		return
 	}
-	a.syncWorkbenchProjection(c, episodeID)
-	c.JSON(http.StatusOK, snap)
+	// The run continues after this response; the client follows the task id.
+	c.JSON(http.StatusAccepted, gin.H{"job_id": job.ID, "status": job.Status, "episode_id": episodeID})
 }
 
 // syncWorkbenchProjection mirrors the authoritative engine pipeline into the
-// project state so the workbench tabs and task center read the same projection
+// episode state so the workbench tabs and task center read the same projection
 // the novel path produces. Failures fail loud; the blueprint itself is intact.
 func (a *App) syncWorkbenchProjection(c *gin.Context, episodeID string) {
 	pipe, err := a.productionService().LoadEnginePipeline(episodeID)
@@ -289,7 +346,7 @@ func (a *App) syncWorkbenchProjection(c *gin.Context, episodeID string) {
 		productionFail(c, err)
 		return
 	}
-	if err := a.syncProjectProjection(episodeID, pipe); err != nil {
+	if err := a.syncEpisodeProjection(episodeID, pipe); err != nil {
 		productionFail(c, err)
 	}
 }
@@ -349,6 +406,30 @@ func (a *App) productionEditShot(c *gin.Context) {
 	c.JSON(http.StatusOK, snap)
 }
 
+func (a *App) productionBindEntityInput(c *gin.Context) {
+	if !a.requireProductionDeps(c) {
+		return
+	}
+	var body struct {
+		EntityKind  string `json:"entity_kind"`
+		EntityID    string `json:"entity_id"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		LookID      string `json:"look_id"`
+		AssetID     string `json:"asset_id"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		fail(c, http.StatusBadRequest, err)
+		return
+	}
+	ref, err := a.productionService().BindEntityInput(c.Param("episode_id"), body.EntityKind, body.EntityID, body.Name, body.Description, body.LookID, body.AssetID, "image", map[string]string{"prop": "entity", "location": "location"}[body.EntityKind])
+	if err != nil {
+		productionFail(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"binding": ref})
+}
+
 func (a *App) productionBindReference(c *gin.Context) {
 	if !a.requireProductionDeps(c) {
 		return
@@ -381,7 +462,6 @@ func (a *App) productionLoadArtifact(c *gin.Context) {
 	}
 	ref := artifacts.Ref{
 		Kind: c.Query("kind"), SeriesID: c.Query("series_id"), ArtifactID: c.Query("artifact_id"),
-		Version: c.Query("version"), Hash: c.Query("hash"),
 	}
 	env, err := a.productionService().LoadArtifact(ref)
 	if err != nil {
@@ -392,10 +472,10 @@ func (a *App) productionLoadArtifact(c *gin.Context) {
 	c.Data(http.StatusOK, "application/json", raw)
 }
 
-// productionLockedVNext rebinds a produced episode to its new active lock
+// productionLockedRevision rebinds a produced episode to its new active lock
 // version and returns the immutable impact report. The old production bytes
 // are never deleted; only affected aggregates are invalidated.
-func (a *App) productionLockedVNext(c *gin.Context) {
+func (a *App) productionLockedRevision(c *gin.Context) {
 	if !a.requireProductionDeps(c) {
 		return
 	}
@@ -413,7 +493,7 @@ func (a *App) productionLockedVNext(c *gin.Context) {
 			return
 		}
 	}
-	result, err := a.productionService().CreateLockedVNext(c.Param("episode_id"), ref, body.ApprovedBy, body.Note)
+	result, err := a.productionService().CreateLockedRevision(c.Param("episode_id"), ref, body.ApprovedBy, body.Note)
 	if err != nil {
 		productionFail(c, err)
 		return
@@ -466,3 +546,8 @@ func (a *App) productionIncrementalRepair(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, snap)
 }
+
+// productionRunTimeout covers a full blueprint run: the story bundle, two
+// direction passes, independent reviews and the auto-repair loop. The previous
+// 6-minute ceiling aborted real runs mid-pipeline and discarded all of it.
+const productionRunTimeout = 20 * time.Minute

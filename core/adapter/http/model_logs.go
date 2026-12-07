@@ -28,14 +28,79 @@ func loggedLLMModel(app *App, requested string) string {
 	return config.DefaultLLMModelID(settings)
 }
 
-// Only operational metadata is persisted, never provider keys or media bytes.
-var logRequestFields = []string{"model", "mode", "size", "resolution", "ratio", "duration", "duration_sec", "num_frames", "seed", "long_video_phase", "long_video_shot_id"}
+// Requests keep the generation inputs a reviewer needs (prompt, references)
+// but never provider keys or media bytes.
+var logRequestFields = []string{"model", "mode", "size", "resolution", "ratio", "duration", "duration_sec", "num_frames", "fps", "seed", "n", "generation_semantic", "long_video_phase", "long_video_shot_id",
+	"prompt", "reference_images", "reference_asset_ids", "film_reference_asset_ids"}
+
+const loggedPromptLimit = 4000
+
+// loggedPromptValue keeps audit rows bounded without dropping the prompt.
+func loggedPromptValue(value any) any {
+	text, ok := value.(string)
+	if !ok {
+		return value
+	}
+	runes := []rune(text)
+	if len(runes) <= loggedPromptLimit {
+		return text
+	}
+	return string(runes[:loggedPromptLimit]) + "…"
+}
+
+// loggedLLMRequest keeps only counts and sampling knobs: prompts and model
+// output stay out of the audit log.
+func loggedLLMRequest(req port.LLMChatRequest) map[string]any {
+	out := map[string]any{"messages": len(req.Messages)}
+	if len(req.Tools) > 0 {
+		out["tools"] = len(req.Tools)
+	}
+	if req.ToolChoice != "" {
+		out["tool_choice"] = req.ToolChoice
+	}
+	if params := req.GenParams; params != nil {
+		if params.MaxTokens > 0 {
+			out["max_tokens"] = params.MaxTokens
+		}
+		if params.HasTemperature {
+			out["temperature"] = params.Temperature
+		}
+		if params.HasTopP {
+			out["top_p"] = params.TopP
+		}
+		if params.ThinkingMode != "" {
+			out["thinking_mode"] = params.ThinkingMode
+		}
+	}
+	return out
+}
+
+func loggedLLMResponse(resp port.LLMChatResponse) map[string]any {
+	out := map[string]any{"content_chars": len([]rune(resp.Content))}
+	if resp.ReasoningContent != "" {
+		out["reasoning_chars"] = len([]rune(resp.ReasoningContent))
+	}
+	if len(resp.ToolCalls) > 0 {
+		out["tool_calls"] = len(resp.ToolCalls)
+	}
+	return out
+}
 
 type loggedLLMProvider struct {
 	inner     port.LLMProvider
 	app       *App
-	projectID string
+	episodeID string
 	operation string
+}
+
+// withLLMEpisode carries the route's episode into shared production services.
+// The service is constructed once, so the scope cannot live on the provider.
+func withLLMEpisode(ctx context.Context, episodeID string) context.Context {
+	return port.WithLLMEpisode(ctx, episodeID)
+}
+
+func llmEpisodeFromContext(ctx context.Context) string {
+	return port.LLMEpisodeFrom(ctx)
 }
 
 func (p *loggedLLMProvider) ID() string {
@@ -52,107 +117,150 @@ func (p *loggedLLMProvider) Chat(ctx context.Context, req port.LLMChatRequest) (
 		return port.LLMChatResponse{}, nil
 	}
 	started := time.Now()
+	episodeID := p.episodeID
+	if episodeID == "" {
+		episodeID = llmEpisodeFromContext(ctx)
+	}
+	// The pipeline stamps its run/stage on the context so one parse stays one
+	// aggregation unit instead of dozens of unrelated-looking rows.
+	scope := port.LLMRunScopeFrom(ctx)
+	call := port.ModelCall{Kind: "llm", Operation: p.operation, Provider: p.inner.ID(), Model: loggedLLMModel(p.app, req.Model),
+		EpisodeID: episodeID, RunID: scope.RunID, Step: scope.Step, Attempt: port.LLMAttemptFrom(ctx),
+		Status: "running", Request: loggedLLMRequest(req)}
+	if p.app.ModelCalls != nil {
+		if saved, appendErr := p.app.ModelCalls.Append(call); appendErr == nil && saved != nil {
+			call = *saved
+		}
+	}
 	resp, err := p.inner.Chat(ctx, req)
 	if p.app.ModelCalls == nil {
 		return resp, err
 	}
-	call := port.ModelCall{Kind: "llm", Operation: p.operation, Provider: p.inner.ID(), Model: loggedLLMModel(p.app, req.Model),
-		ProjectID: p.projectID, Status: "completed", DurationMS: time.Since(started).Milliseconds()}
+	call.DurationMS = time.Since(started).Milliseconds()
 	if resp.Usage != nil {
 		call.InputTokens = resp.Usage.PromptTokens
 		call.OutputTokens = resp.Usage.CompletionTokens
+		call.CacheReadTokens = resp.Usage.CacheReadTokens
+		call.CacheCreationTokens = resp.Usage.CacheCreationTokens
 	}
 	if err != nil {
 		call.Status = "failed"
 		call.Error = err.Error()
+	} else {
+		call.Status = "completed"
+		call.Response = loggedLLMResponse(resp)
 	}
+	// Re-append the same call id with the terminal facts. JSONL folding keeps
+	// one row while the first event makes the in-flight call visible.
 	_, _ = p.app.ModelCalls.Append(call)
 	return resp, err
-}
-
-func (a *App) recordMediaCall(action string, body, out map[string]any, provider port.GenerationProvider, duration time.Duration, callErr error) {
-	if a.ModelCalls == nil {
-		return
-	}
-	kind := "video"
-	if action == "image" {
-		kind = "image"
-	}
-	request := map[string]any{}
-	for _, key := range logRequestFields {
-		if value, ok := body[key]; ok {
-			request[key] = value
-		}
-	}
-	metadata := generationMetadata(body)
-	if owner := generationOwnerID(body); owner != "" {
-		request["project_id"] = owner
-	}
-	call := port.ModelCall{Kind: kind, Operation: action, Model: strings.TrimSpace(stringValue(body["model"])),
-		ProjectID: generationOwnerID(body), TaskID: generationTaskID(out), Status: "queued",
-		DurationMS: duration.Milliseconds(), Request: request}
-	if provider != nil {
-		call.Provider = provider.ID()
-	}
-	if phase := strings.TrimSpace(stringValue(metadata["long_video_phase"])); phase != "" {
-		call.Operation = phase
-	}
-	if callErr != nil {
-		call.Status = "failed"
-		call.Error = callErr.Error()
-	}
-	_, _ = a.ModelCalls.Append(call)
 }
 
 func (a *App) modelCalls(c *gin.Context) ([]port.ModelCall, error) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
 	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
-	items, err := a.ModelCalls.List(port.ModelCallFilter{Limit: limit, Offset: offset})
+	items, err := a.ModelCalls.List(port.ModelCallFilter{
+		Kind: c.Query("kind"), Status: c.Query("status"), Model: c.Query("model"),
+		JobID: c.Query("job_id"), Limit: limit, Offset: offset,
+	})
 	if err != nil {
 		return nil, err
 	}
-	for i := range items {
-		a.syncModelCall(c.Request.Context(), &items[i])
+	a.decorateModelCalls(items)
+	return items, nil
+}
+
+// decorateModelCalls joins the stored scope ids to their display titles. It
+// also repairs legacy rows where a series/group owner was written into
+// episode_id: one id column cannot describe two different scopes.
+func (a *App) decorateModelCalls(items []port.ModelCall) {
+	if len(items) == 0 {
+		return
 	}
-	titles := map[string]string{}
-	if a.Projects != nil {
-		if projects, projectErr := a.Projects.List(200); projectErr == nil {
-			for _, project := range projects {
-				titles[project.ID] = project.Title
+	episodes := map[string]port.EpisodeSummary{}
+	if a.Episodes != nil {
+		if rows, err := a.Episodes.List(200); err == nil {
+			for _, episode := range rows {
+				episodes[episode.ID] = episode
 			}
 		}
 	}
+	seriesTitles := map[string]string{}
+	if a.Series != nil {
+		if rows, err := a.Series.List(200); err == nil {
+			for _, series := range rows {
+				seriesTitles[series.ID] = series.Title
+			}
+		}
+	}
+	jobs := map[string]*port.Job{}
+	getJob := func(id string) *port.Job {
+		if id == "" || a.Jobs == nil {
+			return nil
+		}
+		if job, ok := jobs[id]; ok {
+			return job
+		}
+		job, err := a.Jobs.Get(id)
+		if err != nil {
+			job = nil
+		}
+		jobs[id] = job
+		return job
+	}
 	for i := range items {
-		items[i].ProjectTitle = titles[items[i].ProjectID]
-	}
-	filtered := make([]port.ModelCall, 0, len(items))
-	for _, item := range items {
-		if c.Query("kind") != "" && item.Kind != c.Query("kind") {
-			continue
+		item := &items[i]
+		if item.EpisodeID != "" {
+			if episode, ok := episodes[item.EpisodeID]; ok {
+				item.EpisodeTitle = episode.Title
+				if item.SeriesID == "" {
+					item.SeriesID = episode.SeriesID
+				}
+			} else if title, ok := seriesTitles[item.EpisodeID]; ok {
+				// Legacy series-owned call: owner_id was logged as episode_id.
+				item.SeriesID, item.SeriesTitle = item.EpisodeID, title
+				item.EpisodeID, item.EpisodeTitle = "", ""
+			}
 		}
-		if c.Query("status") != "" && item.Status != c.Query("status") {
-			continue
+		if job := getJob(item.JobID); job != nil {
+			// The job is the terminal authority for a provider task. Older rows
+			// stayed "queued" because the model call was never patched after the
+			// reconciler finished the job.
+			if item.Status == "queued" || item.Status == "running" {
+				item.Status = job.Status
+				if job.Error != "" {
+					item.Error = job.Error
+				}
+			}
+			if item.EpisodeID == "" && item.SeriesID == "" {
+				item.SeriesID, item.EpisodeID = job.SeriesID, job.EpisodeID
+			}
+			if item.Request == nil {
+				item.Request = map[string]any{}
+			}
+			if job.GroupID != "" {
+				if _, exists := item.Request["group_id"]; !exists {
+					item.Request["group_id"] = job.GroupID
+				}
+			}
+			// Older rows did not copy the job target into the call request.
+			for key, value := range job.Target {
+				if _, exists := item.Request[key]; !exists {
+					item.Request[key] = value
+				}
+			}
 		}
-		if c.Query("model") != "" && item.Model != c.Query("model") {
-			continue
+		if item.EpisodeID != "" {
+			if episode, ok := episodes[item.EpisodeID]; ok {
+				item.EpisodeTitle = episode.Title
+				if item.SeriesID == "" {
+					item.SeriesID = episode.SeriesID
+				}
+			}
 		}
-		filtered = append(filtered, item)
-	}
-	return filtered, nil
-}
-
-func (a *App) syncModelCall(ctx context.Context, call *port.ModelCall) {
-	if call == nil || call.Kind == "llm" || call.TaskID == "" || a.generation() == nil {
-		return
-	}
-	if call.Status != "queued" && call.Status != "running" {
-		return
-	}
-	remote, err := a.generation().GetTask(ctx, call.TaskID)
-	if err == nil {
-		call.Status = stringValue(remote["status"])
-		call.Error = firstNonempty(stringValue(remote["error"]), stringValue(remote["error_message"]))
-		call.Response = remote
+		if item.SeriesID != "" && item.SeriesTitle == "" {
+			item.SeriesTitle = seriesTitles[item.SeriesID]
+		}
 	}
 }
 
@@ -180,8 +288,9 @@ func (a *App) getModelCall(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"detail": "model call not found"})
 		return
 	}
-	a.syncModelCall(c.Request.Context(), call)
-	c.JSON(http.StatusOK, call)
+	items := []port.ModelCall{*call}
+	a.decorateModelCalls(items)
+	c.JSON(http.StatusOK, items[0])
 }
 
 func stringValue(v any) string {

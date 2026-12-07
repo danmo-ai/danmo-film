@@ -1,5 +1,5 @@
 <template>
-  <section v-if="projectId && shotId" class="lv-related-tasks">
+  <section v-if="episodeId && shotId" class="lv-related-tasks">
     <button type="button" class="lv-related-tasks__toggle" @click="expanded = !expanded">
       <span>{{ $tt('video.longVideoRelatedTasksTitle') }}</span>
       <span class="lv-related-tasks__chev" :class="{ 'is-open': expanded }" aria-hidden="true">▾</span>
@@ -8,17 +8,17 @@
       <p v-if="loading" class="lv-related-tasks__hint">{{ $tt('common.loading') }}</p>
       <p v-else-if="!rows.length" class="lv-related-tasks__hint">{{ $tt('video.longVideoRelatedTasksEmpty') }}</p>
       <ul v-else class="lv-related-tasks__list">
-        <li v-for="row in rows" :key="row.phase" class="lv-related-tasks__row">
+        <li v-for="row in rows" :key="row.job.id" class="lv-related-tasks__row">
           <span class="lv-related-tasks__label">{{ row.label }}</span>
-          <code class="lv-related-tasks__tid" :title="row.taskId">{{ shortId(row.taskId) }}</code>
-          <DqTag size="sm" effect="plain" :type="statusTagType(row.status)">
-            {{ statusLabel(row.status) }}
+          <code class="lv-related-tasks__tid" :title="row.job.id">{{ shortId(row.job.id) }}</code>
+          <DqTag size="sm" effect="plain" :type="statusTagType(row.job.status)">
+            {{ statusLabel(row.job.status) }}
           </DqTag>
-          <span v-if="row.at" class="lv-related-tasks__time">{{ formatTime(row.at) }}</span>
-          <DqButton size="sm" type="text" @click="openLog(row.taskId)">
+          <span v-if="row.job.created_at" class="lv-related-tasks__time">{{ formatTime(row.job.created_at) }}</span>
+          <DqButton v-if="row.job.model_call_id" size="sm" type="text" @click="openLog(row.job)">
             {{ $tt('video.longVideoRelatedTasksViewLog') }}
           </DqButton>
-          <DqButton v-if="row.status === 'failed' || row.status === 'cancelled'" size="sm" type="text" @click="emit('retry', row.phase)">
+          <DqButton v-if="row.job.status === 'failed' || row.job.status === 'cancelled'" size="sm" type="text" @click="emit('retry', row.phase)">
             {{ $tt('video.filmRunRetryAction') }}
           </DqButton>
         </li>
@@ -30,21 +30,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useRouter } from 'vue-router';
 import { api } from '@/utils/api';
-import { openTaskLog } from '@/utils/appEvents';
-import {
-  activityStatusLabelKey,
-  formatActivityTime,
-  latestShotTasksByPhase,
-  shortActivityId,
-} from '@/utils/longVideoActivity';
+import { activityStatusLabelKey, formatActivityTime, shortActivityId } from '@/utils/longVideoActivity';
+import type { Job } from '@/types';
 
 const props = defineProps<{
-  projectId?: string;
+  episodeId?: string;
   shotId?: string;
   /** Which generation phases to show (defaults: keyframe + segment). */
   phases?: string[];
-  /** Bump to reload activity (e.g. after generation finishes). */
+  /** Bump to reload (e.g. after generation finishes). */
   refreshToken?: string;
 }>();
 
@@ -53,37 +49,37 @@ const emit = defineEmits<{
 }>();
 
 const { t: $tt, locale } = useI18n();
+const router = useRouter();
 const expanded = ref(false);
 const loading = ref(false);
-const items = ref<Awaited<ReturnType<typeof api.longVideo.listProjectActivity>>['items']>([]);
+const jobs = ref<Job[]>([]);
 
 const phaseList = computed(() => props.phases ?? ['keyframe', 'segment']);
 
-const rows = computed(() => {
-  const map = latestShotTasksByPhase(items.value, phaseList.value);
-  return phaseList.value
-    .map((phase) => {
-      const row = map.get(phase);
-      if (!row) return null;
-      return {
-        phase,
-        label: phaseLabel(phase),
-        taskId: row.taskId,
-        status: row.status,
-        at: row.at,
-      };
-    })
-    .filter(Boolean) as Array<{ phase: string; label: string; taskId: string; status: string; at: string }>;
+interface Row {
+  job: Job;
+  phase: string;
+  label: string;
+}
+
+const rows = computed<Row[]>(() => {
+  const out: Row[] = [];
+  for (const phase of phaseList.value) {
+    const job = jobs.value.find((item) => item.phase === phase);
+    if (job) out.push({ job, phase, label: phaseLabel(phase) });
+  }
+  return out;
 });
 
 function phaseLabel(phase: string) {
   const keys: Record<string, string> = {
     keyframe: 'video.longVideoRelatedTasksKeyframe',
     segment: 'video.longVideoRelatedTasksSegment',
-    cast_portrait: 'video.longVideoRelatedTasksPortrait',
+    cast_identity: 'video.longVideoRelatedTasksPortrait',
+    cast_wardrobe: 'video.longVideoRelatedTasksPortrait',
     scene_ref: 'video.longVideoRelatedTasksSceneRef',
   };
-  const key = keys[phase] ?? phase;
+  const key = keys[phase] ?? `video.filmPhase_${phase}`;
   const label = $tt(key);
   return label !== key ? label : phase;
 }
@@ -109,33 +105,31 @@ function statusTagType(status: string): 'success' | 'warning' | 'danger' | 'info
   return 'info';
 }
 
-function openLog(taskId: string) {
-  openTaskLog(taskId);
+/** Model calls are the audit trail behind a job; open the log filtered by job. */
+function openLog(job: Job) {
+  void router.push({ name: 'model_logs', query: { job_id: job.id } });
 }
 
 async function load() {
-  const projectId = props.projectId?.trim();
+  const episodeId = props.episodeId?.trim();
   const shotId = props.shotId?.trim();
-  if (!projectId || !shotId) {
-    items.value = [];
+  if (!episodeId || !shotId) {
+    jobs.value = [];
     return;
   }
   loading.value = true;
   try {
-    const res = await api.longVideo.listProjectActivity(projectId, {
-      shot_id: shotId,
-      limit: 80,
-    });
-    items.value = res.items ?? [];
+    const response = await api.jobs.list({ episode_id: episodeId, shot_id: shotId, limit: 40 });
+    jobs.value = response.jobs ?? [];
   } catch {
-    items.value = [];
+    jobs.value = [];
   } finally {
     loading.value = false;
   }
 }
 
 watch(
-  () => [props.projectId, props.shotId, expanded.value, props.refreshToken] as const,
+  () => [props.episodeId, props.shotId, expanded.value, props.refreshToken] as const,
   ([pid, sid, isOpen]) => {
     if (pid && sid && isOpen) void load();
   },

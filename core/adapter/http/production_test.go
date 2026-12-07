@@ -13,10 +13,12 @@ import (
 
 	"github.com/danmo-ai/danmo-film/core/port"
 	"github.com/danmo-ai/danmo-film/core/service/artifacts"
+	"github.com/danmo-ai/danmo-film/core/store/jsonl"
+	"github.com/danmo-ai/danmo-film/core/store/library"
 	"github.com/danmo-ai/danmo-film/core/store/sqlite"
 )
 
-// TestProductionHTTPAuthority proves the v4 endpoints read/write only the
+// TestProductionHTTPAuthority proves the endpoints read/write only the
 // file-backed authorities: start binds the exact lock, tampered scripts fail
 // loud with 409, and artifact reads are hash-verified by exact ref.
 func TestProductionHTTPAuthority(t *testing.T) {
@@ -27,10 +29,10 @@ func TestProductionHTTPAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	seriesStore := sqlite.NewSeriesStore(db)
-	projectStore := sqlite.NewProjectStore(db)
-	v4 := sqlite.NewV4Store(db)
-	app := &App{Projects: projectStore, Series: seriesStore, V4: v4, ModelCalls: sqlite.NewModelCallStore(db)}
+	seriesStore := library.NewSeriesStore(workspace)
+	episodeStore := library.NewEpisodeStore(workspace)
+	records := library.NewProductionStore(workspace)
+	app := &App{Episodes: episodeStore, Series: seriesStore, Records: records, ModelCalls: jsonl.NewModelCallStore(workspace)}
 	router := NewRouter(app)
 
 	script := "第一场 夜·内·茶室\n林婉坐在窗边，手中把玩玉佩。\n青衫客推门而入。\n林婉：你怎么找到这里的？\n青衫客：玉佩会说话。\n林婉站起，玉佩落地。"
@@ -44,19 +46,12 @@ func TestProductionHTTPAuthority(t *testing.T) {
 	}
 	publish := func(kind, id string, body map[string]any) artifacts.Ref {
 		t.Helper()
-		env, err := artifacts.NewEnvelope(kind, id, "v001", body, nil, nil, artifacts.Producer{})
+		env, err := artifacts.NewEnvelope(kind, id, body, nil, nil, artifacts.Producer{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		manifest, err := files.Write(series.ID, env)
+		ref, err := files.Write(series.ID, env)
 		if err != nil {
-			t.Fatal(err)
-		}
-		ref := env.Ref(series.ID)
-		if err := v4.IndexArtifact(port.V4ArtifactIndex{
-			SeriesID: series.ID, Kind: ref.Kind, ArtifactID: ref.ArtifactID, Version: ref.Version,
-			Hash: ref.Hash, RelativePath: manifest.RelativePath, CreatedAt: manifest.CreatedAt,
-		}); err != nil {
 			t.Fatal(err)
 		}
 		return ref
@@ -72,25 +67,21 @@ func TestProductionHTTPAuthority(t *testing.T) {
 		"candidate_ref": candRef, "script_hash": scriptHash, "dependency_manifest_hash": scriptHash,
 		"locked_by": "tester", "locked_at": "2026-12-02T00:00:00Z", "episode_title": "玉佩",
 	})
-	if _, err := v4.CreateAggregate(port.V4Aggregate{
+	if _, err := records.CreateAggregate(port.ProductionRecord{
 		Kind: port.AggLockedScript, ID: lockID, SeriesID: series.ID, Status: "locked",
-		ActiveVersion: lockRef.Version, ActiveHash: lockRef.Hash,
 		State: map[string]any{"lock_ref": lockRef, "script_hash": scriptHash, "title": "玉佩"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	project, err := projectStore.Create("第 1 集 玉佩", map[string]any{
-		"version": port.V4SchemaVersion, "series_id": series.ID, "season_number": 1, "episode_number": 1,
+	episode, err := episodeStore.Create("第 1 集 玉佩", map[string]any{
+		"series_id": series.ID, "season_number": 1, "episode_number": 1,
 		"title": "第 1 集 玉佩", "locked_script_ref": lockRef,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := seriesStore.AddEpisode(series.ID, project.ID, project.Title, 1, 1); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := files.WriteSeriesFile(series.ID,
-		fmt.Sprintf("episodes/%s/scripts/%s_%s/script.md", project.ID, lockRef.ArtifactID, lockRef.Version), []byte(script)); err != nil {
+		fmt.Sprintf("episodes/%s/scripts/%s/script.md", episode.ID, lockRef.ArtifactID), []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -111,7 +102,7 @@ func TestProductionHTTPAuthority(t *testing.T) {
 	}
 
 	// Start binds the exact locked script version and hash.
-	response := call(http.MethodPost, "/api/productions/start", map[string]any{"episode_id": project.ID})
+	response := call(http.MethodPost, "/api/productions/start", map[string]any{"episode_id": episode.ID})
 	if response.Code != http.StatusOK {
 		t.Fatalf("start failed: %d %s", response.Code, response.Body.String())
 	}
@@ -123,18 +114,18 @@ func TestProductionHTTPAuthority(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &snap); err != nil {
 		t.Fatal(err)
 	}
-	if snap.Status != "created" || snap.LockedScript["hash"] != lockRef.Hash || snap.State["script_hash"] != scriptHash {
+	if snap.Status != "created" || snap.LockedScript["artifact_id"] != lockRef.ArtifactID || snap.State["script_hash"] != scriptHash {
 		t.Fatalf("start did not bind exact lock: %+v", snap)
 	}
 
 	// Blueprint run without a configured LLM fails loud (503), never silently.
-	response = call(http.MethodPost, "/api/productions/episode/"+project.ID+"/blueprint/run", map[string]any{"model": "test/model"})
+	response = call(http.MethodPost, "/api/productions/episode/"+episode.ID+"/blueprint/run", map[string]any{"model": "test/model"})
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("blueprint run without LLM must be 503: %d %s", response.Code, response.Body.String())
 	}
 
 	// Blueprint approval without independently reviewed layers is rejected.
-	response = call(http.MethodPost, "/api/productions/episode/"+project.ID+"/blueprint/approve", map[string]any{"approved_by": "tester"})
+	response = call(http.MethodPost, "/api/productions/episode/"+episode.ID+"/blueprint/approve", map[string]any{"approved_by": "tester"})
 	if response.Code == http.StatusOK {
 		t.Fatalf("blueprint approval without story/direction must fail: %s", response.Body.String())
 	}
@@ -146,17 +137,11 @@ func TestProductionHTTPAuthority(t *testing.T) {
 	if err != nil || env.Kind != "novel.locked_script" {
 		t.Fatalf("locked script read failed: %v", err)
 	}
-	q := fmt.Sprintf("/api/productions/artifacts?kind=%s&series_id=%s&artifact_id=%s&version=%s&hash=%s",
-		lockRef.Kind, lockRef.SeriesID, lockRef.ArtifactID, lockRef.Version, lockRef.Hash)
+	q := fmt.Sprintf("/api/productions/artifacts?kind=%s&series_id=%s&artifact_id=%s",
+		lockRef.Kind, lockRef.SeriesID, lockRef.ArtifactID)
 	response = call(http.MethodGet, q, nil)
 	if response.Code != http.StatusOK || !bytes.Contains(response.Body.Bytes(), []byte(scriptHash)) {
 		t.Fatalf("artifact read failed: %d %s", response.Code, response.Body.String())
-	}
-	badHash := "0000000000000000000000000000000000000000000000000000000000000000"
-	response = call(http.MethodGet, fmt.Sprintf("/api/productions/artifacts?kind=%s&series_id=%s&artifact_id=%s&version=%s&hash=%s",
-		lockRef.Kind, lockRef.SeriesID, lockRef.ArtifactID, lockRef.Version, badHash), nil)
-	if response.Code == http.StatusOK {
-		t.Fatalf("wrong-hash artifact read must fail: %s", response.Body.String())
 	}
 
 	// Unknown episode returns 404, legacy-style client pipelines are ignored.

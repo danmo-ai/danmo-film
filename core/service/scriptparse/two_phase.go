@@ -59,10 +59,38 @@ func ensurePipelineMaps(pipe *ScriptPipeline) {
 	}
 }
 
+// autoSplitForBlueprint centralizes source-line scene splitting for every entry
+// point, including the synchronous workbench process route that does not go
+// through a Production Job.
+func autoSplitForBlueprint(ctx context.Context, llm port.LLMProvider, pipe *ScriptPipeline, opts *ProcessOpts) error {
+	if opts.ReviewOnly || opts.RerunStage != "" || len(opts.SceneHints) > 0 || pipe == nil || pipe.SourceDocument == nil || len(pipe.SceneIndex) != 1 || len(splitScenes(pipe.SourceDocument.Lines)) > 0 {
+		return nil
+	}
+	normalized, err := NormalizeScript(ctx, llm, opts.Model, pipe.SourceDocument.Text, pipe.Title, "", pipe.Locale)
+	if err != nil {
+		return err
+	}
+	if normalized.Pipeline == nil {
+		return fmt.Errorf("automatic scene split returned no pipeline")
+	}
+	next := normalized.Pipeline
+	next.Locale = firstNonEmpty(next.Locale, pipe.Locale)
+	next.TargetDurationSec = pipe.TargetDurationSec
+	next.ContinuityBridge = pipe.ContinuityBridge
+	next.LLMCalls = pipe.LLMCalls + 1
+	next.ParseRunID = pipe.ParseRunID
+	*pipe = *next
+	opts.ScriptText = pipe.SourceDocument.Text
+	return nil
+}
+
 func runStoryGeneration(ctx context.Context, llm port.LLMProvider, opts ProcessOpts, on StageProgressFn) (*ScriptPipeline, error) {
 	pipe, err := prepareNewPipeline(opts)
 	if err != nil {
 		return nil, err
+	}
+	if err := autoSplitForBlueprint(ctx, llm, pipe, &opts); err != nil {
+		return pipe, err
 	}
 	if err := persistNewSource(pipe, opts.Artifacts); err != nil {
 		return nil, err
@@ -151,6 +179,14 @@ func RunBlueprintPhase(ctx context.Context, llm port.LLMProvider, opts ProcessOp
 		}
 		pipe.StoryLockHash = storyHash
 	}
+	if err := validateEpisodeDurationFeasible(pipe); err != nil {
+		pipe.Workflow.Stage, pipe.Workflow.Status, pipe.Workflow.Error = StageStoryReview, "failed", err.Error()
+		return pipe, err
+	}
+	if err := validateSpatialReadiness(pipe); err != nil {
+		pipe.Workflow.Stage, pipe.Workflow.Status, pipe.Workflow.Error = StageStoryReview, "failed", err.Error()
+		return pipe, err
+	}
 	if err := runDirectionGeneration(ctx, llm, pipe, opts, on); err != nil {
 		return pipe, err
 	}
@@ -175,10 +211,31 @@ func runDirectionGeneration(ctx context.Context, llm port.LLMProvider, pipe *Scr
 	if opts.RerunStage != StageDirectionReview {
 		scenes := selectPipelineScenes(pipe, opts.OnlySceneIDs)
 		if len(scenes) > 0 {
-			recordBundle(pipe, "direction", scenes, maxEpisodeOutputTokens)
-			if err := run(StageDirectionScenes, "", func(runCtx context.Context) (int, error) {
-				return RunEpisodeDirectionBundle(runCtx, llm, opts.Model, pipe, scenes, opts, on)
-			}); err != nil {
+			batches := [][]SceneIndexEntry{scenes}
+			if len(scenes) > 1 {
+				if estimate, estimateErr := episodeOutputBudget(pipe, scenes, "direction", false); estimateErr != nil || estimate > 16000 {
+					batches = make([][]SceneIndexEntry, 0, len(scenes))
+					for _, scene := range scenes {
+						batches = append(batches, []SceneIndexEntry{scene})
+					}
+				}
+			}
+			var failures []string
+			for _, batch := range batches {
+				recordBundle(pipe, "direction", batch, maxEpisodeOutputTokens)
+				batch := batch
+				sceneID := ""
+				if len(batch) == 1 {
+					sceneID = batch[0].SceneID
+				}
+				if err := run(StageDirectionScenes, sceneID, func(runCtx context.Context) (int, error) {
+					return RunEpisodeDirectionBundle(runCtx, llm, opts.Model, pipe, batch, opts, on)
+				}); err != nil {
+					failures = append(failures, sceneID+": "+err.Error())
+				}
+			}
+			if len(failures) > 0 {
+				err := fmt.Errorf("direction scenes failed: %s", strings.Join(failures, "; "))
 				pipe.Workflow.Stage, pipe.Workflow.Status, pipe.Workflow.Error = StageDirectionScenes, "failed", err.Error()
 				pipe.LLMCalls = calls
 				return err
@@ -202,6 +259,9 @@ func runDirectionGeneration(ctx context.Context, llm port.LLMProvider, pipe *Scr
 // revalidated blueprint awaiting a single human confirmation.
 func RunProcess(ctx context.Context, llm port.LLMProvider, opts ProcessOpts, on StageProgressFn) (*ScriptPipeline, error) {
 	ctx = WithRunInstruction(ctx, opts.Instruction)
+	if runID := strings.TrimSpace(opts.RunID); runID != "" {
+		ctx = port.WithLLMRunScope(ctx, runID, "")
+	}
 	if opts.Existing != nil {
 		if err := requireCurrentPipeline(opts.Existing); err != nil {
 			return nil, err
@@ -246,7 +306,17 @@ func prepareNewPipeline(opts ProcessOpts) (*ScriptPipeline, error) {
 		return nil, err
 	}
 	pipe.Locale = NormalizeLocale(opts.Locale)
+	pipe.TargetDurationSec = opts.TargetDurationSec
 	pipe.ContinuityBridge = opts.ContinuityBridge
+	if len(opts.SceneHints) > 0 {
+		hints, err := validateSceneHints(pipe, opts.SceneHints)
+		if err != nil {
+			return nil, fmt.Errorf("scene hints rejected: %w", err)
+		}
+		if err := applySceneHints(pipe, hints); err != nil {
+			return nil, err
+		}
+	}
 	return pipe, nil
 }
 
@@ -279,14 +349,16 @@ func newStoryRunner(ctx context.Context, pipe *ScriptPipeline, opts *ProcessOpts
 		if sceneID != "" {
 			scoped.StageRunID = fmt.Sprintf("%s_%s_%d", stage, sceneID, time.Now().UnixNano())
 		}
-		runCtx := ctx
+		// Every call of this stage carries the run and the stage label; nested
+		// passes append their own name on top of it.
+		runCtx := port.WithLLMRunScope(ctx, scoped.RunID, stage)
 		var persistCallErr error
 		if opts.Artifacts != nil {
 			store, err := RequireStageArtifactCallStore(opts.Artifacts)
 			if err != nil {
 				return err
 			}
-			runCtx = WithStageArtifactRecorder(ctx, func(call StageArtifactCall) {
+			runCtx = WithStageArtifactRecorder(runCtx, func(call StageArtifactCall) {
 				if persistCallErr == nil {
 					_, persistCallErr = store.PersistStageCall(pipe, stage, scoped.StageRunID, call)
 				}
@@ -360,7 +432,9 @@ func sceneIDs(scenes []SceneIndexEntry) []string {
 }
 
 func selectPipelineScenes(pipe *ScriptPipeline, only []string) []SceneIndexEntry {
-	if len(only) == 0 {
+	// nil means "every scene" (the default). An explicitly empty selection means
+	// "nothing changed, generate nothing" — used by the reparse diff reuse.
+	if only == nil {
 		return pipe.SceneIndex
 	}
 	wanted := map[string]bool{}
@@ -415,8 +489,8 @@ func storyLockHash(pipe *ScriptPipeline) (string, error) {
 	if err := json.Unmarshal(raw, &generic); err != nil {
 		return "", err
 	}
-	stripReviewStatusV4(generic)
-	stripStoryCanonMetaV4(generic)
+	stripReviewStatus(generic)
+	stripStoryCanonMeta(generic)
 	canon, err := json.Marshal(generic)
 	if err != nil {
 		return "", err
@@ -458,10 +532,10 @@ func storyCanonScenes(pipe *ScriptPipeline) []*SceneArtifact {
 	return out
 }
 
-// stripStoryCanonMetaV4 removes positional/version metadata from story canon:
+// stripStoryCanonMeta removes positional/version metadata from story canon:
 // scene ordinals, source line evidence positions and version labels describe
 // where a fact sits in one document cut, not the fact itself.
-func stripStoryCanonMetaV4(v any) {
+func stripStoryCanonMeta(v any) {
 	switch t := v.(type) {
 	case map[string]any:
 		for _, key := range []string{
@@ -485,25 +559,25 @@ func stripStoryCanonMetaV4(v any) {
 			}
 		}
 		for _, child := range t {
-			stripStoryCanonMetaV4(child)
+			stripStoryCanonMeta(child)
 		}
 	case []any:
 		for _, child := range t {
-			stripStoryCanonMetaV4(child)
+			stripStoryCanonMeta(child)
 		}
 	}
 }
 
-func stripReviewStatusV4(v any) {
+func stripReviewStatus(v any) {
 	switch t := v.(type) {
 	case map[string]any:
 		delete(t, "review_status")
 		for _, child := range t {
-			stripReviewStatusV4(child)
+			stripReviewStatus(child)
 		}
 	case []any:
 		for _, child := range t {
-			stripReviewStatusV4(child)
+			stripReviewStatus(child)
 		}
 	}
 }
@@ -581,12 +655,30 @@ func directionNeedsReview(pipe *ScriptPipeline, opts ProcessOpts) bool {
 	return false
 }
 
+func normalizeAuditSeverity(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "blocker", "critical", "fatal":
+		return "blocker"
+	case "major", "high", "error":
+		return "major"
+	case "medium", "moderate", "warning", "minor", "low", "info":
+		return "minor"
+	case "":
+		return "major"
+	default:
+		return "major"
+	}
+}
+
 func auditIssues(data map[string]any, prefix string) []AuditIssue {
 	var out []AuditIssue
 	for i, row := range asMaps(data["issues"]) {
-		out = append(out, AuditIssue{IssueID: fmt.Sprintf("%s_%03d", prefix, i+1), Severity: firstNonEmpty(asString(row["severity"]), "major"),
+		out = append(out, AuditIssue{IssueID: fmt.Sprintf("%s_%03d", prefix, i+1), Severity: normalizeAuditSeverity(asString(row["severity"])),
 			Action: firstNonEmpty(asString(row["action"]), ActionFixValue), ArtifactID: asString(row["artifact_id"]), FieldPath: asString(row["field_path"]),
-			Problem: asString(row["problem"]), EvidenceQuote: asString(row["evidence_quote"]), RepairInstruction: asString(row["repair_instruction"]), Status: "open"})
+			// Models answer with problem/issue/detail/description interchangeably;
+			// an empty problem makes the finding unactionable downstream.
+			Problem:       firstNonEmpty(asString(row["problem"]), asString(row["issue"]), asString(row["detail"]), asString(row["description"]), asString(row["message"]), asString(row["repair_instruction"])),
+			EvidenceQuote: asString(row["evidence_quote"]), RepairInstruction: asString(row["repair_instruction"]), Status: "open"})
 	}
 	return out
 }

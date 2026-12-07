@@ -107,9 +107,8 @@ func (s *Service) AuditCandidate(ctx context.Context, seriesID, candidateID, mod
 	if blockers > 0 {
 		status = "needs_revision"
 	}
-	if _, err := s.V4.UpdateAggregate(port.AggScriptCandidate, candidateID, agg.Revision, status,
-		map[string]any{"candidate_ref": agg.State["candidate_ref"], "plan_id": agg.State["plan_id"], "episode_number": agg.State["episode_number"],
-			"audit_run_id": run.RunID, "blockers": blockers}, "", ""); err != nil {
+	if _, err := s.Records.UpdateAggregate(port.AggScriptCandidate, candidateID, status, map[string]any{"candidate_ref": agg.State["candidate_ref"], "plan_id": agg.State["plan_id"], "episode_number": agg.State["episode_number"],
+		"audit_run_id": run.RunID, "blockers": blockers}); err != nil {
 		return nil, err
 	}
 	return &AuditResult{RunID: run.RunID, Findings: findings, Blockers: blockers}, nil
@@ -117,7 +116,7 @@ func (s *Service) AuditCandidate(ctx context.Context, seriesID, candidateID, mod
 
 // AuditCrossEpisode checks continuity across the plan's current candidates.
 func (s *Service) AuditCrossEpisode(ctx context.Context, seriesID, planID, model string) (*AuditResult, error) {
-	candidates, err := s.V4.ListAggregates(port.AggScriptCandidate, seriesID, "", 500)
+	candidates, err := s.Records.ListAggregates(port.AggScriptCandidate, seriesID, "", 500)
 	if err != nil {
 		return nil, err
 	}
@@ -171,13 +170,10 @@ func (s *Service) AuditCrossEpisode(ctx context.Context, seriesID, planID, model
 // RepairCandidate creates a new candidate version from audit findings.
 // baseRevision + auditRunID bind the repair to an exact reviewed state; stale
 // or tampered bases fail loud.
-func (s *Service) RepairCandidate(ctx context.Context, seriesID, candidateID, model string, baseRevision int, auditRunID string, findingIDs []string, userNote string) (*CandidateResult, error) {
+func (s *Service) RepairCandidate(ctx context.Context, seriesID, candidateID, model string, auditRunID string, findingIDs []string, userNote string) (*CandidateResult, error) {
 	agg, body, ref, err := s.candidateBody(candidateID)
 	if err != nil {
 		return nil, err
-	}
-	if agg.Revision != baseRevision {
-		return nil, fmt.Errorf("candidate %s revision conflict: server has %d, client sent %d", candidateID, agg.Revision, baseRevision)
 	}
 	if asString(agg.State["audit_run_id"]) != auditRunID {
 		return nil, fmt.Errorf("repair must reference the current audit run %q", asString(agg.State["audit_run_id"]))
@@ -217,7 +213,7 @@ func (s *Service) RepairCandidate(ctx context.Context, seriesID, candidateID, mo
 		return nil, err
 	}
 	run, err := s.Runs.StartRun(seriesID, "novel.repair", map[string]any{
-		"candidate_ref": refMap(ref), "base_revision": baseRevision, "audit_run_id": auditRunID, "model": model,
+		"candidate_ref": refMap(ref), "audit_run_id": auditRunID, "model": model,
 	})
 	if err != nil {
 		return nil, err
@@ -232,19 +228,11 @@ func (s *Service) RepairCandidate(ctx context.Context, seriesID, candidateID, mo
 	if len(newScenes) == 0 {
 		return nil, fmt.Errorf("repair produced no scenes")
 	}
-	candVersion, err := s.nextVersion(seriesID, "novel.candidate", candidateID)
-	if err != nil {
-		return nil, err
-	}
 	var sceneRefs []artifacts.Ref
 	var rendered []map[string]any
 	for si, sc := range newScenes {
 		order := orInt(asInt(sc["order"]), si+1)
-		scID := fmt.Sprintf("%s_%s_s%02d", candidateID, candVersion, order)
-		scVersion, err := s.nextVersion(seriesID, "novel.scene", scID)
-		if err != nil {
-			return nil, err
-		}
+		scID := fmt.Sprintf("%s_s%02d", candidateID, order)
 		dialogue := normalizeOccurrences(asMaps(sc["dialogue"]), "line")
 		actions := normalizeOccurrences(asMaps(sc["actions"]), "text")
 		heading := asString(sc["heading"])
@@ -257,7 +245,7 @@ func (s *Service) RepairCandidate(ctx context.Context, seriesID, candidateID, mo
 			"characters": sc["characters"], "synopsis": asString(sc["synopsis"]),
 			"dialogue": dialogue, "actions": actions, "evidence_refs": sc["evidence"],
 		}
-		e, err := artifacts.NewEnvelope("novel.scene", scID, scVersion, scBody, nil, []artifacts.Ref{ref}, producer)
+		e, err := artifacts.NewEnvelope("novel.scene", scID, scBody, nil, []artifacts.Ref{ref}, producer)
 		if err != nil {
 			return nil, err
 		}
@@ -280,9 +268,9 @@ func (s *Service) RepairCandidate(ctx context.Context, seriesID, candidateID, mo
 		"outline_ref": refMap(outlineRef), "route": asString(body["route"]),
 		"scene_refs": sceneRefMaps, "script_hash": hashText(scriptMD),
 		"coverage": body["coverage"], "open_blockers": []any{},
-		"base_revision": baseRevision, "audit_run_ref": auditRunID,
+		"audit_run_ref": auditRunID,
 	}
-	ce, err := artifacts.NewEnvelope("novel.candidate", candidateID, candVersion, newBody, []artifacts.Ref{ref}, nil, producer)
+	ce, err := artifacts.NewEnvelope("novel.candidate", candidateID, newBody, []artifacts.Ref{ref}, nil, producer)
 	if err != nil {
 		return nil, err
 	}
@@ -291,12 +279,10 @@ func (s *Service) RepairCandidate(ctx context.Context, seriesID, candidateID, mo
 		return nil, err
 	}
 	if _, err := s.Files.WriteSeriesFile(seriesID,
-		fmt.Sprintf("adaptations/%s/candidates/%s/%s/script.md", asString(agg.State["plan_id"]), candidateID, candVersion), []byte(scriptMD)); err != nil {
+		fmt.Sprintf("adaptations/%s/candidates/%s/script.md", asString(agg.State["plan_id"]), candidateID), []byte(scriptMD)); err != nil {
 		return nil, err
 	}
-	if _, err := s.V4.UpdateAggregate(port.AggScriptCandidate, candidateID, agg.Revision, "draft",
-		map[string]any{"candidate_ref": refMap(candRef), "plan_id": agg.State["plan_id"], "episode_number": agg.State["episode_number"], "blockers": 0},
-		candRef.Version, candRef.Hash); err != nil {
+	if _, err := s.Records.UpdateAggregate(port.AggScriptCandidate, candidateID, "draft", map[string]any{"candidate_ref": refMap(candRef), "plan_id": agg.State["plan_id"], "episode_number": agg.State["episode_number"], "blockers": 0}); err != nil {
 		return nil, err
 	}
 	if err := s.Runs.FinishRun(seriesID, run.RunID, map[string]any{"candidate_ref": refMap(candRef)}, nil); err != nil {
@@ -305,8 +291,8 @@ func (s *Service) RepairCandidate(ctx context.Context, seriesID, candidateID, mo
 	return &CandidateResult{CandidateID: candidateID, CandidateRef: candRef, SceneRefs: sceneRefs, ScriptMD: scriptMD, PreprocessOK: true}, nil
 }
 
-func (s *Service) candidateBody(candidateID string) (*port.V4Aggregate, map[string]any, artifacts.Ref, error) {
-	agg, err := s.V4.GetAggregate(port.AggScriptCandidate, candidateID)
+func (s *Service) candidateBody(candidateID string) (*port.ProductionRecord, map[string]any, artifacts.Ref, error) {
+	agg, err := s.Records.GetAggregate(port.AggScriptCandidate, candidateID)
 	if err != nil || agg == nil {
 		return nil, nil, artifacts.Ref{}, fmt.Errorf("candidate %s not found", candidateID)
 	}

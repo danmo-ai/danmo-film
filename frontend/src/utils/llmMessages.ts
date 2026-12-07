@@ -3,7 +3,7 @@ import {
   buildCastVisionBackfillQuestion,
   buildKeyframeConsistencyQuestion,
   buildSceneVisionBackfillQuestion,
-} from '@/utils/longVideoProject';
+} from '@/utils/longVideoEpisode';
 import type { LongVideoCharacter, LongVideoScene, LongVideoSceneLook } from '@/types';
 
 export type ChatContentPart =

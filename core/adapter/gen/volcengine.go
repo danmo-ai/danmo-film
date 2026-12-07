@@ -16,7 +16,7 @@ import (
 )
 
 // Volcengine Ark Seedance — POST /api/v3/contents/generations/tasks.
-// Typed v4 contract: first_frame/last_frame roles (exclusive with reference_*
+// Typed contract: first_frame/last_frame roles (exclusive with reference_*
 // media on Seedance 1.0), reference_image/reference_video, top-level
 // duration/resolution/ratio parameters. True source-video extension is not a
 // verified Seedance 1.0 capability and fails loud.
@@ -29,6 +29,8 @@ type VolcengineProvider struct {
 	staged map[string]stagedFile
 	urls   map[string]string // taskID -> result URL
 }
+
+const defaultVolcengineAudioModel = "doubao-seed-audio-1-5-261128"
 
 func NewVolcengine(base, apiKey, model string) *VolcengineProvider {
 	if base == "" {
@@ -224,14 +226,130 @@ func (p *VolcengineProvider) buildSeedancePayload(model string, req port.OmniVid
 	}
 	if nImage+nVideo+nFirst+nLast > 0 {
 		payload["ratio"] = "adaptive"
+	} else if aspect := port.NormalizeAspectRatio(req.AspectRatio); aspect != "" {
+		payload["ratio"] = aspect
 	}
 	return payload, nil
 }
 
-// CreateAudio fails loud: Seedance 1.0 has no native audio; TTS routes through
-// audio profiles (danmo-make / minimax).
-func (p *VolcengineProvider) CreateAudio(_ context.Context, _ port.AudioRequest) (*port.OmniTask, error) {
-	return nil, fmt.Errorf("volcengine video adapter does not implement TTS; configure an audio profile")
+// CreateAudio submits a synchronous Ark SeedAudio job. The typed TTS text is
+// sent as the text prompt and the versioned vendor voice as a speaker:// (or
+// file://) reference_audio. Ark returns a time-limited URL, cached as a
+// completed local task so the generic ingest path downloads it into Film assets.
+func (p *VolcengineProvider) CreateAudio(ctx context.Context, req port.AudioRequest) (*port.OmniTask, error) {
+	if p.apiKey == "" {
+		return nil, fmt.Errorf("volcengine API key not configured")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		model = defaultVolcengineAudioModel
+	}
+	prompt := strings.TrimSpace(req.Text)
+	if v, ok := req.Extra["prompt"].(string); ok && strings.TrimSpace(v) != "" {
+		prompt = strings.TrimSpace(v)
+	}
+	content := []map[string]any{{"type": "text", "text": prompt}}
+	if voice := volcengineVoiceRef(req.Voice); voice != "" {
+		content = append(content, map[string]any{
+			"type":      "audio_url",
+			"audio_url": map[string]any{"url": voice},
+			"role":      "reference_audio",
+		})
+	}
+	payload := map[string]any{
+		"model":         model,
+		"content":       content,
+		"output_format": volcengineAudioFormat(req.Format),
+		"watermark":     false,
+	}
+	if rate := volcengineSpeechRate(req.Speed); rate != 0 {
+		payload["audio_config"] = map[string]any{
+			"speech_rate": rate,
+			"sample_rate": 24000,
+		}
+	}
+	m, err := p.postJSON(ctx, "/api/v3/contents/generations", payload)
+	if err != nil {
+		return nil, err
+	}
+	if errObj, ok := m["error"].(map[string]any); ok {
+		if msg := first(strVal(errObj["message"]), strVal(errObj["code"])); msg != "" {
+			return nil, fmt.Errorf("volcengine audio generation failed: %s", msg)
+		}
+	}
+	url := arkAudioURL(m)
+	if url == "" {
+		return nil, fmt.Errorf("volcengine audio response missing content.audios[0].url: %v", m)
+	}
+	tid := fmt.Sprintf("tts_%d", time.Now().UnixNano())
+	p.mu.Lock()
+	p.urls[tid] = url
+	p.mu.Unlock()
+	return &port.OmniTask{
+		ID: tid, Status: "completed", Kind: "audio",
+		ProviderAssetIDs: []string{url}, Raw: m,
+	}, nil
+}
+
+// ListVoices returns the documented 豆包语音合成模型 2.0 speaker catalog. Ark does
+// not expose a live list endpoint; cloned file voices are entered by file id.
+func (p *VolcengineProvider) ListVoices(_ context.Context) ([]map[string]any, error) {
+	if p.apiKey == "" {
+		return nil, fmt.Errorf("volcengine API key not configured")
+	}
+	out := make([]map[string]any, len(volcengineTTSVoices))
+	copy(out, volcengineTTSVoices)
+	return out, nil
+}
+
+func volcengineVoiceRef(voice string) string {
+	voice = strings.TrimSpace(voice)
+	if voice == "" {
+		return ""
+	}
+	if strings.Contains(voice, "://") {
+		return voice
+	}
+	if strings.HasPrefix(voice, "file-") {
+		return "file://" + voice
+	}
+	return "speaker://" + voice
+}
+
+func volcengineAudioFormat(format string) string {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "mp3", "pcm", "ogg_opus":
+		return strings.ToLower(strings.TrimSpace(format))
+	default:
+		return "wav"
+	}
+}
+
+func volcengineSpeechRate(speed float64) int {
+	if speed <= 0 {
+		return 0
+	}
+	rate := int(math.Round((speed - 1) * 100))
+	if rate < -50 {
+		rate = -50
+	}
+	if rate > 100 {
+		rate = 100
+	}
+	return rate
+}
+
+func arkAudioURL(m map[string]any) string {
+	content, _ := m["content"].(map[string]any)
+	audios, _ := content["audios"].([]any)
+	if len(audios) == 0 {
+		return ""
+	}
+	row, _ := audios[0].(map[string]any)
+	return strVal(row["url"])
 }
 
 func (p *VolcengineProvider) GetOmniTask(ctx context.Context, taskID string) (*port.OmniTask, error) {
@@ -247,6 +365,10 @@ func (p *VolcengineProvider) GetTask(ctx context.Context, taskID string) (map[st
 	if u, ok := p.urls[taskID]; ok && strings.HasPrefix(taskID, "img_") {
 		p.mu.Unlock()
 		return taskEnvelope(taskID, "completed", "image", map[string]any{"asset_ids": []string{u}}), nil
+	}
+	if u, ok := p.urls[taskID]; ok && strings.HasPrefix(taskID, "tts_") {
+		p.mu.Unlock()
+		return taskEnvelope(taskID, "completed", "audio", map[string]any{"asset_ids": []string{u}}), nil
 	}
 	p.mu.Unlock()
 	m, err := p.getJSON(ctx, "/api/v3/contents/generations/tasks/"+taskID)

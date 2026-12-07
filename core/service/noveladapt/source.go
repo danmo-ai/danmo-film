@@ -102,10 +102,10 @@ type ImportResult struct {
 // ImportSource stores immutable source/chapter/paragraph files (0A step 1).
 // boundaries may be nil (deterministic split) or a user-corrected ordering.
 func (s *Service) ImportSource(seriesID, title, text, importKind, locale string, boundaries []ChapterBoundary) (*ImportResult, error) {
-	if s.V4 == nil || s.Files == nil {
+	if s.Records == nil || s.Files == nil {
 		return nil, fmt.Errorf("noveladapt service not wired")
 	}
-	if err := s.requireV4Series(seriesID); err != nil {
+	if err := s.requireSeries(seriesID); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(title) == "" {
@@ -136,7 +136,7 @@ func (s *Service) ImportSource(seriesID, title, text, importKind, locale string,
 	textHash := hashText(strings.TrimSpace(text))
 	sourceID := stableID("nsrc_", textHash)
 	// Idempotent import: identical content returns the existing source.
-	if existing, _ := s.V4.GetAggregate(port.AggNovelSource, sourceID); existing != nil {
+	if existing, _ := s.Records.GetAggregate(port.AggNovelSource, sourceID); existing != nil {
 		refMapV, _ := existing.State["source_ref"].(map[string]any)
 		ref, err := refFromMap(refMapV)
 		if err != nil {
@@ -161,22 +161,14 @@ func (s *Service) ImportSource(seriesID, title, text, importKind, locale string,
 	var chapterRefs []artifacts.Ref
 	for _, ch := range chapters {
 		chID := stableID(fmt.Sprintf("nch_%02d_", ch.Order), hashText(ch.Text))
-		chVersion, err := s.nextVersion(seriesID, "novel.chapter", chID)
-		if err != nil {
-			return nil, err
-		}
 		var paraRefs []artifacts.Ref
 		var paraRefMaps []any
 		paras := splitParagraphs(ch.Text)
 		for pi, para := range paras {
 			pID := stableID(fmt.Sprintf("npara_%02d_%04d_", ch.Order, pi+1), hashText(para))
-			pVersion, err := s.nextVersion(seriesID, "novel.paragraph", pID)
-			if err != nil {
-				return nil, err
-			}
 			// Paragraph bodies are pure text units; the chapter owns the
 			// ordered paragraph_refs, so no circular hash dependency exists.
-			pe, err := artifacts.NewEnvelope("novel.paragraph", pID, pVersion, map[string]any{
+			pe, err := artifacts.NewEnvelope("novel.paragraph", pID, map[string]any{
 				"index": pi + 1, "text": para,
 			}, nil, nil, artifacts.Producer{})
 			if err != nil {
@@ -190,7 +182,7 @@ func (s *Service) ImportSource(seriesID, title, text, importKind, locale string,
 			paraRefMaps = append(paraRefMaps, refMap(pRef))
 		}
 		_ = paraRefs
-		ce, err := artifacts.NewEnvelope("novel.chapter", chID, chVersion, map[string]any{
+		ce, err := artifacts.NewEnvelope("novel.chapter", chID, map[string]any{
 			"order": ch.Order, "title": ch.Title, "text_hash": hashText(ch.Text),
 			"char_count": len([]rune(ch.Text)), "paragraph_refs": paraRefMaps,
 		}, nil, nil, artifacts.Producer{})
@@ -214,11 +206,7 @@ func (s *Service) ImportSource(seriesID, title, text, importKind, locale string,
 		chRefMaps = append(chRefMaps, refMap(r))
 		order = append(order, chapters[i].Title)
 	}
-	sVersion, err := s.nextVersion(seriesID, "novel.source", sourceID)
-	if err != nil {
-		return nil, err
-	}
-	se, err := artifacts.NewEnvelope("novel.source", sourceID, sVersion, map[string]any{
+	se, err := artifacts.NewEnvelope("novel.source", sourceID, map[string]any{
 		"title": title, "text_hash": textHash, "chapter_order": order,
 		"chapter_refs": chRefMaps, "import_kind": importKind, "locale": locale,
 	}, nil, nil, artifacts.Producer{})
@@ -229,9 +217,8 @@ func (s *Service) ImportSource(seriesID, title, text, importKind, locale string,
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.V4.CreateAggregate(port.V4Aggregate{
+	if _, err := s.Records.CreateAggregate(port.ProductionRecord{
 		Kind: port.AggNovelSource, ID: sourceID, SeriesID: seriesID, Status: "chaptered",
-		ActiveVersion: sRef.Version, ActiveHash: sRef.Hash,
 		State: map[string]any{"source_ref": refMap(sRef), "chapter_count": len(chapters), "title": title},
 	}); err != nil {
 		return nil, err
@@ -253,7 +240,7 @@ func splitParagraphs(text string) []string {
 	return out
 }
 
-func (s *Service) requireV4Series(seriesID string) error {
+func (s *Service) requireSeries(seriesID string) error {
 	if s.Series == nil {
 		return fmt.Errorf("series store required")
 	}
@@ -263,9 +250,6 @@ func (s *Service) requireV4Series(seriesID string) error {
 	}
 	if row == nil {
 		return fmt.Errorf("series %s not found", seriesID)
-	}
-	if row.Incompatible {
-		return port.NewIncompatibleError("series", seriesID)
 	}
 	return nil
 }

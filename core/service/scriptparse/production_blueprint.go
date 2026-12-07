@@ -9,9 +9,68 @@ import (
 
 // RunProductionBlueprint is the single production preparation endpoint. It
 // publishes one revalidated candidate covering both story and direction.
+func mergeExistingRosters(base, extra ExistingRoster) ExistingRoster {
+	seenC, seenS, seenP := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, row := range base.Characters {
+		seenC[row.ID] = true
+	}
+	for _, row := range base.Scenes {
+		seenS[row.ID] = true
+	}
+	for _, row := range base.Props {
+		seenP[row.ID] = true
+	}
+	for _, row := range extra.Characters {
+		if !seenC[row.ID] {
+			base.Characters = append(base.Characters, row)
+			seenC[row.ID] = true
+		}
+	}
+	for _, row := range extra.Scenes {
+		if !seenS[row.ID] {
+			base.Scenes = append(base.Scenes, row)
+			seenS[row.ID] = true
+		}
+	}
+	for _, row := range extra.Props {
+		if !seenP[row.ID] {
+			base.Props = append(base.Props, row)
+			seenP[row.ID] = true
+		}
+	}
+	return base
+}
+
 func (s *ProductionService) RunProductionBlueprint(ctx context.Context, episodeID string, opts ProductionRunOptions) (*ProductionSnapshot, error) {
+	return s.runProductionBlueprint(ctx, episodeID, opts, nil)
+}
+
+// runProductionBlueprint is the shared body; the optional progress callback is
+// what turns the run into a persisted, per-step Job.
+func (s *ProductionService) runProductionBlueprint(ctx context.Context, episodeID string, opts ProductionRunOptions, on StageProgressFn) (*ProductionSnapshot, error) {
 	agg, pipe, err := s.prepareRun(episodeID, opts)
 	if err != nil {
+		return nil, err
+	}
+	if !opts.ReviewOnly {
+		splitOpts := ProcessOpts{Model: opts.Model, Locale: opts.Locale, RerunStage: opts.RerunStage, SceneHints: opts.SceneHints, Artifacts: s.engine}
+		if err := autoSplitForBlueprint(ctx, s.LLM, pipe, &splitOpts); err != nil {
+			return nil, fmt.Errorf("automatic scene split: %w", err)
+		}
+	}
+	if opts.Reparse && opts.PreviousPipeline != nil {
+		reuseUnchangedScenes(opts.PreviousPipeline, pipe, &opts)
+	}
+	// A carried candidate with open findings goes through the internal repair
+	// loop first, instead of being labelled needs_human on sight.
+	pipe, err = s.autoRepairIfNeeded(ctx, agg, pipe, opts)
+	if err != nil {
+		return nil, err
+	}
+	// Rebind the review hashes on EVERY entry, before any early return: a stale
+	// hash from an earlier revision otherwise survives forever and the candidate
+	// can never be approved.
+	if err := s.bindReviewHashesToPersistedContent(agg, pipe); err != nil {
 		return nil, err
 	}
 	if pipe.Workflow.ShotsApproved && len(pipe.ShotList) > 0 {
@@ -20,14 +79,63 @@ func (s *ProductionService) RunProductionBlueprint(ctx context.Context, episodeI
 	// Idempotency: a complete revalidated candidate awaiting the single human
 	// confirmation is returned as-is; re-running must not overwrite it.
 	if pipe.Workflow.AwaitingReview == "blueprint" && pipe.StoryReview != nil && pipe.StoryReview.Reviewed && pipe.AuditReport != nil && len(pipe.ShotList) > 0 {
-		return s.snapshot(agg)
+		// A pending candidate can still contain deterministic reference defects
+		// (for example a shot binding a look id its character does not own).
+		// Fix those without another LLM round and publish the normalized snapshot.
+		changed := normalizeInvalidShotLooks(pipe)
+		if repairShotManifestHashes(pipe) {
+			changed = true
+		}
+		if changed {
+			LintPipeline(pipe)
+		}
+		// Never re-bind hashes over open blocking findings: that would turn a
+		// corrupt draft into an "approved-ready" candidate on a plain re-entry.
+		if hasOpenReviewBlockers(pipe) {
+			for _, kind := range []string{"story", "direction"} {
+				blocked := bundleForPipe(pipe, kind)
+				for i := range blocked.Batches {
+					blocked.Batches[i].Status, blocked.Batches[i].Reviewed = ArtifactNeedsHuman, false
+				}
+			}
+			if err := s.persistAfterRun(agg, pipe, nil); err != nil {
+				return nil, err
+			}
+			return s.GetProduction(episodeID)
+		}
+		// The pending candidate has already passed independent review. Bind the
+		// hashes of the PERSISTED content so the single human confirmation approves
+		// exactly what it is shown.
+		if err := s.bindReviewHashesToPersistedContent(agg, pipe); err != nil {
+			return nil, err
+		}
+		return s.GetProduction(episodeID)
 	}
-	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, agg.Revision, "direction_running", nil, "", ""); err != nil {
+	if _, err := s.Records.UpdateAggregate(port.AggProductionPipeline, agg.ID, "direction_running", nil); err != nil {
 		return nil, err
 	}
 	roster, err := s.seriesRoster(agg.SeriesID, episodeID)
 	if err != nil {
 		return nil, err
+	}
+	if opts.Reparse {
+		// The series library is ALWAYS offered as a reference catalog: it is the
+		// whole point of having one. The checkboxes only control whether this
+		// episode's own previous entities are also offered as candidates.
+		if opts.PreservedRoster != nil {
+			preserved := *opts.PreservedRoster
+			if !opts.PreserveCharacters {
+				preserved.Characters = nil
+			}
+			if !opts.PreserveScenes {
+				preserved.Scenes = nil
+			}
+			if !opts.PreserveProps {
+				preserved.Props = nil
+			}
+			merged := mergeExistingRosters(*roster, preserved)
+			roster = &merged
+		}
 	}
 	bridge, err := s.previousExit(agg.SeriesID, episodeID)
 	if err != nil {
@@ -40,12 +148,19 @@ func (s *ProductionService) RunProductionBlueprint(ctx context.Context, episodeI
 		OnlySceneIDs: opts.OnlySceneIDs, TargetDurationSec: opts.TargetDurationSec,
 		SegmentDurationSec: opts.PreferredShotSec, MaxClipSec: opts.MaxShotSec, Instruction: opts.Instruction,
 		ReviewOnly: opts.ReviewOnly, RerunStage: opts.RerunStage,
-	}, nil)
+		DirectorProfileID: opts.DirectorProfileID, SceneHints: opts.SceneHints,
+	}, on)
 	if err := s.persistAfterRun(agg, pipe, runErr); err != nil {
 		return nil, err
 	}
 	if runErr != nil {
 		return nil, runErr
+	}
+	// Freshly generated content also gets the draft → review → repair loop before
+	// it is published for the single human confirmation.
+	pipe, err = s.autoRepairIfNeeded(ctx, agg, pipe, opts)
+	if err != nil {
+		return nil, err
 	}
 	if err := s.publishStoryLayer(agg, pipe, opts.Model); err != nil {
 		return nil, err
@@ -59,6 +174,9 @@ func (s *ProductionService) RunProductionBlueprint(ctx context.Context, episodeI
 	if err := s.publishDirectionLayer(agg, pipe, opts.Model); err != nil {
 		return nil, err
 	}
+	if err := s.bindReviewHashesToPersistedContent(agg, pipe); err != nil {
+		return nil, err
+	}
 	return s.GetProduction(episodeID)
 }
 
@@ -66,7 +184,7 @@ func (s *ProductionService) RunProductionBlueprint(ctx context.Context, episodeI
 // The separate lock files are implementation details used for invalidation;
 // they do not create two sequential approvals in the UI.
 func (s *ProductionService) ApproveProductionBlueprint(episodeID, version, hash, approvedBy, note string) (*ProductionSnapshot, error) {
-	agg, pipe, err := s.loadRun(episodeID)
+	agg, pipe, err := s.loadRunForReview(episodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -97,11 +215,11 @@ func (s *ProductionService) ApproveProductionBlueprint(episodeID, version, hash,
 	state["story_lock_ref"] = refMap(lockRef)
 	state["story_lock_hash"] = pipe.StoryLockHash
 	delete(state, "story_baseline_pending")
-	fresh, err := s.V4.GetAggregate(port.AggProductionPipeline, agg.ID)
+	fresh, err := s.Records.GetAggregate(port.AggProductionPipeline, agg.ID)
 	if err != nil || fresh == nil {
 		return nil, fmt.Errorf("production aggregate lost")
 	}
-	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, "", state, lockRef.Version, lockRef.Hash); err != nil {
+	if _, err := s.Records.UpdateAggregate(port.AggProductionPipeline, agg.ID, "", state); err != nil {
 		return nil, err
 	}
 	if err := s.markStoryAggregates(agg, "locked"); err != nil {
@@ -120,7 +238,7 @@ func (s *ProductionService) ApproveProductionBlueprint(episodeID, version, hash,
 	if err := s.persistAfterRun(agg, pipe, nil); err != nil {
 		return nil, err
 	}
-	fresh, err = s.V4.GetAggregate(port.AggProductionPipeline, agg.ID)
+	fresh, err = s.Records.GetAggregate(port.AggProductionPipeline, agg.ID)
 	if err != nil || fresh == nil {
 		return nil, fmt.Errorf("production aggregate lost")
 	}
@@ -128,7 +246,7 @@ func (s *ProductionService) ApproveProductionBlueprint(episodeID, version, hash,
 	state["direction_lock_ref"] = refMap(directionRef)
 	state["episode_exit"] = pipe.EpisodeExit
 	state["blueprint_approval_hash"] = packet.ContentHash
-	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, "blueprint_approved", state, directionRef.Version, directionRef.Hash); err != nil {
+	if _, err := s.Records.UpdateAggregate(port.AggProductionPipeline, agg.ID, "blueprint_approved", state); err != nil {
 		return nil, err
 	}
 	if err := s.markAggregates(agg, port.AggShotArtifact, "locked"); err != nil {
@@ -138,7 +256,7 @@ func (s *ProductionService) ApproveProductionBlueprint(episodeID, version, hash,
 }
 
 func (s *ProductionService) ProductionReviewPacket(episodeID string) (*ReviewPacket, error) {
-	agg, pipe, err := s.loadRun(episodeID)
+	agg, pipe, err := s.loadRunForReview(episodeID)
 	if err != nil {
 		return nil, err
 	}

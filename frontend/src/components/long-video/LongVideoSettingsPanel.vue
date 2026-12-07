@@ -4,10 +4,10 @@
     :class="{
       'lv-settings--inline': inline,
       'lv-settings--episode': mode === 'episode' && !inline,
-      'lv-settings--project': mode === 'project' && !inline,
+      'lv-settings--series': mode === 'series' && !inline,
     }"
   >
-    <!-- Project page: compact inline toolbar (series workspace) -->
+    <!-- Episode page: compact inline toolbar (series workspace) -->
     <template v-if="inline">
       <div class="lv-settings-bar" role="group" :aria-label="panelAriaLabel">
         <div class="lv-settings-bar__field">
@@ -65,25 +65,6 @@
               :key="opt.value"
               :label="formatResolutionOptionLabel(opt)"
               :value="opt.value"
-            />
-          </DqSelect>
-        </div>
-
-        <div class="lv-settings-bar__field">
-          <label class="lv-settings-bar__label" :for="ids.overlap">{{ $tt('video.longVideoOverlapFrames') }}</label>
-          <DqSelect
-            :id="ids.overlap"
-            :model-value="overlapFrames"
-            size="sm"
-            variant="ghost"
-            class="lv-settings-bar__control"
-            @update:model-value="$emit('update:overlapFrames', Number($event))"
-          >
-            <DqOption
-              v-for="n in overlapFrameOptions"
-              :key="n"
-              :label="overlapFrameLabel(n)"
-              :value="n"
             />
           </DqSelect>
         </div>
@@ -158,23 +139,20 @@
           <span>
             {{ $tt('video.longVideoOutputSize') }}
             {{ lockedOutputSizeLabel }}
-            ·
-            {{ $tt('video.longVideoOverlapFrames') }}
-            {{ overlapFrameLabel(lockedOverlapFrames ?? 4) }}
           </span>
           <button
-            v-if="canOpenProjectSettings"
+            v-if="canOpenEpisodeSettings"
             type="button"
             class="lv-ep-settings__meta-link"
-            @click="$emit('open-project-settings')"
+            @click="$emit('open-episode-settings')"
           >
-            {{ $tt('video.longVideoOpenProjectSettings') }}
+            {{ $tt('video.longVideoOpenEpisodeSettings') }}
           </button>
         </p>
       </div>
     </template>
 
-    <!-- Project: same Apple Settings-style grouped form as application settings. -->
+    <!-- Episode: same Apple Settings-style grouped form as application settings. -->
     <template v-else>
       <DqPrefPane class="lv-settings-group">
         <DqPrefRow :label="titleLabel">
@@ -209,6 +187,18 @@
             <DqOption v-for="optId in segmentSelectOptions" :key="optId" :label="modelLabel(optId) || optId" :value="optId" />
           </DqSelect>
         </DqPrefRow>
+        <DqPrefRow :label="$tt('video.longVideoAudioModel')">
+          <DqSelect
+            :id="ids.audio"
+            :model-value="audioModel || ''"
+            size="sm"
+            class="lv-settings-group__control"
+            :placeholder="$tt('video.longVideoAudioModelEmpty')"
+            @update:model-value="$emit('update:audioModel', String($event ?? ''))"
+          >
+            <DqOption v-for="opt in audioSelectOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+          </DqSelect>
+        </DqPrefRow>
         <DqPrefRow :label="$tt('video.longVideoScriptParseLlm')">
           <DqSelect
             :id="ids.parseLlm"
@@ -237,27 +227,27 @@
             />
           </DqSelect>
         </DqPrefRow>
-        <DqPrefRow :label="$tt('video.longVideoOverlapFrames')">
+        <DqPrefRow :label="$tt('video.longVideoSeriesStyleLabel')">
           <DqSelect
-            :id="ids.overlap"
-            :model-value="overlapFrames"
+            :id="ids.style"
+            :model-value="visualStyleId || ''"
             size="sm"
             class="lv-settings-group__control"
-            @update:model-value="$emit('update:overlapFrames', Number($event))"
+            @update:model-value="$emit('update:visualStyleId', String($event ?? ''))"
           >
-            <DqOption v-for="n in overlapFrameOptions" :key="n" :label="overlapFrameLabel(n)" :value="n" />
+            <DqOption
+              v-for="opt in (visualStyleOptions || [])"
+              :key="opt.value"
+              :label="opt.label"
+              :value="opt.value"
+            />
           </DqSelect>
+          <p v-if="visualStyleId && styleAnchor" class="lv-settings-style-preview">{{ styleAnchor }}</p>
+          <p v-else-if="styleSuggestion" class="lv-settings-style-preview">
+            {{ $tt('video.longVideoStyleSuggestion') }}: {{ styleSuggestion }}
+          </p>
         </DqPrefRow>
-        <DqPrefRow :label="$tt('video.longVideoProjectStyleLabel')">
-          <textarea
-            :id="ids.style"
-            class="dq-input dq-input--textarea lv-settings-group__textarea"
-            :value="styleAnchor"
-            rows="3"
-            @input="$emit('update:styleAnchor', ($event.target as HTMLTextAreaElement).value)"
-          />
-        </DqPrefRow>
-        <DqPrefRow no-label class="lv-settings-group__footer">
+        <DqPrefRow v-if="$slots.save" no-label class="lv-settings-group__footer">
           <span class="lv-settings-group__footer-hint">{{ $tt('video.longVideoSeriesSaveSettingsHint') }}</span>
           <slot name="save" />
         </DqPrefRow>
@@ -273,33 +263,40 @@ import { formatResolutionOptionLabel, type ResolutionSizeOption } from '@/utils/
 
 const props = withDefaults(
   defineProps<{
-    mode?: 'episode' | 'project';
+    mode?: 'episode' | 'series';
     title: string;
     keyframeModel: string;
     segmentModel: string;
     outputSize: string;
-    overlapFrames: number;
     outputSizeOptions: ResolutionSizeOption[];
     keyframeModelOptions: string[];
     segmentModelOptions: string[];
     modelLabel: (id: string) => string;
     inline?: boolean;
-    projectId?: string;
+    episodeId?: string;
     targetDurationSec?: number;
     lockedOutputSize?: string;
-    lockedOverlapFrames?: number;
-    canOpenProjectSettings?: boolean;
+    canOpenEpisodeSettings?: boolean;
     styleAnchor?: string;
+    styleSuggestion?: string;
+    visualStyleId?: string;
+    visualStyleOptions?: Array<{ value: string; label: string; prompt?: string }>;
+    audioModel?: string;
+    audioModelOptions?: Array<{ value: string; label: string }>;
     scriptParseLlmModel?: string;
     scriptParseLlmModelOptions?: Array<{ value: string; label: string }>;
   }>(),
   {
     inline: false,
-    mode: 'project',
+    mode: 'series',
     targetDurationSec: 60,
-    lockedOverlapFrames: 4,
-    canOpenProjectSettings: false,
+    canOpenEpisodeSettings: false,
     styleAnchor: '',
+    styleSuggestion: '',
+    visualStyleId: '',
+    visualStyleOptions: () => [],
+    audioModel: '',
+    audioModelOptions: () => [],
   },
 );
 
@@ -308,25 +305,24 @@ defineEmits<{
   (e: 'update:keyframeModel', value: string): void;
   (e: 'update:segmentModel', value: string): void;
   (e: 'update:outputSize', value: string): void;
-  (e: 'update:overlapFrames', value: number): void;
   (e: 'update:targetDurationSec', value: number): void;
   (e: 'update:styleAnchor', value: string): void;
+  (e: 'update:visualStyleId', value: string): void;
+  (e: 'update:audioModel', value: string): void;
   (e: 'update:scriptParseLlmModel', value: string): void;
-  (e: 'open-project-settings'): void;
+  (e: 'open-episode-settings'): void;
 }>();
 
 const { t: $tt } = useI18n();
-
-const overlapFrameOptions = [0, 4, 8, 16] as const;
 
 const ids = {
   title: 'lv-settings-title',
   keyframe: 'lv-settings-keyframe',
   segment: 'lv-settings-segment',
   size: 'lv-settings-size',
-  overlap: 'lv-settings-overlap',
   duration: 'lv-settings-duration',
   style: 'lv-settings-style',
+  audio: 'lv-settings-audio',
   parseLlm: 'lv-settings-parse-llm',
 } as const;
 
@@ -338,13 +334,13 @@ const panelAriaLabel = computed(() =>
 
 const titleLabel = computed(() =>
   props.mode === 'episode'
-    ? $tt('video.longVideoProjectTitle')
+    ? $tt('video.longVideoEpisodeTitle')
     : $tt('video.longVideoSeriesNameLabel'),
 );
 
 const titlePlaceholder = computed(() =>
   props.mode === 'episode'
-    ? $tt('video.longVideoProjectTitlePh')
+    ? $tt('video.longVideoEpisodeTitlePh')
     : $tt('video.longVideoSeriesNamePh'),
 );
 
@@ -390,12 +386,16 @@ const segmentSelectOptions = computed(() => {
   return opts;
 });
 
-function overlapFrameLabel(n: number): string {
-  return $tt('video.longVideoOverlapFramesOption', { n });
-}
+const audioSelectOptions = computed(() => {
+  const opts = [...(props.audioModelOptions || [])];
+  const cur = props.audioModel?.trim();
+  if (cur && !opts.some((o) => o.value === cur)) opts.push({ value: cur, label: cur });
+  return opts;
+});
 </script>
 
 <style scoped>
+.lv-settings-style-preview { margin: 6px 0 0; color: var(--dq-label-tertiary); font-size: var(--film-text-xs); line-height: 1.5; }
 .lv-settings--episode {
   width: 100%;
   margin: 0;
@@ -403,7 +403,7 @@ function overlapFrameLabel(n: number): string {
   align-self: stretch;
 }
 
-.lv-settings--project,
+.lv-settings--series,
 .lv-settings-group {
   width: 100%;
 }
@@ -411,7 +411,7 @@ function overlapFrameLabel(n: number): string {
 .lv-settings-group {
   overflow: hidden;
   border: 1px solid var(--dq-border-subtle);
-  border-radius: 10px;
+  border-radius: var(--film-radius-sm);
   background: var(--dq-surface-elevated);
   box-shadow: none;
 }
@@ -428,7 +428,7 @@ function overlapFrameLabel(n: number): string {
 
 .lv-settings-group :deep(.dq-pref-row__label) {
   flex: 0 0 120px;
-  font-size: 13px;
+  font-size: var(--film-text-sm);
 }
 
 .lv-settings-group :deep(.dq-pref-row__content) {
@@ -465,7 +465,7 @@ function overlapFrameLabel(n: number): string {
 
 .lv-settings-group__footer-hint {
   color: var(--dq-label-secondary);
-  font-size: 12px;
+  font-size: var(--film-text-xs);
 }
 
 .lv-settings-group__textarea {
@@ -528,7 +528,7 @@ function overlapFrameLabel(n: number): string {
 
 .lv-ep-settings__label {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--film-text-xs);
   font-weight: 550;
   color: var(--dq-label-secondary);
 }
@@ -551,7 +551,7 @@ function overlapFrameLabel(n: number): string {
 }
 
 .lv-ep-settings__unit {
-  font-size: 13px;
+  font-size: var(--film-text-sm);
   color: var(--dq-label-secondary);
   flex-shrink: 0;
 }
@@ -563,7 +563,7 @@ function overlapFrameLabel(n: number): string {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 14px;
-  font-size: 12px;
+  font-size: var(--film-text-xs);
   line-height: 1.4;
   color: var(--dq-label-tertiary);
 }
@@ -583,7 +583,7 @@ function overlapFrameLabel(n: number): string {
 }
 
 @media (max-width: 640px) {
-  .lv-settings--project {
+  .lv-settings--series {
     width: 100%;
   }
 

@@ -19,7 +19,7 @@ func (a *App) registerProviders(r *gin.Engine) {
 	g.POST("/proxy/videos/generations", a.proxy("video"))
 	g.POST("/proxy/videos/edits", a.proxy("video"))
 	g.POST("/proxy/audios/generations", a.proxy("audio"))
-	g.GET("/proxy/tasks/:task_id", a.getTask)
+	g.GET("/proxy/tasks/:task_id", a.getProviderTask)
 }
 
 func (a *App) providersStatus(c *gin.Context) {

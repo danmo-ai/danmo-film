@@ -49,7 +49,7 @@ func TestDialogueTTSRequiresBoundVoicesAndIngestsAssets(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not on PATH")
 	}
-	svc, _, episodeID, _ := v4EpisodeFixture(t)
+	svc, _, episodeID, _ := episodeFixture(t)
 	runApprovedBlueprint(t, svc, episodeID)
 	assets := voiceMusicAssetStore(t, svc)
 	mock := &mockAudioProvider{}
@@ -108,7 +108,7 @@ func TestDialogueTTSRequiresBoundVoicesAndIngestsAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref, err := refFromMapV4(asMapExt(animatic["manifest_ref"]))
+	ref, err := refFromMap(asMapExt(animatic["manifest_ref"]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,8 +142,10 @@ func TestEpisodeMusicBedFillsEDLAndAnimaticMusicTrack(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not on PATH")
 	}
-	svc, _, _, episodeID, _ := fullV4Production(t)
+	svc, _, _, episodeID, _ := fullProduction(t)
 	assets := voiceMusicAssetStore(t, svc)
+	// The real store needs real, measured take bytes for the EDL clock.
+	patchEDLFixtureAssets(t, svc, assets, episodeID)
 	wav := makeTestWav(t, svc.Workspace, "bgm.wav", 2)
 	bgm, err := assets.CreateFromFile(wav, port.CreateAssetOpts{Kind: "audio", MimeType: "audio/wav", SourceProvider: "test", Metadata: map[string]any{"duration_sec": 2.0}})
 	if err != nil {

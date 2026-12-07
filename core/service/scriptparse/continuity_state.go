@@ -68,7 +68,9 @@ func ReviewContinuityDeterministic(pipe *ScriptPipeline) error {
 						st.CharacterStates[id] = value
 					}
 					if st.CharacterLookIDs[id] == "" {
-						st.CharacterLookIDs[id] = defaultLookID(id, c.Looks)
+						if look := defaultLookID(id, c.Looks); look != "" {
+							st.CharacterLookIDs[id] = look
+						}
 					}
 				}
 			}

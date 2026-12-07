@@ -87,7 +87,7 @@ func (c *OpenAIResponsesClient) Chat(ctx context.Context, req port.LLMChatReques
 	if text == "" {
 		return port.LLMChatResponse{}, fmt.Errorf("unexpected Responses API shape")
 	}
-	return port.LLMChatResponse{Content: text, Done: true}, nil
+	return port.LLMChatResponse{Content: text, Done: true, Usage: usageFromMap(data["usage"])}, nil
 }
 
 func extractResponsesText(data map[string]any) string {

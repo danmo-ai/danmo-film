@@ -58,7 +58,8 @@ Settings file: `~/.danmo-film/config/settings.json` (also editable in UI **Setti
 
 **Video** presets (`generation_profiles`): `danmo-make` | `volcengine` | `dashscope` | `minimax`.  
 **Image** presets (`image_profiles`): same four plus `openai` (Images API).  
-Same preset can be added multiple times (rename each profile for Plan vs API). Create / keyframe pickers use `profile_id/model_id`. Saving in the UI applies immediately (no restart).
+**Audio** presets (`audio_profiles`): `volcengine` (Ark SeedAudio) | `dashscope-token-plan` (Qwen TTS) | `dashscope` | `minimax` | `danmo-make`.  
+Same preset can be added multiple times (rename each profile for Plan vs API). Create / keyframe / voice pickers use `profile_id/model_id`. Saving in the UI applies immediately (no restart).
 
 Use each vendor’s **open-platform** API Key + native Base URL (Settings defaults). Subscription / Token Plan keys often need a second profile. See **Video providers** in [`AGENTS.md`](AGENTS.md).
 
@@ -68,6 +69,8 @@ Use each vendor’s **open-platform** API Key + native Base URL (Settings defaul
 - `core/port/` — `LLMProvider`, `GenerationProvider`, stores
 - `core/adapter/llm/` — Chat Completions / Responses / Anthropic
 - `core/adapter/gen/` — Make + cloud video adapters (`gen.Resolve` factory)
-- `core/store/sqlite/` — Film asset SoR + projects
+- `core/store/library/` — local-file series/season/episode/entity/record/artifact SoR
+- `core/store/jsonl/` — append-only model/activity/job logs
+- `core/store/sqlite/` — Film asset index only
 - `core/service/scriptparse/` — 4-pass script-parse pipeline
 - `frontend/` — Film UI (long-video studio)

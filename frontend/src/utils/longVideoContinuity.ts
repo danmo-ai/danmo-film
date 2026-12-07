@@ -1,6 +1,6 @@
 import type {
   LongVideoCharacterRelation,
-  LongVideoProjectState,
+  LongVideoEpisodeState,
   LongVideoProp,
   LongVideoSeriesState,
   LongVideoShotState,
@@ -9,8 +9,7 @@ import { effectiveEpisodeRoster } from '@/utils/longVideoSeries';
 
 export type ContinuityIssueCode =
   | 'relation_missing_endpoint'
-  | 'prop_missing_reference'
-  | 'character_not_in_series'
+  | 'prop_missing_description'
   | 'episode_missing_prev_summary';
 
 export interface ContinuityIssue {
@@ -48,8 +47,8 @@ export function continuityIssues(
   series: LongVideoSeriesState,
   episodeSummaries: Record<string, { prev_summary?: string; ending_summary?: string }>,
   currentEpisode: Pick<
-    LongVideoProjectState,
-    | 'project_id'
+    LongVideoEpisodeState,
+    | 'episode_id'
     | 'episode_number'
     | 'characters'
     | 'cast'
@@ -73,32 +72,22 @@ export function continuityIssues(
     }
   }
 
-  const roster = effectiveEpisodeRoster(currentEpisode, series);
-  for (const ch of roster.characters) {
-    if (!masterIds.has(ch.id)) {
-      issues.push({
-        code: 'character_not_in_series',
-        messageKey: 'video.continuityCharacterNotInSeries',
-        detail: ch.name || ch.id,
-      });
-    }
-  }
-
   for (const prop of series.props ?? []) {
-    if (prop.reference_asset_id) continue;
+    // Images are optional, but a shot-bound prop needs something to inject.
+    if ((prop.description ?? '').trim()) continue;
     const usedInShot = currentEpisode.shots?.some((s) => shotMentionsPropId(s, prop.id));
     if (usedInShot) {
       issues.push({
-        code: 'prop_missing_reference',
-        messageKey: 'video.continuityPropMissingReference',
+        code: 'prop_missing_description',
+        messageKey: 'video.continuityPropMissingDescription',
         detail: prop.name || prop.id,
       });
     }
   }
 
   const epNum = currentEpisode.episode_number ?? 1;
-  if (epNum > 1 && currentEpisode.project_id) {
-    const cont = series.episode_continuity?.[currentEpisode.project_id];
+  if (epNum > 1 && currentEpisode.episode_id) {
+    const cont = series.episode_continuity?.[currentEpisode.episode_id];
     if (!cont?.prev_summary?.trim() && !currentEpisode.opening_from_prev?.trim()) {
       issues.push({
         code: 'episode_missing_prev_summary',
@@ -114,8 +103,8 @@ export function crossEpisodeConsistencyReport(
   series: LongVideoSeriesState,
   episodeStates: Array<
     Pick<
-      LongVideoProjectState,
-      'project_id' | 'cast' | 'characters' | 'scene_cast' | 'scenes' | 'style_anchor' | 'series_id'
+      LongVideoEpisodeState,
+      'episode_id' | 'cast' | 'characters' | 'scene_cast' | 'scenes' | 'style_anchor' | 'series_id'
     >
   >,
 ): CrossEpisodeConsistencyReport {
@@ -125,7 +114,7 @@ export function crossEpisodeConsistencyReport(
   const variantChars: Map<string, Set<string>> = new Map();
 
   for (const ep of episodeStates) {
-    const id = ep.project_id || 'unknown';
+    const id = ep.episode_id || 'unknown';
     const roster = effectiveEpisodeRoster(
       {
         characters: ep.characters ?? [],

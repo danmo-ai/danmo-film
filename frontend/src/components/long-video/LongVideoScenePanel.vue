@@ -1,5 +1,13 @@
 <template>
-  <section class="lv-scene-workshop lv-section" :style="projectAspectStyle">
+  <section class="lv-scene-workshop lv-section" :style="episodeAspectStyle">
+    <LongVideoDeleteEntityDialog
+      :open="Boolean(deleteTarget)"
+      :name="deleteTarget?.name || ''"
+      :kind-label="isZh ? '场景' : 'Scene'"
+      :title="isZh ? '删除场景并备份' : 'Delete scene and back up'"
+      @cancel="deleteTarget = null"
+      @confirm="confirmEntityDelete"
+    />
     <div v-if="!scenes.length" class="lv-scene-workshop__empty">
       <div class="lv-scene-workshop__empty-card">
         <p class="lv-scene-workshop__empty-text">{{ $tt('video.longVideoSceneRosterEmpty') }}</p>
@@ -18,6 +26,7 @@
           type="button"
           class="lv-scene-workshop__scene"
           :class="{ 'lv-scene-workshop__scene--active': selectedIndex === si }"
+          :aria-pressed="selectedIndex === si"
           @click="selectedIndex = si"
         >
           <div
@@ -41,20 +50,18 @@
                     : $tt('video.longVideoCastSourceEpisode')
                 }}
               </span>
-              {{
-                sceneMasterRefAssetId(sc)
-                  ? $tt('video.longVideoSceneMasterReady')
-                  : $tt('video.longVideoSceneMasterMissing')
-              }}
-              ·
-              {{ $tt('video.longVideoSceneVariantCount', { n: Math.max(0, sc.looks.length - 1) }) }}
+              <span class="lv-scene-workshop__scene-status">
+                {{
+                  sceneMasterRefAssetId(sc)
+                    ? $tt('video.longVideoSceneMasterReady')
+                    : $tt('video.longVideoSceneMasterMissing')
+                }}
+                <template v-if="sc.looks.length > 1">
+                  · {{ $tt('video.longVideoSceneVariantCount', { n: sc.looks.length - 1 }) }}
+                </template>
+              </span>
             </span>
           </div>
-          <span
-            v-if="!sceneRefsComplete(sc)"
-            class="lv-scene-workshop__scene-warn"
-            :title="$tt('video.longVideoSceneRefMissing')"
-          />
         </button>
         <button type="button" class="lv-scene-workshop__scene lv-scene-workshop__scene--add" @click="onAddScene">
           <span class="lv-scene-workshop__scene-add-icon" aria-hidden="true">
@@ -64,7 +71,11 @@
         </button>
       </nav>
 
-      <div v-if="selectedScene" class="lv-scene-workshop__detail">
+      <div
+        v-if="selectedScene"
+        class="lv-scene-workshop__detail"
+        :aria-busy="Boolean(pendingDeletion)"
+      >
         <header class="lv-scene-workshop__detail-head">
           <div class="lv-scene-workshop__detail-identity">
             <div
@@ -143,7 +154,7 @@
             >
               {{ $tt('video.longVideoPromoteSceneToSeries') }}
             </DqButton>
-            <DqButton size="sm" type="default" @click="addLook(selectedIndex)">
+            <DqButton size="sm" type="default" :disabled="Boolean(pendingDeletion)" @click="addLook(selectedIndex)">
               <DqIcon :size="12"><Plus /></DqIcon>
               {{ $tt('video.longVideoSceneAddVariant') }}
             </DqButton>
@@ -151,6 +162,7 @@
               type="primary"
               size="sm"
               :loading="saving"
+              :disabled="Boolean(pendingDeletion)"
               @click="emit('save')"
             >
               {{ $tt('video.longVideoSaveStepScenes') }}
@@ -159,7 +171,9 @@
               type="text"
               size="sm"
               class="lv-scene-workshop__detail-delete"
+              :class="{ 'is-pending': pendingDeletion === 'scene' }"
               :label="$tt('video.longVideoSceneRemove')"
+              :disabled="Boolean(pendingDeletion)"
               @click="removeScene(selectedIndex)"
             >
               <DqIcon :size="14"><Delete /></DqIcon>
@@ -178,10 +192,10 @@
           </div>
           <article
             class="lv-scene-workshop__look-card lv-scene-workshop__look-card--master"
-            :class="{ 'lv-scene-workshop__look-card--ready': Boolean(masterLookEntry.look.reference_asset_id) }"
+            :class="{ 'lv-scene-workshop__look-card--ready': lookReady(masterLookEntry.look) }"
           >
             <div
-              class="lv-scene-workshop__look-ref"
+              class="lv-scene-workshop__look-ref lv-media-hover-host"
               :class="{
                 'is-empty': !masterLookEntry.look.reference_asset_id,
                 'is-loading': refGeneratingKey === refKey(selectedIndex, masterLookEntry.index),
@@ -192,7 +206,7 @@
                 :src="refUrl(masterLookEntry.look.reference_asset_id)"
                 alt=""
               />
-              <div v-else class="lv-scene-workshop__look-ref-empty">
+              <div v-else class="lv-scene-workshop__look-ref-empty lv-media-hover-empty">
                 <DqIcon :size="22"><PictureFilled /></DqIcon>
               </div>
               <div
@@ -204,20 +218,20 @@
               </div>
               <div
                 v-if="!lookReadOnly(selectedScene, masterLookEntry.look.id)"
-                class="lv-scene-workshop__look-ref-overlay"
+                class="lv-scene-workshop__look-ref-overlay lv-media-hover"
               >
                 <button
                   type="button"
-                  class="lv-scene-workshop__look-overlay-btn"
+                  class="lv-scene-workshop__look-overlay-btn lv-media-hover-btn"
                   :disabled="batchGenerating || refGeneratingKey != null"
                   @click="emit('pick-ref-gallery', selectedIndex, masterLookEntry.index)"
                 >
-                  {{ $tt('video.longVideoSceneRefImport') }}
+                  {{ refImportLabel }}
                 </button>
                 <button
                   v-if="masterLookEntry.look.reference_asset_id"
                   type="button"
-                  class="lv-scene-workshop__look-overlay-btn lv-scene-workshop__look-overlay-btn--danger"
+                  class="lv-scene-workshop__look-overlay-btn lv-scene-workshop__look-overlay-btn--danger lv-media-hover-btn lv-media-hover-btn--danger"
                   :disabled="batchGenerating || refGeneratingKey != null"
                   @click="emit('clear-ref', selectedIndex, masterLookEntry.index)"
                 >
@@ -230,7 +244,7 @@
               <span class="lv-scene-workshop__look-badge is-master">{{ $tt('video.longVideoSceneMasterBadge') }}</span>
               <span
                 class="lv-scene-workshop__look-status"
-                :class="masterLookEntry.look.reference_asset_id ? 'is-ready' : 'is-pending'"
+                :class="masterLookEntry.look.reference_asset_id ? 'is-ready' : 'is-optional'"
               >
                 {{
                   masterLookEntry.look.reference_asset_id
@@ -251,18 +265,6 @@
                   :placeholder="$tt('video.longVideoSceneMasterBodyPh')"
                   :disabled="lookReadOnly(selectedScene, masterLookEntry.look.id)"
                   @update:model-value="onLookBody(selectedIndex, masterLookEntry.index, $event)"
-                />
-              </label>
-              <label v-if="masterLookEntry.look.environment_prompt" class="lv-scene-workshop__field">
-                <span class="lv-scene-workshop__field-label">{{ $tt('video.longVideoSceneEnvPromptLabel') }}</span>
-                <DqInput
-                  :model-value="masterLookEntry.look.environment_prompt || ''"
-                  type="textarea"
-                  :rows="3"
-                  class="lv-scene-workshop__look-env"
-                  :placeholder="$tt('video.longVideoSceneEnvPromptLabel')"
-                  :disabled="lookReadOnly(selectedScene, masterLookEntry.look.id)"
-                  @update:model-value="onLookEnvironmentPrompt(selectedIndex, masterLookEntry.index, $event)"
                 />
               </label>
               <label
@@ -291,7 +293,7 @@
                 <div><dt>{{ uiLocale === 'zh' ? '空间锚点' : 'Spatial anchors' }}</dt><dd>{{ masterLookFacts.anchors.join(' · ') || '—' }}</dd></div>
                 <div><dt>{{ uiLocale === 'zh' ? '场景道具' : 'Scene props' }}</dt><dd>{{ masterLookFacts.props.join(' · ') || '—' }}</dd></div>
               </dl>
-              <p class="lv-scene-workshop__facts-hint">{{ uiLocale === 'zh' ? '固定陈设与空间锚点属于地点永久事实；临时置景（如雨后积水）归属场次元素。' : 'Fixed dressing and spatial anchors are permanent location facts; temporary staging belongs to scene elements.' }}</p>
+              <p class="lv-scene-workshop__facts-hint">{{ uiLocale === 'zh' ? '固定陈设与空间锚点属于场景永久事实；临时置景（如雨后积水）归属场景元素。' : 'Fixed dressing and spatial anchors are permanent location facts; temporary staging belongs to scene elements.' }}</p>
             </section>
 
             <footer class="lv-scene-workshop__look-foot">
@@ -339,8 +341,8 @@
               </template>
             </footer>
             <LongVideoEntityRelatedTasks
-              v-if="projectId"
-              :project-id="projectId"
+              v-if="episodeId"
+              :episode-id="episodeId"
               phase="scene_ref"
               :match="{ scene_id: selectedScene.id, scene_look_id: masterLookEntry.look.id }"
               :label="$tt('video.longVideoRelatedTasksSceneRef')"
@@ -350,6 +352,34 @@
           </article>
         </section>
 
+        <section v-if="episodeId" class="lv-director-designs lv-space-editor">
+          <header class="lv-space-editor__head">
+            <div>
+              <h3>{{ uiLocale === 'zh' ? 'SceneSpace 三维空间档' : 'SceneSpace 3D layout' }}</h3>
+              <p>{{ spaceSummary }}</p>
+            </div>
+            <DqButton size="sm" @click="spaceEditing = !spaceEditing">
+              {{ spaceEditing ? (uiLocale === 'zh' ? '收起' : 'Close') : (uiLocale === 'zh' ? '编辑空间档' : 'Edit space') }}
+            </DqButton>
+          </header>
+          <div v-if="spaceEditing" class="lv-space-editor__body">
+            <textarea v-model="spaceText" class="lv-space-editor__json" rows="18" spellcheck="false"></textarea>
+            <div class="lv-space-editor__actions">
+              <DqButton size="sm" :loading="spaceSaving" @click="saveSpace">
+                {{ uiLocale === 'zh' ? '保存并重算镜头' : 'Save and recompile shots' }}
+              </DqButton>
+              <DqButton size="sm" @click="spaceFileInput?.click()">{{ uiLocale === 'zh' ? '导入 JSON' : 'Import JSON' }}</DqButton>
+              <DqButton size="sm" @click="exportSpace">{{ uiLocale === 'zh' ? '导出 JSON' : 'Export JSON' }}</DqButton>
+              <input ref="spaceFileInput" type="file" accept="application/json,.json" hidden @change="importSpace" />
+            </div>
+            <p class="lv-space-editor__hint">
+              {{ uiLocale === 'zh'
+                ? '米制 Z-up；ground_origin、摄影机位、拍摄目标和人物站位使用稳定锚点 ID。保存后相关镜头重新计算并重新审核。'
+                : 'Metric Z-up. Stable anchor IDs are required for the origin, cameras, targets and character marks. Saving recompiles and reopens affected shots.' }}
+            </p>
+            <p v-if="spaceError" class="lv-space-editor__error">{{ spaceError }}</p>
+          </div>
+        </section>
         <div class="lv-scene-workshop__looks-head">
           <h3 class="lv-scene-workshop__looks-title">{{ $tt('video.longVideoSceneLooksSection') }}</h3>
           <p class="lv-scene-workshop__looks-hint">{{ $tt('video.longVideoSceneLooksSectionHint') }}</p>
@@ -364,10 +394,10 @@
             v-for="entry in variantLookEntries"
             :key="entry.look.id"
             class="lv-scene-workshop__look-card"
-            :class="{ 'lv-scene-workshop__look-card--ready': Boolean(entry.look.reference_asset_id) }"
+            :class="{ 'lv-scene-workshop__look-card--ready': lookReady(entry.look) }"
           >
             <div
-              class="lv-scene-workshop__look-ref"
+              class="lv-scene-workshop__look-ref lv-media-hover-host"
               :class="{
                 'is-empty': !entry.look.reference_asset_id,
                 'is-loading': refGeneratingKey === refKey(selectedIndex, entry.index),
@@ -378,7 +408,7 @@
                 :src="refUrl(entry.look.reference_asset_id)"
                 alt=""
               />
-              <div v-else class="lv-scene-workshop__look-ref-empty">
+              <div v-else class="lv-scene-workshop__look-ref-empty lv-media-hover-empty">
                 <DqIcon :size="22"><PictureFilled /></DqIcon>
               </div>
               <div
@@ -390,20 +420,20 @@
               </div>
               <div
                 v-if="!lookReadOnly(selectedScene, entry.look.id)"
-                class="lv-scene-workshop__look-ref-overlay"
+                class="lv-scene-workshop__look-ref-overlay lv-media-hover"
               >
                 <button
                   type="button"
-                  class="lv-scene-workshop__look-overlay-btn"
+                  class="lv-scene-workshop__look-overlay-btn lv-media-hover-btn"
                   :disabled="batchGenerating || refGeneratingKey != null"
                   @click="emit('pick-ref-gallery', selectedIndex, entry.index)"
                 >
-                  {{ $tt('video.longVideoSceneRefImport') }}
+                  {{ refImportLabel }}
                 </button>
                 <button
                   v-if="entry.look.reference_asset_id"
                   type="button"
-                  class="lv-scene-workshop__look-overlay-btn lv-scene-workshop__look-overlay-btn--danger"
+                  class="lv-scene-workshop__look-overlay-btn lv-scene-workshop__look-overlay-btn--danger lv-media-hover-btn lv-media-hover-btn--danger"
                   :disabled="batchGenerating || refGeneratingKey != null"
                   @click="emit('clear-ref', selectedIndex, entry.index)"
                 >
@@ -415,7 +445,7 @@
             <div class="lv-scene-workshop__look-meta">
               <span
                 class="lv-scene-workshop__look-status"
-                :class="entry.look.reference_asset_id ? 'is-ready' : 'is-pending'"
+                :class="entry.look.reference_asset_id ? 'is-ready' : 'is-optional'"
               >
                 {{
                   entry.look.reference_asset_id
@@ -444,17 +474,6 @@
                   class="lv-scene-workshop__look-desc"
                   :placeholder="$tt('video.longVideoSceneVariantBodyPh')"
                   @update:model-value="onLookBody(selectedIndex, entry.index, $event)"
-                />
-              </label>
-              <label v-if="entry.look.environment_prompt" class="lv-scene-workshop__field">
-                <span class="lv-scene-workshop__field-label">{{ $tt('video.longVideoSceneEnvPromptLabel') }}</span>
-                <DqInput
-                  :model-value="entry.look.environment_prompt || ''"
-                  type="textarea"
-                  :rows="3"
-                  class="lv-scene-workshop__look-env"
-                  :placeholder="$tt('video.longVideoSceneEnvPromptLabel')"
-                  @update:model-value="onLookEnvironmentPrompt(selectedIndex, entry.index, $event)"
                 />
               </label>
               <label
@@ -517,16 +536,18 @@
               <DqIconButton
                 type="text"
                 size="sm"
-                class="lv-scene-workshop__look-remove"
+                class="lv-scene-workshop__look-remove dq-icon-btn--danger-hover"
+                :class="{ 'is-pending': pendingDeletion === `look:${selectedIndex}:${entry.index}` }"
                 :label="$tt('common.delete')"
+                :disabled="Boolean(pendingDeletion)"
                 @click="removeLook(selectedIndex, entry.index)"
               >
                 <DqIcon :size="12"><Close /></DqIcon>
               </DqIconButton>
             </footer>
             <LongVideoEntityRelatedTasks
-              v-if="projectId"
-              :project-id="projectId"
+              v-if="episodeId"
+              :episode-id="episodeId"
               phase="scene_ref"
               :match="{ scene_id: selectedScene.id, scene_look_id: entry.look.id }"
               :label="$tt('video.longVideoRelatedTasksSceneRef')"
@@ -535,12 +556,9 @@
             />
           </article>
         </div>
-      <section v-if="selectedScene && (selectedSceneDesigns.length || relatedProps.length)" class="lv-director-designs">
-        <h3>{{ locale.startsWith('zh') ? '导演设计与相关道具 · 只读' : 'Director design & related props · read-only' }}</h3>
-        <details v-for="design in selectedSceneDesigns" :key="design.design_id"><summary>{{ design.design_id }}</summary>
-          <p v-if="design.layout">{{ design.layout }}</p><p v-if="design.atmosphere">{{ design.atmosphere }}</p><p v-if="design.base_lighting">{{ design.base_lighting }}</p>
-        </details>
-        <p v-if="relatedProps.length">{{ locale.startsWith('zh') ? '道具' : 'Props' }}: {{ relatedProps.map((row) => row.name).join(locale.startsWith('zh') ? '、' : ', ') }}</p>
+      <section v-if="selectedScene && relatedProps.length" class="lv-director-designs">
+        <h3>{{ locale.startsWith('zh') ? '相关道具 · 只读' : 'Related props · read-only' }}</h3>
+        <p>{{ relatedProps.map((row) => row.name).join(locale.startsWith('zh') ? '、' : ', ') }}</p>
       </section>
       </div>
     </div>
@@ -552,7 +570,9 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Close, Delete, Loading, PictureFilled, Plus } from '@danqing/dq-shell';
 import LongVideoEntityRelatedTasks from './LongVideoEntityRelatedTasks.vue';
+import LongVideoDeleteEntityDialog from './LongVideoDeleteEntityDialog.vue';
 import { api } from '@/utils/api';
+import { confirm, toast } from '@/utils/feedback';
 import type { EpisodeSceneSource, LongVideoScene, LongVideoSceneLook } from '@/types';
 import {
   createSceneEntry,
@@ -561,8 +581,8 @@ import {
   isSceneMasterLook,
   sceneMasterLook,
   sceneMasterRefAssetId,
-  projectReferencePixels,
-} from '@/utils/longVideoProject';
+  episodeReferencePixels,
+} from '@/utils/longVideoEpisode';
 
 type ScenePanelScene = LongVideoScene & {
   source?: EpisodeSceneSource;
@@ -571,26 +591,27 @@ type ScenePanelScene = LongVideoScene & {
 
 const props = defineProps<{
   scenes: ScenePanelScene[];
-  visualDesigns?: Array<Extract<NonNullable<import('@/types').ScriptPipeline['visual_designs']>, unknown[]>[number]>;
   propsRegistry?: NonNullable<import('@/types').ScriptEntityRegistry['props']>;
-  projectId?: string;
+  episodeId?: string;
   refGeneratingKey?: string | null;
   envExpandingKey?: string | null;
   visionBackfillKey?: string | null;
   batchGenerating?: boolean;
   saving?: boolean;
   seriesLinked?: boolean;
-  /** Project output_size — master / variant previews match storyboard ratio. */
+  /** Episode output_size — master / variant previews match storyboard ratio. */
   outputSize?: string;
   registryLocations?: NonNullable<import('@/types').ScriptEntityRegistry['locations']>;
   locationSceneFacts?: Record<string, { props: string[]; setDressing: string[] }>;
+  /** Series page restores from generated history instead of the whole gallery. */
+  historyPick?: boolean;
 }>();
 
-const projectAspectStyle = computed(() => {
-  const { width, height } = projectReferencePixels(props.outputSize);
+const episodeAspectStyle = computed(() => {
+  const { width, height } = episodeReferencePixels(props.outputSize);
   return {
-    '--lv-project-aspect': `${width} / ${height}`,
-    '--lv-project-aspect-number': (width / height).toFixed(6),
+    '--lv-episode-aspect': `${width} / ${height}`,
+    '--lv-episode-aspect-number': (width / height).toFixed(6),
   };
 });
 
@@ -600,6 +621,7 @@ const emit = defineEmits<{
   (e: 'restore-series-master', sceneId?: string): void;
   (e: 'promote-to-series', sceneId: string): void;
   (e: 'promote-look-to-series', sceneId: string, lookId: string): void;
+  (e: 'delete-entity', payload: { kind: 'scene'; id: string; confirmName: string }): void;
   (e: 'generate-ref', sceneIndex: number, lookIndex: number): void;
   (e: 'expand-env', sceneIndex: number, lookIndex: number): void;
   (e: 'pick-ref-gallery', sceneIndex: number, lookIndex: number): void;
@@ -612,6 +634,12 @@ const seriesLinked = computed(() => Boolean(props.seriesLinked));
 const { t: $tt, locale } = useI18n();
 const uiLocale = computed(() => (locale.value.startsWith('zh') ? 'zh' : 'en'));
 const selectedIndex = ref(0);
+const pendingDeletion = ref('');
+const deleteTarget = ref<{ id: string; name: string } | null>(null);
+const isZh = computed(() => uiLocale.value === 'zh');
+const refImportLabel = computed(() =>
+  props.historyPick ? $tt('video.longVideoRestoreFromHistory') : $tt('video.longVideoSceneRefImport'),
+);
 
 const selectedScene = computed(() => props.scenes[selectedIndex.value] ?? null);
 const masterLookFacts = computed(() => {
@@ -621,18 +649,22 @@ const masterLookFacts = computed(() => {
   const lookID = masterLookEntry.value?.look.id ?? scene.looks?.[0]?.id;
   const regLook = reg?.looks?.find((look) => look.look_id === lookID) ?? reg?.looks?.[0];
   const facts = props.locationSceneFacts?.[scene.id];
-  const fixedProps = [...new Set([...(regLook?.fixed_props ?? []), ...(facts?.setDressing ?? [])])].filter(Boolean);
+  const look = masterLookEntry.value?.look ?? scene.looks?.[0];
+  const fixedProps = [...new Set([
+    ...(regLook?.fixed_props ?? []),
+    ...(look?.fixed_props ?? []),
+    ...(facts?.setDressing ?? []),
+  ])].filter(Boolean);
   const props_ = [...new Set(facts?.props ?? [])].filter(Boolean);
   return {
-    atmosphere: regLook?.atmosphere ?? '',
-    baseLighting: regLook?.base_lighting ?? '',
+    atmosphere: regLook?.atmosphere || look?.atmosphere || '',
+    baseLighting: regLook?.base_lighting || look?.base_lighting || '',
     fixedProps,
-    anchors: [...new Set(regLook?.spatial_anchors ?? [])].filter(Boolean),
+    anchors: [...new Set([...(regLook?.spatial_anchors ?? []), ...(look?.spatial_anchors ?? [])])].filter(Boolean),
     props: props_,
   };
 });
 
-const selectedSceneDesigns = computed(() => (props.visualDesigns ?? []).filter((design) => design.entity_id === selectedScene.value?.id || selectedScene.value?.looks.some((look) => look.id === design.look_id)));
 const relatedProps = computed(() => (props.propsRegistry ?? []).filter((row) => row.scene_ids?.includes(selectedScene.value?.id ?? '')));
 
 const masterLookEntry = computed((): { look: LongVideoSceneLook; index: number } | null => {
@@ -719,8 +751,58 @@ function sceneRefsComplete(sc: LongVideoScene) {
   return sc.looks.length > 0 && sc.looks.every((lk) => Boolean(lk.reference_asset_id));
 }
 
+// A look is usable with text alone; an image only adds a reference plate.
+function lookReady(look: LongVideoSceneLook) {
+  return Boolean(look.reference_asset_id || (look.body || look.vision_description || '').trim());
+}
+
 function patchScenes(next: LongVideoScene[]) {
   emit('update:scenes', next);
+}
+
+function countLabel(count: number, zh: string, en: string): string {
+  return isZh.value ? `${count} ${zh}` : `${count} ${en}${count === 1 ? '' : 's'}`;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function requestDeletion(key: string, message: string, title: string): Promise<boolean> {
+  if (pendingDeletion.value) return false;
+  pendingDeletion.value = key;
+  try {
+    await confirm(message, title, {
+      type: 'warning',
+      confirmButtonText: $tt('common.delete'),
+      cancelButtonText: $tt('common.cancel'),
+    });
+    return true;
+  } catch (error: unknown) {
+    // dq confirm rejects with the literal "cancel" for an intentional dismissal.
+    if (error !== 'cancel') toast.error(errorMessage(error));
+    return false;
+  } finally {
+    pendingDeletion.value = '';
+  }
+}
+
+function sceneRegistryMatch(sc: ScenePanelScene): boolean {
+  return (props.registryLocations ?? []).some(
+    (entry) => entry.location_id === sc.id || entry.existing_location_id === sc.id,
+  );
+}
+
+function sceneLookRegistryMatch(sc: ScenePanelScene, lookId: string): boolean {
+  return (props.registryLocations ?? []).some(
+    (entry) =>
+      (entry.location_id === sc.id || entry.existing_location_id === sc.id)
+      && (entry.looks ?? []).some((look) => look.look_id === lookId || look.existing_look_id === lookId),
+  );
+}
+
+function deletionFooter(): string {
+  return isZh.value ? '素材库中的图像文件不会被删除。' : 'Image files in the gallery will not be deleted.';
 }
 
 function onAddScene() {
@@ -730,8 +812,51 @@ function onAddScene() {
   selectedIndex.value = props.scenes.length;
 }
 
-function removeScene(si: number) {
-  const next = props.scenes.filter((_, i) => i !== si);
+function confirmEntityDelete(name: string) {
+  const target = deleteTarget.value;
+  if (!target) return;
+  emit('delete-entity', { kind: 'scene', id: target.id, confirmName: name });
+  deleteTarget.value = null;
+}
+
+async function removeScene(si: number) {
+  const sc = props.scenes[si];
+  if (!sc || pendingDeletion.value) return;
+  const name = sc.name.trim() || $tt('video.longVideoSceneUntitled');
+  if (!seriesLinked.value) {
+    deleteTarget.value = { id: sc.id, name: sc.name.trim() || sc.id };
+    return;
+  }
+  const variantCount = sc.looks.filter((look) => !isSceneMasterLook(sc, look.id)).length;
+  const referenceCount = refCountForScene(sc);
+  const details = [
+    isZh.value
+      ? `${seriesLinked.value && sceneSource(sc) === 'series' ? '从本集移除' : '从名单删除'}场景“${name}”。`
+      : `${seriesLinked.value && sceneSource(sc) === 'series' ? 'Remove' : 'Delete'} “${name}” ${seriesLinked.value && sceneSource(sc) === 'series' ? 'from this episode’s roster' : 'from the roster'}.`,
+    isZh.value
+      ? `当前有主场景和 ${countLabel(variantCount, '个变体', 'variant')}。`
+      : `Currently contains the master scene and ${countLabel(variantCount, '个变体', 'variant')}.`,
+  ];
+  if (referenceCount > 0) {
+    details.push(
+      isZh.value
+        ? `将移除 ${countLabel(referenceCount, '张场景参考图', 'scene reference')}的关联。`
+        : `This removes links to ${countLabel(referenceCount, '张场景参考图', 'scene reference')} image${referenceCount === 1 ? '' : 's'}.`,
+    );
+  }
+  if (sceneRegistryMatch(sc)) {
+    details.push(
+      isZh.value
+        ? '实体注册表中存在对应场景记录；本次只更新场景名单。'
+        : 'A matching location exists in the entity registry; this action only updates the roster.',
+    );
+  }
+  details.push(deletionFooter());
+  if (!await requestDeletion('scene', details.join(' '), $tt('video.longVideoSceneRemove'))) return;
+
+  const currentIndex = props.scenes.findIndex((row) => row.id === sc.id);
+  if (currentIndex < 0) return;
+  const next = props.scenes.filter((_, i) => i !== currentIndex);
   patchScenes(next);
   if (selectedIndex.value >= next.length) {
     selectedIndex.value = Math.max(0, next.length - 1);
@@ -752,15 +877,36 @@ function addLook(si: number) {
   patchScenes(props.scenes.map((s, i) => (i === si ? { ...s, looks: [...s.looks, lk] } : s)));
 }
 
-function removeLook(si: number, li: number) {
+async function removeLook(si: number, li: number) {
   const sc = props.scenes[si];
   const lookId = sc?.looks[li]?.id ?? '';
-  if (!sc || isSceneMasterLook(sc, lookId) || lookReadOnly(sc, lookId)) return;
+  if (!sc || isSceneMasterLook(sc, lookId) || lookReadOnly(sc, lookId) || pendingDeletion.value) return;
+  const look = sc.looks[li];
+  const details = [
+    isZh.value
+      ? `将删除场景“${sc.name}”的变体“${look.label || lookId}”。`
+      : `Delete variant “${look.label || lookId}” from scene “${sc.name}”.`,
+  ];
+  if (look.reference_asset_id) {
+    details.push(
+      isZh.value ? '该变体参考图的绑定也会移除。' : 'Its reference-image binding will also be removed.',
+    );
+  }
+  if (sceneLookRegistryMatch(sc, lookId)) {
+    details.push(
+      isZh.value
+        ? '实体注册表中存在对应场景变体记录；本次只更新场景名单。'
+        : 'A matching variant exists in the entity registry; this action only updates the roster.',
+    );
+  }
+  details.push(deletionFooter());
+  if (!await requestDeletion(`look:${si}:${li}`, details.join(' '), $tt('common.delete'))) return;
+  const current = props.scenes.find((row) => row.id === sc.id);
+  if (!current?.looks.some((row) => row.id === lookId)) return;
   patchScenes(
-    props.scenes.map((row, i) => {
-      if (i !== si) return row;
-      return { ...row, looks: row.looks.filter((_, j) => j !== li) };
-    }),
+    props.scenes.map((row) => row.id === sc.id
+      ? { ...row, looks: row.looks.filter((item) => item.id !== lookId) }
+      : row),
   );
 }
 
@@ -790,28 +936,7 @@ function onLookBody(si: number, li: number, body: string) {
         ? row
         : {
             ...row,
-            looks: row.looks.map((lk, j) =>
-              j === li ? { ...lk, body, environment_prompt: undefined } : lk,
-            ),
-          },
-    ),
-  );
-}
-
-function onLookEnvironmentPrompt(si: number, li: number, environmentPrompt: string) {
-  const trimmed = environmentPrompt.trim();
-  patchScenes(
-    props.scenes.map((sc, i) =>
-      i !== si
-        ? sc
-        : {
-            ...sc,
-            looks: sc.looks.map((lk, j) => {
-              if (j !== li) return lk;
-              const next = { ...lk, environment_prompt: trimmed || undefined };
-              if (!trimmed) delete next.environment_prompt;
-              return next;
-            }),
+            looks: row.looks.map((lk, j) => (j === li ? { ...lk, body } : lk)),
           },
     ),
   );
@@ -834,6 +959,92 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
           },
     ),
   );
+}
+
+import type { SceneSpace } from '@/types';
+
+const space = ref<SceneSpace | null>(null);
+const spaceText = ref('');
+const spaceEditing = ref(false);
+const spaceSaving = ref(false);
+const spaceLoading = ref(false);
+const spaceError = ref('');
+const spaceFileInput = ref<HTMLInputElement | null>(null);
+
+const spaceSummary = computed(() => {
+  if (spaceLoading.value) return uiLocale.value === 'zh' ? '正在读取空间档…' : 'Loading space…';
+  if (!space.value) return uiLocale.value === 'zh' ? '尚未建立共享三维空间。' : 'No shared 3D space yet.';
+  return `${space.value.space_id} · ${space.value.entities?.length ?? 0} ${uiLocale.value === 'zh' ? '实体' : 'entities'} · ${space.value.anchors.length} ${uiLocale.value === 'zh' ? '锚点' : 'anchors'}`;
+});
+
+function defaultSpace(scene: LongVideoScene): SceneSpace {
+  return {
+    space_id: `sp_${scene.id}`, location_id: scene.id, name: scene.name, units: 'm', up_axis: 'z', entities: [],
+    anchors: [
+      { anchor_id: 'ground_origin', name: uiLocale.value === 'zh' ? '地面原点' : 'Ground origin', position: { x: 0, y: 0, z: 0 } },
+      { anchor_id: 'cam_main', name: uiLocale.value === 'zh' ? '主摄影机位' : 'Main camera', position: { x: 0, y: -2, z: 1.6 } },
+      { anchor_id: 'cam_reverse', name: uiLocale.value === 'zh' ? '同轴反打机位' : 'Same-side reverse camera', position: { x: -0.8, y: -1.2, z: 1.55 } },
+      { anchor_id: 'target_main', name: uiLocale.value === 'zh' ? '主拍摄目标' : 'Main target', position: { x: 0, y: 0, z: 1.2 } },
+      { anchor_id: 'mark_character_a', name: uiLocale.value === 'zh' ? '人物甲站位' : 'Character A mark', position: { x: -0.5, y: 0, z: 0 } },
+      { anchor_id: 'mark_character_b', name: uiLocale.value === 'zh' ? '人物乙站位' : 'Character B mark', position: { x: 0.5, y: 0, z: 0 } },
+    ],
+  };
+}
+
+async function loadSpace() {
+  const scene = selectedScene.value;
+  spaceError.value = '';
+  space.value = null;
+  if (!props.episodeId || !scene) return;
+  spaceLoading.value = true;
+  try {
+    const result = await api.production.listSceneSpaces(props.episodeId);
+    space.value = result.spaces.find((row) => row.location_id === scene.id) ?? null;
+    spaceText.value = JSON.stringify(space.value ?? defaultSpace(scene), null, 2);
+  } catch (error) {
+    spaceText.value = JSON.stringify(defaultSpace(scene), null, 2);
+    spaceError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    spaceLoading.value = false;
+  }
+}
+watch(() => [props.episodeId, selectedScene.value?.id], loadSpace, { immediate: true });
+
+async function saveSpace() {
+  const scene = selectedScene.value;
+  if (!props.episodeId || !scene) return;
+  spaceSaving.value = true;
+  spaceError.value = '';
+  try {
+    const parsed = JSON.parse(spaceText.value) as SceneSpace;
+    await api.production.saveSceneSpace(props.episodeId, scene.id, parsed);
+    space.value = { ...parsed, location_id: scene.id, space_id: `sp_${scene.id}` };
+    spaceText.value = JSON.stringify(space.value, null, 2);
+    toast.success(uiLocale.value === 'zh' ? '空间档已保存，相关镜头已重新计算并重开审核' : 'Space saved; affected shots recompiled and reopened for review');
+  } catch (error) {
+    spaceError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    spaceSaving.value = false;
+  }
+}
+
+async function importSpace(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  spaceText.value = await file.text();
+  spaceError.value = '';
+  if (spaceFileInput.value) spaceFileInput.value.value = '';
+}
+
+function exportSpace() {
+  const scene = selectedScene.value;
+  const blob = new Blob([spaceText.value], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `${scene?.id ?? 'scene'}-space.json`;
+  anchor.click();
+  URL.revokeObjectURL(url);
 }
 </script>
 
@@ -861,7 +1072,7 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   align-items: center;
   gap: 14px;
   padding: 36px 40px;
-  border-radius: 14px;
+  border-radius: var(--film-radius-md);
   border: 1px dashed color-mix(in srgb, var(--dq-accent) 25%, var(--dq-border-subtle));
   background: color-mix(in srgb, var(--dq-surface-elevated) 45%, transparent);
   box-shadow: inset 0 1px 0 color-mix(in srgb, white 4%, transparent);
@@ -880,7 +1091,7 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: 240px minmax(0, 1fr);
   gap: 18px;
   overflow: hidden;
   font-family: var(--dq-font-sans);
@@ -902,11 +1113,12 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  padding: 10px;
+  min-height: 52px;
+  padding: 8px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--film-radius-sm);
   background: transparent;
   color: var(--ink);
   cursor: pointer;
@@ -941,10 +1153,10 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
 }
 
 .lv-scene-workshop__scene-thumb {
-  width: 52px;
-  height: 36px;
+  width: 44px;
+  height: 32px;
   flex-shrink: 0;
-  border-radius: 8px;
+  border-radius: var(--film-radius-sm);
   overflow: hidden;
   background: var(--film-inset);
 }
@@ -980,11 +1192,11 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .lv-scene-workshop__scene-name {
-  font-size: var(--dq-font-size-body);
+  font-size: var(--film-text-sm);
   font-weight: 650;
   color: var(--dq-label-primary);
   overflow: hidden;
@@ -994,20 +1206,31 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
 
 .lv-scene-workshop__scene-meta {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 4px 6px;
-  font-size: var(--dq-font-size-caption);
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--film-text-2xs);
   font-weight: 500;
   color: var(--dq-label-tertiary);
 }
 
+.lv-scene-workshop__scene-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .lv-scene-workshop__source-badge {
   display: inline-flex;
+  flex: none;
   align-items: center;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 11px;
+  padding: 0 5px;
+  border-radius: var(--film-radius-xs);
+  font-size: var(--film-text-2xs);
+  line-height: 1.5;
   font-weight: 600;
 }
 
@@ -1077,7 +1300,7 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 10px;
+  border-radius: var(--film-radius-sm);
   overflow: hidden;
   font-size: var(--dq-font-size-title);
   font-weight: 600;
@@ -1114,14 +1337,14 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   width: 100%;
   padding: 0;
   font-family: var(--font-prose);
-  font-size: 24px;
+  font-size: var(--film-text-2xl);
   font-weight: 600;
   line-height: 1.35;
   color: var(--dq-label-primary);
   background: transparent;
   border: none;
   box-shadow: none;
-  border-radius: 8px;
+  border-radius: var(--film-radius-sm);
 }
 
 .lv-scene-workshop__detail-name :deep(.dq-input::placeholder) {
@@ -1151,7 +1374,7 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   display: inline-flex;
   align-items: center;
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: var(--film-radius-pill);
   font-size: var(--dq-font-size-caption);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -1175,11 +1398,11 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
 .lv-scene-workshop__detail-delete {
   width: 34px;
   height: 34px;
-  border-radius: 10px;
+  border-radius: var(--film-radius-sm);
   color: var(--dq-label-tertiary);
 }
 
-.lv-scene-workshop__detail-delete:hover {
+.lv-scene-workshop__detail-delete:hover:not(:disabled) {
   color: var(--dq-danger);
   background: color-mix(in srgb, var(--dq-danger) 7%, transparent);
 }
@@ -1205,7 +1428,7 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--film-radius-pill);
   font-size: var(--dq-font-size-caption);
   font-weight: 600;
 }
@@ -1265,13 +1488,13 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
 
 .lv-scene-workshop__look-ref {
   position: relative;
-  aspect-ratio: var(--lv-project-aspect, 16 / 9);
-  width: min(100%, calc(48vh * var(--lv-project-aspect-number, 1.777778)));
-  max-width: calc(480px * var(--lv-project-aspect-number, 1.777778));
+  aspect-ratio: var(--lv-episode-aspect, 16 / 9);
+  width: min(100%, calc(48vh * var(--lv-episode-aspect-number, 1.777778)));
+  max-width: calc(480px * var(--lv-episode-aspect-number, 1.777778));
   height: auto;
   margin-inline: auto;
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: var(--film-radius-md);
   background: var(--film-inset);
 }
 
@@ -1293,8 +1516,8 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   color: var(--dq-success);
 }
 
-.lv-scene-workshop__look-status.is-pending {
-  color: var(--dq-warning);
+.lv-scene-workshop__look-status.is-optional {
+  color: var(--dq-label-tertiary);
 }
 
 .lv-scene-workshop__look-ref-empty {
@@ -1307,6 +1530,7 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   gap: 10px;
   color: var(--dq-label-tertiary);
   font-size: var(--dq-font-size-caption);
+  transition: opacity 0.18s;
 }
 
 .lv-scene-workshop__look-loading {
@@ -1316,47 +1540,7 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
   align-items: center;
   justify-content: center;
   background: color-mix(in srgb, black 50%, transparent);
-  color: white;
-}
-
-.lv-scene-workshop__look-ref-overlay {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: row;
-  flex-wrap: nowrap;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  opacity: 0;
-  background: color-mix(in srgb, black 58%, transparent);
-  transition: opacity 0.18s;
-}
-
-.lv-scene-workshop__look-ref:hover .lv-scene-workshop__look-ref-overlay {
-  opacity: 1;
-}
-
-.lv-scene-workshop__look-overlay-btn {
-  padding: 6px 12px;
-  border-radius: 8px;
-  border: 0.5px solid rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.1);
-  color: white;
-  font-size: var(--dq-font-size-caption);
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.15s;
-  white-space: nowrap;
-}
-
-.lv-scene-workshop__look-overlay-btn:hover {
-  background: rgba(255, 255, 255, 0.18);
-}
-
-.lv-scene-workshop__look-overlay-btn--danger {
-  border-color: color-mix(in srgb, var(--dq-danger) 50%, transparent);
-  color: #ffc9c9;
+  color: var(--film-on-accent);
 }
 
 .lv-scene-workshop__look-body {
@@ -1402,27 +1586,51 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
 
 .lv-scene-workshop__look-remove {
   margin-left: auto;
-  color: var(--dq-label-tertiary);
+}
+
+@media (max-width: 1200px) {
+  .lv-scene-workshop__body {
+    grid-template-columns: 190px minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .lv-scene-workshop__detail {
+    padding: 20px;
+  }
 }
 
 @media (max-width: 900px) {
   .lv-scene-workshop__body {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 12px;
   }
 
   .lv-scene-workshop__sidebar {
     flex-direction: row;
     overflow-x: auto;
     overflow-y: hidden;
+    padding: 8px;
+    scroll-padding-inline: 8px;
   }
 
   .lv-scene-workshop__scene {
-    width: auto;
-    min-width: 168px;
+    width: 180px;
+    min-width: 180px;
+    flex: 0 0 180px;
   }
 
   .lv-scene-workshop__scene::before {
     display: none;
+  }
+
+  .lv-scene-workshop__detail {
+    padding: 16px;
+    gap: 18px;
+  }
+
+  .lv-scene-workshop__detail-head {
+    align-items: flex-start;
   }
 
   .lv-scene-workshop__detail-actions {
@@ -1448,15 +1656,37 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
     grid-template-columns: 1fr;
   }
 }
-.lv-director-designs { margin-top: 18px; padding: 16px; border: 1px solid var(--dq-border); border-radius: 10px; background: var(--dq-bg-container); }
-.lv-director-designs h3 { margin: 0 0 10px; font-size: 14px; }
+.lv-director-designs { margin-top: 18px; padding: 16px; border: 1px solid var(--dq-border); border-radius: var(--film-radius-sm); background: var(--dq-bg-container); }
+.lv-director-designs h3 { margin: 0 0 10px; font-size: var(--film-text); }
 .lv-director-designs details + details { margin-top: 8px; }
 .lv-director-designs p { margin: 8px 0 0; white-space: pre-wrap; color: var(--dq-text-secondary); }
-.lv-scene-workshop__facts { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--dq-fill-secondary, var(--panel)); }
-.lv-scene-workshop__facts-title { margin: 0 0 8px; font-size: 13px; }
+.lv-scene-workshop__facts { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--film-radius-md); background: var(--dq-fill-secondary, var(--panel)); }
+.lv-scene-workshop__facts-title { margin: 0 0 8px; font-size: var(--film-text-sm); }
 .lv-scene-workshop__facts-list { display: grid; gap: 6px; margin: 0; }
 .lv-scene-workshop__facts-list > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; align-items: baseline; }
-.lv-scene-workshop__facts-list dt { color: var(--dq-label-secondary); font-size: 12px; white-space: nowrap; }
-.lv-scene-workshop__facts-list dd { margin: 0; font-size: 13px; line-height: 1.6; word-break: break-word; }
-.lv-scene-workshop__facts-hint { margin: 8px 0 0; color: var(--dq-label-tertiary, var(--dq-label-secondary)); font-size: 11px; line-height: 1.5; }
-</style>
+.lv-scene-workshop__facts-list dt { color: var(--dq-label-secondary); font-size: var(--film-text-xs); white-space: nowrap; }
+.lv-scene-workshop__facts-list dd { margin: 0; font-size: var(--film-text-sm); line-height: 1.6; word-break: break-word; }
+.lv-scene-workshop__facts-hint { margin: 8px 0 0; color: var(--dq-label-tertiary, var(--dq-label-secondary)); font-size: var(--film-text-xs); line-height: 1.5; }
+@media (max-width: 600px) {
+  .lv-scene-workshop__detail {
+    padding: 14px;
+  }
+
+  .lv-scene-workshop__detail-name :deep(.dq-input) {
+    font-size: var(--film-text-xl);
+  }
+
+  .lv-scene-workshop__detail-actions {
+    justify-content: flex-start;
+  }
+}
+.lv-scene-workshop__detail-delete.is-pending,
+.lv-scene-workshop__look-remove.is-pending {
+  color: var(--dq-warning);
+}
+.lv-space-editor__head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+.lv-space-editor__body { display:grid; gap:10px; margin-top:12px; }
+.lv-space-editor__json { width:100%; resize:vertical; padding:10px; border:1px solid var(--dq-border); border-radius:var(--film-radius-sm); background:var(--dq-bg-base); color:var(--dq-text-primary); font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }
+.lv-space-editor__actions { display:flex; flex-wrap:wrap; gap:8px; }
+.lv-space-editor__hint { color:var(--dq-label-tertiary); font-size:var(--film-text-xs); }
+.lv-space-editor__error { color:var(--dq-danger); white-space:pre-wrap; }</style>

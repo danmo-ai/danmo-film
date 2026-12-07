@@ -57,6 +57,41 @@ type RepairPreviewResult struct {
 	LLMCalls       int             `json:"llm_calls"`
 }
 
+// AcceptRemainingFindings closes non-blocking findings at the single human
+// blueprint confirmation. Automatic repair handles all actionable findings;
+// whatever remains is intentionally accepted as part of that confirmation.
+func AcceptRemainingFindings(pipe *ScriptPipeline) {
+	if pipe == nil {
+		return
+	}
+	for i := range pipe.RuleFindings {
+		if pipe.RuleFindings[i].Status != "resolved" {
+			pipe.RuleFindings[i].Status = "accepted"
+		}
+	}
+	if pipe.StoryReview != nil {
+		for i := range pipe.StoryReview.Issues {
+			if pipe.StoryReview.Issues[i].Status != "resolved" {
+				pipe.StoryReview.Issues[i].Status = "accepted"
+			}
+		}
+	}
+	if pipe.Continuity != nil {
+		for i := range pipe.Continuity.Issues {
+			if pipe.Continuity.Issues[i].Status != "resolved" {
+				pipe.Continuity.Issues[i].Status = "accepted"
+			}
+		}
+	}
+	if pipe.AuditReport != nil {
+		for i := range pipe.AuditReport.Issues {
+			if pipe.AuditReport.Issues[i].Status != "resolved" {
+				pipe.AuditReport.Issues[i].Status = "accepted"
+			}
+		}
+	}
+}
+
 // CollectRepairTargets flattens rule findings + continuity + audit into selectable targets.
 func CollectRepairTargets(pipe *ScriptPipeline) []RepairTarget {
 	if pipe == nil {
@@ -64,7 +99,7 @@ func CollectRepairTargets(pipe *ScriptPipeline) []RepairTarget {
 	}
 	var out []RepairTarget
 	for _, f := range pipe.RuleFindings {
-		if f.Status == "resolved" {
+		if f.Status == "resolved" || f.Status == "accepted" {
 			continue
 		}
 		out = append(out, RepairTarget{
@@ -76,7 +111,7 @@ func CollectRepairTargets(pipe *ScriptPipeline) []RepairTarget {
 	}
 	if pipe.Continuity != nil {
 		for _, iss := range pipe.Continuity.Issues {
-			if iss.Status == "resolved" {
+			if iss.Status == "resolved" || iss.Status == "accepted" {
 				continue
 			}
 			out = append(out, RepairTarget{
@@ -90,7 +125,7 @@ func CollectRepairTargets(pipe *ScriptPipeline) []RepairTarget {
 	}
 	if pipe.StoryReview != nil {
 		for _, iss := range pipe.StoryReview.Issues {
-			if iss.Status == "resolved" {
+			if iss.Status == "resolved" || iss.Status == "accepted" {
 				continue
 			}
 			out = append(out, RepairTarget{FindingID: iss.IssueID, Source: "story_review", Severity: iss.Severity, Action: firstNonEmpty(iss.Action, ActionFixValue), ArtifactID: iss.ArtifactID, SceneID: sceneIDFromArtifact(iss.ArtifactID), FieldPath: iss.FieldPath, Problem: iss.Problem, RepairInstruction: iss.RepairInstruction, EvidenceQuote: iss.EvidenceQuote, NeedsLLM: strings.TrimSpace(iss.FieldPath) != ""})
@@ -98,7 +133,7 @@ func CollectRepairTargets(pipe *ScriptPipeline) []RepairTarget {
 	}
 	if pipe.AuditReport != nil {
 		for _, iss := range pipe.AuditReport.Issues {
-			if iss.Status == "resolved" {
+			if iss.Status == "resolved" || iss.Status == "accepted" {
 				continue
 			}
 			out = append(out, RepairTarget{
@@ -109,6 +144,9 @@ func CollectRepairTargets(pipe *ScriptPipeline) []RepairTarget {
 				NeedsLLM: strings.TrimSpace(iss.FieldPath) != "",
 			})
 		}
+	}
+	for i := range out {
+		out[i] = normalizeRepairTarget(pipe, out[i])
 	}
 	return out
 }
@@ -334,6 +372,10 @@ func RepairPreview(ctx context.Context, llm port.LLMProvider, opts RepairPreview
 		}
 	}
 
+	if !pipe.Workflow.FactsApproved {
+		normalizeRegistryIdentityText(pipe)
+	}
+	syncStoryMapRegistry(pipe)
 	LintPipeline(pipe)
 	pipe.LLMCalls += calls
 	pipe.PendingRepairImpact = repairImpact(selected)
@@ -402,6 +444,10 @@ func ApplyRepairPreview(pipe *ScriptPipeline) (*ScriptPipeline, error) {
 			return nil, fmt.Errorf("production edit changed locked story; the blueprint must be re-confirmed")
 		}
 	}
+	if !pipe.Workflow.FactsApproved {
+		normalizeRegistryIdentityText(pipe)
+	}
+	syncStoryMapRegistry(pipe)
 	LintPipeline(pipe)
 	return pipe, nil
 }
@@ -613,7 +659,9 @@ func repairArtifactGroup(ctx context.Context, llm port.LLMProvider, model string
 	if err := mergeArtifactFields(pipe, t0, kind, beforeSnap, data, paths); err != nil {
 		return 1, nil, err
 	}
-	if findings := DetectStoryInvariantDrift(beforePipeline, pipe); len(findings) > 0 {
+	castBefore := CaptureStoryInvariantSnapshot(beforePipeline)
+	castAfter := allowTargetedCastIdentityDrift(castBefore, CaptureStoryInvariantSnapshot(pipe), pipe, paths)
+	if findings := CompareStoryInvariantSnapshots(castBefore, castAfter); len(findings) > 0 {
 		return 1, nil, fmt.Errorf("repair story invariant drift: %s", reviewFindingSummary(findings))
 	}
 	var patches []RepairPatch
@@ -625,6 +673,69 @@ func repairArtifactGroup(ctx context.Context, llm port.LLMProvider, model string
 		})
 	}
 	return 1, patches, nil
+}
+
+// allowTargetedCastIdentityDrift masks cast-identity changes that are exactly
+// the fields a finding asked to repair (identity_baseline / visual_identity).
+// The invariant guard still rejects any other cast change, so a repair cannot
+// smuggle a renamed role, voice, or relationship into the story baseline.
+func allowTargetedCastIdentityDrift(before, after StoryInvariantSnapshot, pipe *ScriptPipeline, paths []string) StoryInvariantSnapshot {
+	if pipe == nil || pipe.EntityRegistry == nil {
+		return after
+	}
+	allowed := map[string]map[string]bool{}
+	for _, path := range paths {
+		idx, leaf, ok := castIdentityPathIndex(path)
+		if !ok || idx < 0 || idx >= len(pipe.EntityRegistry.Characters) {
+			continue
+		}
+		id := pipe.EntityRegistry.Characters[idx].CharacterID
+		if allowed[id] == nil {
+			allowed[id] = map[string]bool{}
+		}
+		allowed[id][leaf] = true
+	}
+	for id, fields := range allowed {
+		b, ok := before.CastIdentity[id]
+		if !ok {
+			continue
+		}
+		a, ok := after.CastIdentity[id]
+		if !ok {
+			continue
+		}
+		if fields["identity_baseline"] {
+			a.IdentityBaseline = b.IdentityBaseline
+		}
+		if fields["visual_identity"] {
+			a.VisualIdentity = b.VisualIdentity
+		}
+		after.CastIdentity[id] = a
+	}
+	return after
+}
+
+func castIdentityPathIndex(path string) (int, string, bool) {
+	const prefix = "entity_registry.characters["
+	if !strings.HasPrefix(path, prefix) {
+		return 0, "", false
+	}
+	rest := strings.TrimPrefix(path, prefix)
+	close := strings.IndexByte(rest, ']')
+	if close <= 0 {
+		return 0, "", false
+	}
+	idx := 0
+	for _, ch := range rest[:close] {
+		if ch < '0' || ch > '9' {
+			return 0, "", false
+		}
+		idx = idx*10 + int(ch-'0')
+	}
+	if close+1 >= len(rest) || rest[close+1] != '.' {
+		return 0, "", false
+	}
+	return idx, rest[close+2:], true
 }
 
 func resolveArtifactJSON(pipe *ScriptPipeline, t RepairTarget) (any, string, string) {
@@ -655,6 +766,14 @@ func resolveArtifactJSON(pipe *ScriptPipeline, t RepairTarget) (any, string, str
 		sid := strings.TrimPrefix(aid, "SHOT_")
 		for i := range pipe.ShotList {
 			if pipe.ShotList[i].ShotID == sid {
+				return pipe.ShotList[i], pipe.ShotList[i].SceneID, "shot"
+			}
+		}
+	default:
+		// Direction findings may address a shot by its bare ID (S001_SH04)
+		// instead of the artifact-prefixed form (SHOT_S001_SH04).
+		for i := range pipe.ShotList {
+			if pipe.ShotList[i].ShotID == aid {
 				return pipe.ShotList[i], pipe.ShotList[i].SceneID, "shot"
 			}
 		}
@@ -693,10 +812,17 @@ func resolveArtifactJSON(pipe *ScriptPipeline, t RepairTarget) (any, string, str
 
 // mergeArtifactFields applies only whitelist field_paths from patch onto the live artifact.
 func mergeArtifactFields(pipe *ScriptPipeline, t RepairTarget, kind string, before any, patch map[string]any, paths []string) error {
+	entityID := entityTargetID(t.ArtifactID, kind)
+	resolved := make(map[string]any, len(paths))
+	for _, path := range paths {
+		if v, ok := lookupPatchValue(patch, path, kind, entityID); ok {
+			resolved[path] = v
+		}
+	}
 	proposed := ArtifactPatch{PatchID: repairPatchID(pipe.VersionID, t.FindingID), BaseVersion: pipe.VersionID, ArtifactID: t.ArtifactID, GeneratedBy: "merge"}
 	for _, path := range paths {
 		proposed.Changes = append(proposed.Changes, ArtifactFieldChange{
-			Path: path, Before: summarizePath(before, path), After: lookupMergedForKind(patch, path, kind),
+			Path: path, Before: summarizePath(before, path), After: resolved[path],
 		})
 	}
 	if findings := ValidateArtifactPatch(proposed, paths); len(findings) > 0 {
@@ -709,19 +835,19 @@ func mergeArtifactFields(pipe *ScriptPipeline, t RepairTarget, kind string, befo
 	merged := shallowCopyMap(base)
 	appliedAny := false
 	for _, path := range paths {
-		val, ok := lookupPath(patch, path)
-		if !ok {
-			// Allow patch to be a full/partial object rooted at artifact keys.
-			val, ok = lookupPath(patch, stripArtifactPrefix(path, kind))
-		}
+		val, ok := resolved[path]
 		if !ok {
 			continue
 		}
-		setPath(merged, stripArtifactPrefix(path, kind), val)
+		setPath(merged, artifactRelativePath(path, kind), val)
 		appliedAny = true
 	}
 	if !appliedAny {
-		return fmt.Errorf("repair patch applied no field_paths for %s", t.FindingID)
+		keys := make([]string, 0, len(patch))
+		for k := range patch {
+			keys = append(keys, k)
+		}
+		return fmt.Errorf("repair patch applied no field_paths for %s (want %s; patch keys %s)", t.FindingID, strings.Join(paths, ", "), strings.Join(keys, ", "))
 	}
 	raw, err := json.Marshal(merged)
 	if err != nil {
@@ -884,6 +1010,34 @@ func stripArtifactPrefix(path, kind string) string {
 	return p
 }
 
+// lookupDescend resolves a path against a patch value, allowing a parent
+// array/map to supply the requested nested field.
+func lookupDescend(patch map[string]any, parts []string) (any, bool) {
+	if len(parts) == 0 {
+		return patch, true
+	}
+	key, idx := parsePathPart(parts[0])
+	next, ok := patch[key]
+	if !ok {
+		return nil, false
+	}
+	if idx >= 0 {
+		arr, ok := next.([]any)
+		if !ok || idx >= len(arr) {
+			return nil, false
+		}
+		next = arr[idx]
+	}
+	if len(parts) == 1 {
+		return next, true
+	}
+	obj, ok := next.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	return lookupDescend(obj, parts[1:])
+}
+
 func lookupPath(m map[string]any, path string) (any, bool) {
 	if m == nil || path == "" {
 		return nil, false
@@ -984,14 +1138,168 @@ func lookupMerged(patch map[string]any, path string) any {
 	return lookupMergedForKind(patch, path, "")
 }
 
+// lookupMergedForKind resolves one requested field_path against a partial patch.
 func lookupMergedForKind(patch map[string]any, path, kind string) any {
-	if v, ok := lookupPath(patch, path); ok {
-		return v
-	}
-	if v, ok := lookupPath(patch, stripArtifactPrefix(path, kind)); ok {
+	if v, ok := lookupPatchValue(patch, path, kind, ""); ok {
 		return v
 	}
 	return nil
+}
+
+// lookupPatchValue resolves one requested field_path against a partial patch.
+// A repair patch may echo the artifact nesting (`characters[0].visual_identity`),
+// be rooted at artifact keys (`visual_identity`), or carry only the leaf field
+// when the artifact nests it under an array — all three describe the same field.
+// Registry rows are additionally matched by entity id, because a partial patch
+// usually omits the untouched rows and no longer lines up with live array indexes.
+func lookupPatchValue(patch map[string]any, path, kind, entityID string) (any, bool) {
+	if v, ok := lookupPath(patch, path); ok {
+		return v, true
+	}
+	stripped := stripArtifactPrefix(path, kind)
+	if v, ok := lookupPath(patch, stripped); ok {
+		return v, true
+	}
+	// A model often returns the whole parent array/map (for example
+	// `cast_bindings`) while the requested path is one nested field
+	// (`cast_bindings[1].look_id`). Descend through the patch value.
+	if relative := artifactRelativePath(stripped, kind); relative != "" {
+		if v, ok := lookupDescend(patch, splitPath(relative)); ok {
+			return v, true
+		}
+	}
+	if leaf := pathLeaf(stripped); leaf != "" && leaf != stripped {
+		if v, ok := lookupPath(patch, leaf); ok {
+			return v, true
+		}
+	}
+	if entityID != "" {
+		if v, ok := lookupEntityRowField(patch, path, kind, entityID); ok {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+// lookupEntityRowField reads one field from the registry row selected by id, so a
+// patch that returns fewer array rows than the live artifact still resolves.
+func lookupEntityRowField(patch map[string]any, path, kind, entityID string) (any, bool) {
+	collection, idField := entityRowCollection(path, kind)
+	relative := rowRelativePath(stripArtifactPrefix(path, kind))
+	if collection == "" || relative == "" || entityID == "" {
+		return nil, false
+	}
+	for _, root := range entityPatchRoots(patch) {
+		// The artifact IS one entity row, so a patch rooted at the artifact may
+		// carry the field directly (e.g. {"identity_baseline": "..."}).
+		if v, ok := lookupPath(root, relative); ok {
+			return v, true
+		}
+		switch rows := root[collection].(type) {
+		case []any:
+			var single map[string]any
+			for _, row := range rows {
+				m, ok := row.(map[string]any)
+				if !ok {
+					continue
+				}
+				if asString(m[idField]) == entityID {
+					if v, ok := lookupPath(m, relative); ok {
+						return v, true
+					}
+				}
+				single = m
+			}
+			// A partial patch usually omits the id of the only returned row.
+			if len(rows) == 1 && single != nil {
+				if v, ok := lookupPath(single, relative); ok {
+					return v, true
+				}
+			}
+		case map[string]any:
+			if row, ok := rows[entityID].(map[string]any); ok {
+				if v, ok := lookupPath(row, relative); ok {
+					return v, true
+				}
+			}
+			if len(rows) == 1 {
+				for _, row := range rows {
+					if m, ok := row.(map[string]any); ok {
+						if v, ok := lookupPath(m, relative); ok {
+							return v, true
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil, false
+}
+
+// artifactRelativePath maps a requested field_path onto the applied artifact root.
+// Character and location artifacts ARE the registry row, so an indexed registry
+// path must drop its row selector before it can be set on that object.
+func artifactRelativePath(path, kind string) string {
+	stripped := stripArtifactPrefix(path, kind)
+	if kind == "shot" && strings.HasPrefix(stripped, "shot_list[") {
+		if end := strings.Index(stripped, "]."); end >= 0 {
+			return stripped[end+2:]
+		}
+	}
+	if kind != "character" && kind != "location" {
+		return stripped
+	}
+	if relative := rowRelativePath(stripped); relative != "" {
+		return relative
+	}
+	return stripped
+}
+
+// rowRelativePath drops a leading registry row selector so the path addresses
+// fields of the row artifact itself (`characters[2].looks[0].body` → `looks[0].body`).
+func rowRelativePath(path string) string {
+	for _, collection := range []string{"characters[", "locations["} {
+		if !strings.HasPrefix(path, collection) {
+			continue
+		}
+		end := strings.Index(path, "]")
+		if end < 0 {
+			return ""
+		}
+		return strings.TrimPrefix(path[end+1:], ".")
+	}
+	return ""
+}
+
+// entityRowCollection maps a registry field_path onto its patch collection and id field.
+func entityRowCollection(path, kind string) (collection, idField string) {
+	switch {
+	case kind == "character", strings.HasPrefix(path, "entity_registry.characters["):
+		return "characters", "character_id"
+	case kind == "location", strings.HasPrefix(path, "entity_registry.locations["):
+		return "locations", "location_id"
+	}
+	return "", ""
+}
+
+// entityTargetID returns the registry entity id addressed by a repair artifact id.
+func entityTargetID(artifactID, kind string) string {
+	switch kind {
+	case "character":
+		return strings.TrimPrefix(artifactID, "CHARACTER_")
+	case "location":
+		return strings.TrimPrefix(artifactID, "LOCATION_")
+	}
+	return ""
+}
+
+// entityPatchRoots lists the objects a patch may nest registry rows under.
+func entityPatchRoots(patch map[string]any) []map[string]any {
+	roots := []map[string]any{patch}
+	if reg, ok := patch["entity_registry"].(map[string]any); ok {
+		roots = append(roots, reg)
+	}
+	return roots
 }
 
 func sourceExcerpt(pipe *ScriptPipeline, sceneID string) string {
@@ -1122,4 +1430,28 @@ func clonePipeline(pipe *ScriptPipeline) *ScriptPipeline {
 		return &cp
 	}
 	return &out
+}
+
+// normalizeRepairTarget turns an LLM review's loose reference (a bare shot id
+// plus a shot-relative field path) into the canonical, repairable form. Without
+// this the auto-repair loop could see the finding but never locate its field.
+func normalizeRepairTarget(pipe *ScriptPipeline, t RepairTarget) RepairTarget {
+	shotID := strings.TrimPrefix(strings.TrimSpace(t.ArtifactID), "SHOT_")
+	for i, sh := range pipe.ShotList {
+		if sh.ShotID != shotID {
+			continue
+		}
+		t.ArtifactID = "SHOT_" + sh.ShotID
+		if t.SceneID == "" {
+			t.SceneID = sh.SceneID
+		}
+		if t.FieldPath != "" && !strings.HasPrefix(t.FieldPath, "shot_list[") {
+			t.FieldPath = fmt.Sprintf("shot_list[%d].%s", i, strings.TrimPrefix(t.FieldPath, "."))
+		}
+		break
+	}
+	if strings.TrimSpace(t.Problem) == "" {
+		t.Problem = firstNonEmpty(strings.TrimSpace(t.RepairInstruction), strings.TrimSpace(t.EvidenceQuote), "审校发现的字段问题")
+	}
+	return t
 }

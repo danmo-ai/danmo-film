@@ -16,12 +16,12 @@ import (
 )
 
 // LTXProvider — LTX 2.5 (ltx-2-5-fast / ltx-2-5-pro) official V2 async API.
-// Three v4 semantics map to three endpoints:
+// Three semantics map to three endpoints:
 //   - omni_multishot  → POST /v2/text-to-video  (native multi-shot + audio)
 //   - audio_driven    → POST /v2/audio-to-video (audio length bounds the group)
 //   - image-conditioned group → POST /v2/image-to-video (one identity reference)
 //
-// Legacy LTX 2.3 models and per-shot FLF chains are not part of v4.
+// Legacy LTX 2.3 models and per-shot FLF chains are not part of .
 type LTXProvider struct {
 	base   string
 	apiKey string
@@ -68,7 +68,7 @@ func (p *LTXProvider) ListModels(ctx context.Context, media string) ([]map[strin
 	}
 	m, err := p.getJSON(ctx, "/v1/models")
 	if err != nil {
-		// No public catalog on some plans — surface the verified v4 models.
+		// No public catalog on some plans — surface the verified models.
 		return ensureConfiguredModel(ltxKnownModelRows(), p.model, media, p.model), nil
 	}
 	items, perr := parseOpenAIStyleModels(m, media)
@@ -140,7 +140,7 @@ func (p *LTXProvider) CreateOmniVideo(ctx context.Context, req port.OmniVideoReq
 	}
 	model := bareOmniModel(req.ModelProfile)
 	if model != "ltx-2-5-fast" && model != "ltx-2-5-pro" {
-		return nil, fmt.Errorf("ltx adapter only implements LTX 2.5 (got %q); 该模型不符合 v4 原生多镜头生产契约", model)
+		return nil, fmt.Errorf("ltx adapter only implements LTX 2.5 (got %q); 该模型不符合原生多镜头生产契约", model)
 	}
 	endpoint, payload, err := p.buildLTXOmniPayload(model, req)
 	if err != nil {
@@ -175,8 +175,18 @@ func (p *LTXProvider) buildLTXOmniPayload(model string, req port.OmniVideoReques
 	}
 	res := strings.TrimSpace(req.Resolution)
 	if res == "" {
-		res = "1920x1080"
+		res = "1080P"
 	}
+	resolved, err := req.CapabilitySnapshot.ResolveResolutionPixels(res, req.AspectRatio)
+	if err != nil {
+		// Capability rows configured before resolution presets existed still
+		// declare 720P/1080P labels. Keep them working; unknown labels fail loud.
+		resolved = makeVideoSize(res)
+		if resolved == "" {
+			return "", nil, err
+		}
+	}
+	res = resolved
 	fps := 24
 	if req.FPS > 0 {
 		fps = int(math.Round(req.FPS))
@@ -251,7 +261,7 @@ func (p *LTXProvider) GetTask(ctx context.Context, taskID string) (map[string]an
 	endpoint := p.jobs[taskID]
 	p.mu.Unlock()
 	if endpoint == "" {
-		// Process restarted — try the three v4 submit endpoints.
+		// Process restarted — try the three submit endpoints.
 		for _, ep := range []string{"text-to-video", "image-to-video", "audio-to-video"} {
 			if _, err := p.getJSON(ctx, "/v2/"+ep+"/"+taskID); err == nil {
 				endpoint = ep

@@ -217,7 +217,7 @@ func (p *MiniMaxProvider) CreateOmniVideo(ctx context.Context, req port.OmniVide
 	}
 	model := bareOmniModel(req.ModelProfile)
 	if !strings.HasPrefix(strings.ToLower(model), "minimax-h3") {
-		return nil, fmt.Errorf("minimax adapter only implements H3 (got %q); 该模型不符合 v4 原生多镜头生产契约", model)
+		return nil, fmt.Errorf("minimax adapter only implements H3 (got %q); 该模型不符合原生多镜头生产契约", model)
 	}
 	payload, err := buildMiniMaxH3OmniPayload(model, req, p.resolveMediaURL)
 	if err != nil {
@@ -404,6 +404,8 @@ func buildMiniMaxH3OmniPayload(model string, req port.OmniVideoRequest, resolve 
 	}
 	if len(req.References) > 0 {
 		payload["ratio"] = "adaptive"
+	} else if aspect := port.NormalizeAspectRatio(req.AspectRatio); aspect != "" && aspect != "adaptive" {
+		payload["ratio"] = aspect
 	} else {
 		payload["ratio"] = "16:9" // t2v requires a concrete ratio
 	}
@@ -421,7 +423,7 @@ func (p *MiniMaxProvider) GetTask(ctx context.Context, taskID string) (map[strin
 		return taskEnvelope(taskID, "completed", kind, map[string]any{"asset_ids": []string{u}}), nil
 	}
 	p.mu.Unlock()
-	// v4 video tasks are H3 V2 only; legacy v1 Hailuo query is removed.
+	// video tasks are H3 V2 only; legacy v1 Hailuo query is removed.
 	return p.getH3Task(ctx, taskID)
 }
 

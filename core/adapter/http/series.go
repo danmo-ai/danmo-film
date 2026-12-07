@@ -4,10 +4,13 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/danmo-ai/danmo-film/core/port"
+	"github.com/danmo-ai/danmo-film/core/runtimepaths"
+	"github.com/danmo-ai/danmo-film/core/service/artifacts"
 )
 
 func (a *App) registerSeries(r *gin.Engine) {
@@ -19,9 +22,46 @@ func (a *App) registerSeries(r *gin.Engine) {
 	g.DELETE("/series/:series_id", a.deleteSeries)
 	g.GET("/series/:series_id/episodes", a.listSeriesEpisodes)
 	g.POST("/series/:series_id/episodes", a.createSeriesEpisode)
-	g.PUT("/series/:series_id/episodes/:project_id", a.updateSeriesEpisode)
-	g.DELETE("/series/:series_id/episodes/:project_id", a.unlinkSeriesEpisode)
-	g.POST("/series/from-project/:project_id", a.convertProjectToSeries)
+	g.PUT("/series/:series_id/episodes/:episode_id", a.updateSeriesEpisode)
+	g.DELETE("/series/:series_id/episodes/:episode_id", a.unlinkSeriesEpisode)
+	g.POST("/series/from-episode/:episode_id", a.convertEpisodeToSeries)
+	g.POST("/series/:series_id/entities/delete", a.deleteSeriesEntity)
+}
+
+func (a *App) deleteSeriesEntity(c *gin.Context) {
+	var body struct {
+		Kind        string `json:"kind"`
+		ID          string `json:"id"`
+		ConfirmName string `json:"confirm_name"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		fail(c, http.StatusBadRequest, err)
+		return
+	}
+	kinds := map[string]string{
+		"character": "production.character",
+		"scene":     "production.location",
+		"location":  "production.location",
+		"prop":      "production.prop",
+	}
+	kind := kinds[body.Kind]
+	if kind == "" || body.ID == "" {
+		fail(c, http.StatusBadRequest, fmt.Errorf("entity kind and id are required"))
+		return
+	}
+	workspace := runtimepaths.WorkspaceDir()
+	backup, err := artifacts.DeleteEntity(workspace, c.Param("series_id"), kind, body.ID, body.ConfirmName, func(id, dest string) error {
+		if a.Assets == nil {
+			return nil
+		}
+		_, err := a.Assets.Archive(id, dest)
+		return err
+	})
+	if err != nil {
+		fail(c, http.StatusBadRequest, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "backup": backup})
 }
 
 func (a *App) listSeries(c *gin.Context) {
@@ -140,7 +180,7 @@ func (a *App) listSeriesEpisodes(c *gin.Context) {
 }
 
 func (a *App) createSeriesEpisode(c *gin.Context) {
-	if a.Series == nil || a.Projects == nil {
+	if a.Series == nil || a.Episodes == nil {
 		fail(c, 501, fmt.Errorf("series store unavailable"))
 		return
 	}
@@ -152,10 +192,6 @@ func (a *App) createSeriesEpisode(c *gin.Context) {
 	}
 	if series == nil {
 		c.JSON(404, gin.H{"detail": "series not found"})
-		return
-	}
-	if series.Incompatible {
-		failStore(c, port.NewIncompatibleError("series", sid))
 		return
 	}
 	var body struct {
@@ -191,30 +227,27 @@ func (a *App) createSeriesEpisode(c *gin.Context) {
 	if title == "" {
 		title = fmt.Sprintf("第 %d 集", num)
 	}
-	// v4 episode shells carry index/pointer fields only. Content (script,
-	// shots, entities, takes, EDL) lives in artifacts/v4 files keyed by refs.
+	// episode shells carry index/pointer fields only. Content (script,
+	// shots, entities, takes, EDL) lives in artifacts/production files keyed by refs.
 	state := map[string]any{
-		"version":        port.V4SchemaVersion,
 		"series_id":      sid,
 		"season_number":  seasonNum,
 		"episode_number": num,
 		"title":          title,
 	}
 
-	project, err := a.Projects.Create(title, state)
+	episode, err := a.Episodes.Create(title, state)
 	if err != nil {
 		failStore(c, err)
 		return
 	}
-	ep, err := a.Series.AddEpisode(sid, project.ID, title, seasonNum, num)
-	if err != nil {
-		_, _ = a.Projects.Delete(project.ID)
-		failStore(c, err)
-		return
+	ep := &port.SeriesEpisodeSummary{
+		SeriesID: sid, EpisodeID: episode.ID, SeasonNumber: seasonNum,
+		EpisodeNumber: num, Title: title, CreatedAt: episode.CreatedAt, UpdatedAt: episode.UpdatedAt,
 	}
 	c.JSON(http.StatusCreated, gin.H{
-		"episode": ep,
-		"project": project,
+		"membership": ep,
+		"episode":    episode,
 	})
 }
 
@@ -224,30 +257,82 @@ func (a *App) updateSeriesEpisode(c *gin.Context) {
 		return
 	}
 	var body struct {
-		Title string `json:"title"`
+		Title         *string `json:"title"`
+		EpisodeNumber *int    `json:"episode_number"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		fail(c, 400, err)
 		return
 	}
-	ep, err := a.Series.UpdateEpisodeTitle(c.Param("series_id"), c.Param("project_id"), body.Title)
+	if body.Title == nil && body.EpisodeNumber == nil {
+		fail(c, 400, fmt.Errorf("title or episode_number required"))
+		return
+	}
+	if a.Episodes == nil {
+		fail(c, 501, fmt.Errorf("episode store unavailable"))
+		return
+	}
+	episodeID := c.Param("episode_id")
+	existing, err := a.Episodes.Get(episodeID)
 	if err != nil {
 		fail(c, 500, err)
 		return
 	}
-	if ep == nil {
+	if existing == nil || existing.SeriesID != c.Param("series_id") {
 		c.JSON(404, gin.H{"detail": "episode not found"})
 		return
 	}
-	c.JSON(http.StatusOK, ep)
+	if body.EpisodeNumber != nil {
+		if *body.EpisodeNumber < 1 {
+			fail(c, 400, fmt.Errorf("episode number must be >= 1"))
+			return
+		}
+		if _, err := a.Episodes.Renumber(episodeID, *body.EpisodeNumber); err != nil {
+			failStore(c, err)
+			return
+		}
+	}
+	if body.Title != nil {
+		if _, err := a.Episodes.Update(episodeID, body.Title, nil); err != nil {
+			failStore(c, err)
+			return
+		}
+	}
+	episode, err := a.Episodes.Get(episodeID)
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	if episode == nil || episode.SeriesID != c.Param("series_id") {
+		c.JSON(404, gin.H{"detail": "episode not found"})
+		return
+	}
+	chapterTitle := ""
+	if v, ok := episode.State["chapter_title"].(string); ok {
+		chapterTitle = strings.TrimSpace(v)
+	}
+	c.JSON(http.StatusOK, port.SeriesEpisodeSummary{
+		SeriesID: episode.SeriesID, EpisodeID: episode.ID, SeasonNumber: episode.SeasonNumber,
+		EpisodeNumber: episode.EpisodeNumber, Title: episode.Title,
+		ChapterTitle: chapterTitle, CreatedAt: episode.CreatedAt, UpdatedAt: episode.UpdatedAt,
+	})
 }
 
 func (a *App) unlinkSeriesEpisode(c *gin.Context) {
-	if a.Series == nil {
-		fail(c, 501, fmt.Errorf("series store unavailable"))
+	if a.Episodes == nil {
+		fail(c, 501, fmt.Errorf("episode store unavailable"))
 		return
 	}
-	ok, err := a.Series.RemoveEpisode(c.Param("series_id"), c.Param("project_id"))
+	episode, err := a.Episodes.Get(c.Param("episode_id"))
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	if episode == nil || episode.SeriesID != c.Param("series_id") {
+		c.JSON(404, gin.H{"detail": "episode not found"})
+		return
+	}
+	ok, err := a.Episodes.Delete(c.Param("episode_id"))
 	if err != nil {
 		fail(c, 500, err)
 		return
@@ -259,70 +344,24 @@ func (a *App) unlinkSeriesEpisode(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-func (a *App) convertProjectToSeries(c *gin.Context) {
-	if a.Series == nil || a.Projects == nil {
+func (a *App) convertEpisodeToSeries(c *gin.Context) {
+	if a.Series == nil || a.Episodes == nil {
 		fail(c, 501, fmt.Errorf("series store unavailable"))
 		return
 	}
-	pid := c.Param("project_id")
-	project, err := a.Projects.Get(pid)
+	pid := c.Param("episode_id")
+	episode, err := a.Episodes.Get(pid)
 	if err != nil {
 		fail(c, 500, err)
 		return
 	}
-	if project == nil {
-		c.JSON(404, gin.H{"detail": "long video project not found"})
-		return
-	}
-	if project.Incompatible {
-		failStore(c, port.NewIncompatibleError("project", pid))
+	if episode == nil {
+		c.JSON(404, gin.H{"detail": "long video episode not found"})
 		return
 	}
 	if existing, _, _ := a.Series.FindSeriesByEpisode(pid); existing != nil {
-		c.JSON(409, gin.H{"detail": "project already belongs to a series", "series_id": existing.ID})
+		c.JSON(409, gin.H{"detail": "episode already belongs to a series", "series_id": existing.ID})
 		return
 	}
-	var body struct {
-		Title string `json:"title"`
-	}
-	_ = c.ShouldBindJSON(&body)
-	title := body.Title
-	if title == "" {
-		title = project.Title
-	}
-	// v4 series shells carry seasons and pointers only; entities live in
-	// artifacts/v4 files. Legacy roster/model fields are not migrated.
-	series, err := a.Series.Create(title, map[string]any{"version": port.V4SchemaVersion})
-	if err != nil {
-		failStore(c, err)
-		return
-	}
-	nextState := project.State
-	if nextState == nil {
-		nextState = map[string]any{}
-	}
-	nextState["version"] = port.V4SchemaVersion
-	nextState["series_id"] = series.ID
-	nextState["season_number"] = 1
-	nextState["episode_number"] = 1
-	updated, err := a.Projects.Update(pid, nil, nextState)
-	if err != nil {
-		_, _ = a.Series.Delete(series.ID)
-		failStore(c, err)
-		return
-	}
-	epTitle := project.Title
-	if epTitle == "" {
-		epTitle = "第 1 集"
-	}
-	ep, err := a.Series.AddEpisode(series.ID, pid, epTitle, 1, 1)
-	if err != nil {
-		fail(c, 500, err)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{
-		"series":  series,
-		"episode": ep,
-		"project": updated,
-	})
+	c.JSON(409, gin.H{"detail": "episodes must be created inside a series season"})
 }

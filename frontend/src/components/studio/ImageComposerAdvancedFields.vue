@@ -137,11 +137,11 @@
           <label>{{ $t('canvas.controlImage') }}</label>
           <div v-if="controlImage" class="composer-advanced-fields__thumb">
             <img :src="controlImage.previewUrl" alt="control" />
-            <DqIconButton type="text" size="sm" :label="$t('common.delete')" @click="$emit('remove-control')">
+            <DqIconButton type="text" size="sm" class="dq-icon-btn--danger-hover" :label="$t('common.delete')" @click="$emit('remove-control')">
               <DqIcon :size="10"><Close /></DqIcon>
             </DqIconButton>
           </div>
-          <DqButton v-else size="sm" type="secondary" @click="$emit('pick-control')">
+          <DqButton v-else size="sm" @click="$emit('pick-control')">
             {{ $t('canvas.pickControlImage') }}
           </DqButton>
         </div>
@@ -153,11 +153,11 @@
             <label>{{ $t('create.inpaintSource') }}</label>
             <div v-if="inpaintSourceImage" class="composer-advanced-fields__thumb">
               <img :src="inpaintSourceImage.previewUrl" alt="inpaint source" />
-              <DqIconButton type="text" size="sm" :label="$t('common.delete')" @click="$emit('remove-inpaint-source')">
+              <DqIconButton type="text" size="sm" class="dq-icon-btn--danger-hover" :label="$t('common.delete')" @click="$emit('remove-inpaint-source')">
                 <DqIcon :size="10"><Close /></DqIcon>
               </DqIconButton>
             </div>
-            <DqButton v-else size="sm" type="secondary" @click="$emit('pick-inpaint-source')">
+            <DqButton v-else size="sm" @click="$emit('pick-inpaint-source')">
               {{ $t('create.pickInpaintSource') }}
             </DqButton>
           </div>
@@ -165,11 +165,11 @@
             <label>{{ $t('create.inpaintMask') }}</label>
             <div v-if="inpaintMaskImage" class="composer-advanced-fields__thumb">
               <img :src="inpaintMaskImage.previewUrl" alt="inpaint mask" />
-              <DqIconButton type="text" size="sm" :label="$t('common.delete')" @click="$emit('remove-inpaint-mask')">
+              <DqIconButton type="text" size="sm" class="dq-icon-btn--danger-hover" :label="$t('common.delete')" @click="$emit('remove-inpaint-mask')">
                 <DqIcon :size="10"><Close /></DqIcon>
               </DqIconButton>
             </div>
-            <DqButton v-else size="sm" type="secondary" @click="$emit('pick-inpaint-mask')">
+            <DqButton v-else size="sm" @click="$emit('pick-inpaint-mask')">
               {{ $t('create.pickInpaintMask') }}
             </DqButton>
           </div>
@@ -563,7 +563,7 @@ watch(
   align-items: center;
   gap: 4px;
   padding: 2px 6px 2px 2px;
-  border-radius: 8px;
+  border-radius: var(--film-radius-sm);
   border: 0.5px solid var(--dq-glass-border, var(--dq-border-subtle));
   background: color-mix(in srgb, var(--dq-surface-elevated) 80%, transparent);
 }
@@ -572,6 +572,6 @@ watch(
   width: 36px;
   height: 36px;
   object-fit: cover;
-  border-radius: 6px;
+  border-radius: var(--film-radius-xs);
 }
 </style>

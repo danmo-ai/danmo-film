@@ -9,11 +9,11 @@ import type {
   LongVideoCharacterLook,
   LongVideoSeriesState,
 } from '@/types';
-import { createCharacterEntry, createLookEntry, normalizeCharacterRoster } from '@/utils/longVideoProject';
+import { createCharacterEntry, createLookEntry, normalizeCharacterRoster } from '@/utils/longVideoEpisode';
 
 export interface EffectiveEpisodeCharacter extends LongVideoCharacter {
   source: EpisodeCastSource;
-  /** Project-master look ids — read-only on the episode UI. */
+  /** Episode-master look ids — read-only on the episode UI. */
   series_look_ids: string[];
 }
 
@@ -62,7 +62,7 @@ export function materializeEpisodeCast(
       if (!master) continue;
       const seriesLooks = dedupeLooksById(master.looks);
       const seriesLookIds = new Set(seriesLooks.map((lk) => lk.id));
-      // Drop episode_looks that collide with project look ids (stale copies).
+      // Drop episode_looks that collide with episode look ids (stale copies).
       const episodeLooks = dedupeLooksById(m.episode_looks ?? []).filter(
         (lk) => !seriesLookIds.has(lk.id),
       );
@@ -210,6 +210,8 @@ export function promoteCastCharacterToSeries(
     identity_baseline: effective.identity_baseline,
     visual_identity: effective.visual_identity,
     voice_manner: effective.voice_manner,
+    voice_preset_id: effective.voice_preset_id,
+    voice_description: effective.voice_description,
     performance_notes: effective.performance_notes,
     identity_sheet: effective.identity_sheet,
     looks: effective.looks.map((lk) => ({ ...lk })),
@@ -272,7 +274,7 @@ export function promoteCastLookToSeries(
   };
 }
 
-/** Drop episode-only looks for a series ref (keep the project master as-is). */
+/** Drop episode-only looks for a series ref (keep the episode master as-is). */
 export function clearEpisodeLooksForSeriesRef(
   cast: EpisodeCastMember[] | undefined,
   characterId: string,

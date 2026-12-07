@@ -3,34 +3,59 @@
     <div class="copilot-page__main">
       <header v-if="!embedded" class="lv-episode-header">
         <div class="lv-episode-header__identity">
-          <button class="lv-episode-header__back" type="button" :aria-label="$tt('video.filmBackToSeries')" @click="openProjectSettings">
+          <button class="lv-episode-header__back" type="button" :aria-label="$tt('video.filmBackToSeries')" @click="openEpisodeSettings">
             <span aria-hidden="true">←</span>
           </button>
           <div>
             <span class="lv-episode-header__eyebrow">
               {{ activeSeriesDetail?.title || $tt('video.filmSeries') }}
-              <template v-if="project?.season_number"> / {{ $tt('video.longVideoSeasonLabel', { n: project.season_number }) }}</template>
-              <template v-if="project?.episode_number"> / {{ $tt('video.longVideoEpisodeTab', { n: project.episode_number }) }}</template>
+              <template v-if="episode?.season_number"> / {{ $tt('video.longVideoSeasonLabel', { n: episode.season_number }) }}</template>
+              <template v-if="episode?.episode_number"> / {{ $tt('video.longVideoEpisodeTab', { n: episode.episode_number }) }}</template>
             </span>
-            <h1>{{ projectTitle || $tt('video.longVideoPageTitle') }}</h1>
+            <input
+              v-if="episode"
+              class="lv-episode-header__title"
+              type="text"
+              :value="episodeDisplayTitle"
+              :placeholder="$tt('video.longVideoPageTitle')"
+              @input="patchEpisodeField('chapter_title', ($event.target as HTMLInputElement).value)"
+            />
+            <h1 v-else>{{ $tt('video.longVideoPageTitle') }}</h1>
           </div>
         </div>
-        <div class="lv-episode-header__right">
-          <button
-            type="button"
-            class="film-button film-button--text lv-episode-header__ctx-toggle"
-            @click="contextCollapsed = !contextCollapsed"
-          >
-            {{ contextCollapsed ? $tt('video.filmExpandContext') : $tt('video.filmCollapseContext') }}
+      </header>
+      <nav v-if="!embedded" class="lv-episode-nav" :aria-label="$tt('video.longVideoEditorTabsAria')">
+        <LongVideoEditorTabs
+          variant="rail"
+          :model-value="editorTab"
+          :workflow-stages="longVideoWorkflow.stages"
+          :cast-count="effectiveCharacters.length"
+          :scene-entity-count="effectiveScenes.length"
+          :prop-count="episodeProps.length"
+          :shot-count="shots.length"
+          :script-done="scriptStepDone"
+          :cast-done="castStepDone"
+          :scenes-done="scenesStepDone"
+          :storyboard-done="storyboardStepDone"
+          :delivery-done="deliveryStepDone"
+          :storyboard-disabled="storyboardTabBlocked"
+          :storyboard-disabled-reason="storyboardTabBlockedReason"
+          @update:model-value="onEditorTabChange"
+          @storyboard-blocked="onStoryboardTabBlocked"
+        />
+        <div v-if="awaitingBlueprintGate" class="lv-episode-nav__gate">
+          <span>{{ $tt('video.filmBlueprintPending') }}</span>
+          <button type="button" @click="openScriptReviewTaskCenter">
+            {{ uiLocale.startsWith('zh') ? '剧本制作方案待确认' : 'Review blueprint' }}
           </button>
         </div>
-      </header>
+      </nav>
       <div class="lv-editor-workspace-shell copilot-page__workspace-card">
-        <div class="lv-workbench" :class="{ 'is-context-collapsed': embedded || contextCollapsed }">
-          <aside class="lv-workbench__steps">
-            <div v-if="embedded && project" class="lv-workbench__episode-title">
-              <span v-if="project.season_number">{{ $tt('video.longVideoSeasonLabel', { n: project.season_number }) }}</span>
-              <strong>{{ projectTitle || $tt('video.longVideoEpisodeTab', { n: project.episode_number || 1 }) }}</strong>
+        <div class="lv-workbench">
+          <aside v-if="embedded" class="lv-workbench__steps">
+            <div v-if="episode" class="lv-workbench__episode-title">
+              <span v-if="episode.season_number">{{ $tt('video.longVideoSeasonLabel', { n: episode.season_number }) }}</span>
+              <strong>{{ episodeDisplayTitle || $tt('video.longVideoEpisodeTab', { n: episode.episode_number || 1 }) }}</strong>
             </div>
             <LongVideoEditorTabs
               variant="rail"
@@ -38,6 +63,7 @@
               :workflow-stages="longVideoWorkflow.stages"
               :cast-count="effectiveCharacters.length"
               :scene-entity-count="effectiveScenes.length"
+              :prop-count="episodeProps.length"
               :shot-count="shots.length"
               :script-done="scriptStepDone"
               :cast-done="castStepDone"
@@ -56,7 +82,7 @@
                 class="lv-workbench__gate"
                 @click="openScriptReviewTaskCenter"
               >
-                {{ uiLocale.startsWith('zh') ? '制作蓝图待确认' : 'Production blueprint needs review' }}
+                {{ uiLocale.startsWith('zh') ? '剧本制作方案待确认' : 'Production blueprint needs review' }}
               </button>
             </div>
           </aside>
@@ -66,9 +92,9 @@
         <div v-show="editorTab === 'script'" class="lv-editor-pane lv-editor-pane--script">
           <LongVideoBriefPanel
             ref="briefPanelRef"
+            :episode-id="episode?.episode_id"
             :script-text="scriptText"
-            :chapter-title="project?.chapter_title ?? ''"
-            :chapter-analysis="project?.chapter_analysis ?? null"
+            :chapter-analysis="episode?.chapter_analysis ?? null"
             :characters="effectiveCharacters"
             :script-parsed="scriptStepDone"
             :style-anchor="effectiveStyleAnchor"
@@ -81,51 +107,56 @@
             :parse-blocked="scriptParseHardBlocked"
             :parse-blocked-reason="scriptParseHardBlockedReason"
             :script-pipeline="activeScriptPipeline"
-            :series-episode="Boolean(project?.series_id)"
+            :series-episode="Boolean(episode?.series_id)"
             :pipeline-approving="pipelineApproving"
             :pipeline-repairing="pipelineRepairing"
             :pipeline-applying-repair="pipelineApplyingRepair"
             :script-expanding="isScriptExpanding"
-            :saving="savingProject"
+            :saving="savingEpisode"
             @update:script-text="onScriptTextChange"
-            @update:chapter-title="patchProjectField('chapter_title', $event)"
             @update:chapter-analysis="onChapterAnalysisChange"
             @update:style-anchor="onUpdateStyleAnchor"
             @generate-storyboard="onGenerateStoryboard"
             @regenerate-beat="onRegenerateBeat"
             @clear-parse-blocked="clearParseBlocked"
             @approve-blueprint="onApprovePipelineBlueprint"
+            @reparse="reparseOpen = true"
             @resume-pipeline="onResumePipeline"
             @open-task-center="openScriptReviewTaskCenter"
             @expand-script="onScriptExpand"
             @parse-script="onScriptParse"
-            @save="saveProject"
-          />
-          <LongVideoStoryArtifacts
-            v-if="activeScriptPipeline"
-            :pipeline="activeScriptPipeline"
-            @open-shot="onOpenStoryboardShot"
-          />
+            @save="saveEpisode"
+          >
+            <template #artifacts>
+              <LongVideoStoryArtifacts
+                v-if="activeScriptPipeline"
+                :pipeline="activeScriptPipeline"
+                @open-shot="onOpenStoryboardShot"
+                @open-artifact="openArtifactInventory('script')"
+              />
+            </template>
+          </LongVideoBriefPanel>
         </div>
 
         <div v-show="editorTab === 'cast'" class="lv-editor-pane lv-editor-pane--cast">
           <LongVideoCastPanel
             :characters="effectiveCharacters"
-            :visual-designs="activeScriptPipeline?.visual_designs ?? []"
             :registry-characters="activeScriptPipeline?.entity_registry?.characters ?? []"
-            :output-size="projectOutputSize"
-            :project-id="project?.project_id ?? ''"
-            :series-linked="Boolean(project?.series_id)"
+            :output-size="episodeOutputSize"
+            :episode-id="episode?.episode_id ?? ''"
+            :series-linked="Boolean(episode?.series_id)"
+            :series-scoped="Boolean(episode?.series_id)"
+            :default-audio-model="matchedSeriesState?.audio_model ?? ''"
             :compatible-loras="keyframeCompatibleLoras"
             :portrait-generating-key="portraitGeneratingKey"
             :vision-backfill-key="visionBackfillKey"
             :batch-generating="batchPortraitGenerating"
-            :saving="savingProject"
+            :saving="savingEpisode"
             @restore-series-master="onRestoreCharacterFromSeries"
             @promote-to-series="onPromoteCharacterToSeries"
             @promote-look-to-series="onPromoteCharacterLookToSeries"
             @update:characters="onUpdateCharacters"
-            @save="saveProject"
+            @save="saveEpisode"
             @generate-identity-front="onGenerateIdentityFront"
             @generate-identity-angle="onGenerateIdentityAngle"
             @pick-identity-gallery="onPickIdentityGallery"
@@ -134,30 +165,32 @@
             @pick-portrait-gallery="onPickWardrobeGallery"
             @clear-portrait="onClearWardrobeRef"
             @vision-backfill="onVisionBackfillLook"
+            @voice-preset="onCastVoicePreset"
+            @voice-bind="onCastVoiceBind"
             @voice-bound="onCastVoiceBound"
+            @batch-generate-refs="onBatchGenerateWardrobeRefs"
           />
         </div>
 
         <div v-show="editorTab === 'scenes'" class="lv-editor-pane lv-editor-pane--scenes">
           <LongVideoScenePanel
             :scenes="effectiveScenes"
-            :visual-designs="activeScriptPipeline?.visual_designs ?? []"
             :props-registry="activeScriptPipeline?.entity_registry?.props ?? []"
-            :output-size="projectOutputSize"
-            :project-id="project?.project_id ?? ''"
-            :series-linked="Boolean(project?.series_id)"
+            :output-size="episodeOutputSize"
+            :episode-id="episode?.episode_id ?? ''"
+            :series-linked="Boolean(episode?.series_id)"
             :ref-generating-key="sceneRefGeneratingKey"
             :env-expanding-key="sceneEnvExpandingKey"
             :vision-backfill-key="sceneVisionBackfillKey"
             :batch-generating="batchSceneRefGenerating"
-            :saving="savingProject"
+            :saving="savingEpisode"
             :registry-locations="activeScriptPipeline?.entity_registry?.locations ?? []"
             :location-scene-facts="locationSceneFacts"
             @restore-series-master="onRestoreSceneFromSeries"
             @promote-to-series="onPromoteSceneToSeries"
             @promote-look-to-series="onPromoteSceneLookToSeries"
             @update:scenes="onUpdateScenes"
-            @save="saveProject"
+            @save="saveEpisode"
             @generate-ref="onGenerateSceneRef"
             @expand-env="onExpandSceneEnv"
             @pick-ref-gallery="onPickSceneRefGallery"
@@ -166,121 +199,73 @@
           />
         </div>
 
+        <div v-show="editorTab === 'props'" class="lv-editor-pane lv-editor-pane--props">
+          <LongVideoPropPanel
+            show-source
+            promotable
+            :assets="episodeProps"
+            :characters="effectiveCharacters"
+            :saving="savingEpisode"
+            :generating-key="propGeneratingKey"
+            :output-size="episodeOutputSize"
+            :prop-scenes="propSceneLabels"
+            :empty-hint="$tt('video.longVideoPropsPanelEmpty')"
+            @update:assets="onUpdateProps"
+            @pick-ref="onPickPropRef"
+            @generate-ref="onGeneratePropRef"
+            @promote="onPromotePropToSeries"
+            @save="saveEpisode"
+          />
+        </div>
+
         <div v-show="editorTab === 'storyboard'" class="lv-editor-pane lv-editor-pane--storyboard">
           <LongVideoStoryboardPanel
             :shots="shots"
             :selection="selection"
-            :chain-mode="project?.chain_mode ?? 'keyframe_only'"
             :batch-generating="batchGroupGenerating"
-            :batch-blocked="batchGenerateBlocked"
-            :failed-count="failedGenerationRuns.length"
+            :failed-count="failedGroupCount"
             :blocked="storyboardTabBlocked"
             :blocked-reason="storyboardTabBlockedReason"
-            :saving="savingProject"
-            :preview-generating="previewGenerating"
-            :preview-animatic-generating="animaticGenerating"
-            :preview-artifact-error="previewArtifactError"
-            @generate-preview="onGeneratePreviewFrame"
-            @generate-animatic="onGenerateAnimatic"
-            @bind-preview="onBindPreviewFrame"
-            :keyframe-generating-index="keyframeGeneratingIndex"
-            :segment-generating-indices="segmentGeneratingIndicesList"
             :output-width="outputSizePixels.width"
             :output-height="outputSizePixels.height"
-            :beat-regenerating-index="beatRegeneratingIndex"
-            :segment-duration-options="segmentDurationOptions"
-            :keyframe-generating="keyframeGenerating"
-            :segment-generating="segmentGeneratingForSelection"
-            :segment-model-supports-r2v="segmentModelSupportsR2v"
-            :visual-polishing="visualPolishing"
-            :motion-polishing="motionPolishing"
-            :output-size-label="outputSizeLabel"
-            :segment-model-label="segmentModelLabel"
-            :segment-compose-params="segmentComposeParams"
-            :segment-param-schema="segmentParamSchema"
-            :segment-compatible-loras="segmentCompatibleLoras"
-            :segment-show-negative-prompt="segmentShowNegativePrompt"
-            :segment-show-seed-field="segmentShowSeedField"
-            :segment-show-lora="segmentShowLora"
-            :default-chain-mode="project?.chain_mode ?? 'keyframe_only'"
-            :omni-mode="blueprintApproved"
-            :omni-group-preview="omniPreviewForSelection"
-            :omni-preview-error="omniPreviewError"
+            :group-previews="omniGroupPreviews"
+            :group-preview="omniPreviewForSelection"
+            :group-preview-error="omniPreviewError"
+            :group-run-error="selectedGroupRunError"
             :media-board="selectedMediaBoard"
             :accepting-take-id="acceptingTakeId"
-            :omni-model-ref="omniVideoModelRef"
-            :animatic-asset-id="episodeAnimaticAssetId"
-            :compose-model="keyframeModelId"
-            :compose-params="keyframeComposeParams"
-            :compose-styles="composeStyles"
-            :compose-show-negative-prompt="composeShowNegativePrompt"
-            :compose-mode="composeMode"
-            :compose-model-config="keyframeModelConfig"
-            :compatible-loras="keyframeCompatibleLoras"
-            :compatible-control-nets="keyframeCompatibleControlNets"
-            :control-net-runtime-available="controlNetRuntimeAvailable"
-            :reference-image="referenceImage"
-            :control-image="keyframeControlImage"
-            :inpaint-source-image="keyframeInpaintSourceImage"
-            :inpaint-mask-image="keyframeInpaintMaskImage"
-            :can-generate-keyframe="canGenerateKeyframe"
+            :group-model-ref="omniVideoModelRef"
+            :output-size="episodeOutputSize"
+            :episode-id="episode?.episode_id ?? ''"
             :characters="effectiveCharacters"
             :scenes="effectiveScenes"
-            :character-anchor="project?.character_anchor ?? ''"
-            :style-anchor="effectiveStyleAnchor"
-            :project-id="project?.project_id ?? ''"
-            :parse-run-id="project?.chapter_analysis?.parse_run_id ?? ''"
+            :props-assets="effectiveProps"
+            @shot-saved="onShotSaved"
             @accept-take="onAcceptGroupTake"
+            @open-artifact="openShotArtifact"
             @group-reviewed="refreshMediaCandidates"
-            @generate-group="onBatchGenerateCurrentGroup"
+            @generate-group="onBatchGenerateGroup"
+            @update-audio-mode="onUpdateGroupAudioMode"
             @retry-failed="onRetryFailedGeneration"
-            @generate-all-anchors="onBatchGenerateAllAnchors"
             @generate-all-segments="onBatchGenerateAllSegments"
             @select-group="onSelectBeatGroup"
             @go-script="onEditorTabChange('script')"
             @select-segment="onSelectSegment"
-            @insert-anchor="onInsertFaceAnchor"
-            @resplit-beat="onResplitBeatGroup"
-            @regenerate-beat="onRegenerateBeatFromGroup"
-            @save="saveProject"
-            @next="onEditorTabChange('delivery')"
-            @update-visual="onUpdateVisual"
-            @update-cast-looks="onUpdateCastLooks"
-            @update-scene-look="onUpdateSceneLook"
-            @update-motion="onUpdateMotion"
-            @update-duration="onUpdateDuration"
-            @update-chain-mode="onUpdateChainMode"
-            @update-compose-mode="composeMode = $event"
-            @reset-compose-defaults="resetKeyframeComposeDefaults()"
-            @reset-segment-defaults="resetSegmentComposeDefaults()"
-            @generate-keyframe="onGenerateKeyframe"
-            @generate-segment="onGenerateSegment"
-            @pick-keyframe-gallery="onPickKeyframeGallery"
-            @clear-keyframe="onClearKeyframe"
-            @clear-segment="onClearSegment"
-            @polish-visual="onPolishVisual"
-            @polish-motion="onPolishMotion"
-            @pick-reference="openAssetPicker('reference')"
-            @remove-reference="onRemoveReference"
-            @pick-control="openAssetPicker('control')"
-            @remove-control="onRemoveControl"
-            @pick-inpaint-source="openAssetPicker('inpaint_source')"
-            @remove-inpaint-source="onRemoveInpaintSource"
-            @pick-inpaint-mask="openAssetPicker('inpaint_mask')"
-            @remove-inpaint-mask="onRemoveInpaintMask"
           />
         </div>
 
         <div v-show="editorTab === 'delivery'" class="lv-editor-pane lv-delivery-pane">
           <LongVideoDeliveryBoard
-            v-if="project?.project_id"
-            :episode-id="project.project_id"
+            v-if="episode?.episode_id"
+            :episode-id="episode.episode_id"
+            :active="editorTab === 'delivery'"
             :output-width="outputSizePixels.width"
             :output-height="outputSizePixels.height"
-            :final-asset-id="project.final_asset_id"
+            :final-asset-id="episode.final_asset_id"
             :model-ref="omniVideoModelRef"
             :music-notes="shotMusicNotes"
             @rendered="onDeliveryRendered"
+            @status-change="onDeliveryStatusChange"
             @changed="loadGallery(true)"
             @back="onEditorTabChange('storyboard')"
           />
@@ -289,50 +274,43 @@
 
           </div>
           </div>
-
-          <aside v-if="!embedded && !contextCollapsed" class="lv-workbench__context">
-            <section class="lv-workbench__card">
-              <div class="lv-workbench__workflow" :aria-label="$tt('video.filmWorkflowProgress')">
-                <div>
-                  <strong>{{ longVideoWorkflow.readyCount }} / {{ longVideoWorkflow.stages.length }}</strong>
-                  <span v-if="longVideoWorkflow.issueCount">· {{ longVideoWorkflow.issueCount }}</span>
-                </div>
-                <progress :value="longVideoWorkflow.readyCount" :max="longVideoWorkflow.stages.length" />
-              </div>
-              <h4>{{ $tt('video.filmNextStep') }}</h4>
-              <p>{{ episodeNextStepLabel }}</p>
-              <DqButton
-                v-if="episodeNextStepTab"
-                type="primary"
-                size="sm"
-                @click="onEditorTabChange(episodeNextStepTab)"
-              >
-                {{ $tt('video.filmContinueEpisode') }}
-              </DqButton>
-            </section>
-            <section class="lv-workbench__card">
-              <h4>{{ $tt('video.filmContextPanel') }}</h4>
-              <p class="lv-workbench__meta">
-                {{ $tt('video.filmSharedCastScenes') }}
-                · {{ effectiveCharacters.length }} / {{ effectiveScenes.length }}
-              </p>
-            </section>
-            <section
-              v-if="productionBlockerLabels.length && editorTab !== 'delivery'"
-              class="lv-workbench__card lv-workbench__card--warn"
-              role="status"
-            >
-              <h4>{{
-                $tt('video.longVideoProductionBlockersTitle', { n: productionBlockerLabels.length })
-              }}</h4>
-              <ul>
-                <li v-for="(label, i) in productionBlockerLabels" :key="i">{{ label }}</li>
-              </ul>
-            </section>
-          </aside>
         </div>
       </div>
     </div>
+
+    <LongVideoArtifactDrawer
+      v-if="episode?.episode_id"
+      v-model:open="artifactDrawerOpen"
+      :episode-id="episode.episode_id"
+      :initial-workspace="artifactWorkspace"
+      :initial-artifact-id="artifactFocusId"
+      @open-shot="openArtifactShot"
+      @open-workspace="openArtifactWorkspace"
+    />
+    <LongVideoReparseDialog
+      :open="reparseOpen"
+      :busy="reparseBusy"
+      :error="reparseError"
+      @update:open="reparseOpen = $event"
+      @confirm="onReparseConfirm"
+    />
+
+    <LongVideoRunConfirmDialog
+      v-if="runConfirmation.pending"
+      :open="Boolean(runConfirmation.pending)"
+      :title="runConfirmation.pending?.title || ''"
+      :confirm-label="runConfirmation.pending?.confirmLabel || ''"
+      :model-label="runConfirmation.pending?.modelLabel || ''"
+      :last-error="runConfirmation.pending?.lastError || ''"
+      :warning="runConfirmation.pending?.warning || ''"
+      :resume-stage="runConfirmation.pending?.resumeStage || ''"
+      :running="Boolean(runConfirmation.pending?.running?.())"
+      :parse-parameters="runConfirmation.pending?.parseParameters"
+      :preview-request="runConfirmation.pending!.previewRequest"
+      :build-request="runConfirmation.pending!.buildRequest"
+      @confirm="onRunConfirm"
+      @cancel="runConfirmation.close"
+    />
 
     <DqDialog v-model:open="showAssetPicker" :title="$tt('assetPicker.dialogTitle')" width="70%">
       <AssetPicker media="image" @pick="onAssetPickerPick" />
@@ -347,27 +325,27 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch, nextTick, inject, type Ref } from 'vue';
+import { ref, reactive, computed, onMounted, onUnmounted, watch, nextTick, inject, type Ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import LongVideoStoryArtifacts from '@/components/long-video/LongVideoStoryArtifacts.vue';
-import LongVideoPreviewArtifacts from '@/components/long-video/LongVideoPreviewArtifacts.vue';
+import LongVideoArtifactDrawer from '@/components/long-video/LongVideoArtifactDrawer.vue';
+import LongVideoRunConfirmDialog from '@/components/long-video/LongVideoRunConfirmDialog.vue';
+import LongVideoReparseDialog from '@/components/long-video/LongVideoReparseDialog.vue';
+import type { ArtifactWorkspace } from '@/utils/longVideoArtifacts';
 import { toast, confirm } from '@/utils/feedback';
 import {
   api,
-  isRevisionConflictError,
   taskIdFromSubmitResponse,
   type FilmSettingsPayload,
   type LongVideoChapterAnalyzeShot,
 } from '@/utils/api';
+import { directorProfileFor, sceneHintsFor } from '@/utils/scriptDirection';
 import {
-  buildOmniGroupPlans,
-  validateOmniCapability,
   type MediaGroupPreview,
   type GroupMediaBoard,
   type MediaGroupView,
-  type OmniCapability,
-  type OmniShotInput,
+  type OmniGroupPlan,
 } from '@/utils/omniRequestCompile';
 import {
   analyzeReferenceViaChat,
@@ -382,17 +360,20 @@ import {
   resolveExpandBeatsAround,
 } from '@/utils/llmMessages';
 import { $tt } from '@/utils/i18n';
-import { useTasksStore } from '@/stores/tasks';
 import { useRunConfirmationStore, type ScriptParseRunParameters } from '@/stores/runConfirmation';
 import { useRegistryStore } from '@/stores/registry';
 import type {
+  Job,
   LongVideoChainMode,
   CharacterIdentityAngle,
+  CharacterIdentityView,
   LongVideoCharacter,
   LongVideoChapterAnalysis,
   LongVideoEditorTab,
-  LongVideoProjectState,
+  LongVideoEpisodeState,
+  LongVideoProp,
   LongVideoScene,
+  LongVideoSceneLook,
   LongVideoSeriesDetail,
   LongVideoSeriesState,
   LongVideoShotCastLook,
@@ -403,15 +384,15 @@ import type {
 import LongVideoBriefPanel from '@/components/long-video/LongVideoBriefPanel.vue';
 import LongVideoCastPanel from '@/components/long-video/LongVideoCastPanel.vue';
 import LongVideoScenePanel from '@/components/long-video/LongVideoScenePanel.vue';
+import LongVideoPropPanel from '@/components/long-video/LongVideoPropPanel.vue';
 import LongVideoEditorTabs from '@/components/long-video/LongVideoEditorTabs.vue';
-import LongVideoStepSaveBar from '@/components/long-video/LongVideoStepSaveBar.vue';
 
 import LongVideoStoryboardPanel from '@/components/long-video/LongVideoStoryboardPanel.vue';
 import LongVideoGalleryDrawer from '@/components/long-video/LongVideoGalleryDrawer.vue';
 import LongVideoOutputStrip from '@/components/long-video/LongVideoOutputStrip.vue';
 import LongVideoDeliveryBoard from '@/components/long-video/LongVideoDeliveryBoard.vue';
 import AssetPicker from '@/components/asset/AssetPicker.vue';
-import { useLongVideoProject } from '@/composables/useLongVideoProject';
+import { useLongVideoEpisode } from '@/composables/useLongVideoEpisode';
 import { useLongVideoRegistry } from '@/composables/useLongVideoRegistry';
 import {
   useLongVideoKeyframeCompose,
@@ -427,18 +408,25 @@ import {
   resolveControlAssetId,
 } from '@/composables/useStructuralGuide';
 import { assetIdFromGalleryPath } from '@/utils/copilotHandoff';
+import { waitForJob, waitForJobAsset } from '@/utils/jobWait';
+import { cropIdentitySheet } from '@/utils/longVideoIdentitySheet';
 import { appEvents, openGlobalTaskQueue } from '@/utils/appEvents';
 import {
   appendActiveEnumFields,
   formatResolutionOptionLabel,
+  imageSizeForTarget,
   normalizeParamsDef,
   parseSizeValue,
   VIDEO_INFERENCE_ENUM_KEYS,
 } from '@/utils/registryParamSchema';
 import {
   allocateShotDurations,
+  IDENTITY_PANEL_PIXELS,
+  IDENTITY_SHEET_PIXELS,
+  PROP_REFERENCE_PIXELS,
+  WARDROBE_REFERENCE_PIXELS,
   buildIdentityAnglePrompt,
-  buildIdentityFrontPrompt,
+  buildIdentitySheetPrompt,
   buildWardrobeRefPrompt,
   buildCastVisionBackfillQuestion,
   buildSceneVisionBackfillQuestion,
@@ -460,7 +448,7 @@ import {
   castReferenceScope,
   segmentI2vEndFrameAssetId,
   createEmptyShot,
-  defaultLongVideoProject,
+  defaultLongVideoEpisode,
   effectiveShotChainMode,
   enrichShotsWithSceneLooks,
   mergeParsedShotsWithPrevious,
@@ -471,7 +459,7 @@ import {
   longVideoHasPersistableContent,
   PORTRAIT_NEGATIVE_PROMPT_ZH,
   PORTRAIT_NEGATIVE_PROMPT_EN,
-  projectReferencePixels,
+  sceneReferencePixels,
   SCENE_ENV_NEGATIVE_ZH,
   SCENE_ENV_NEGATIVE_EN,
   keyframeGenerationPrompt,
@@ -480,6 +468,7 @@ import {
   KEYFRAME_CAST_NEGATIVE_EN,
   charactersMissingIdentityFront,
   identityFrontAssetId,
+  patchIdentitySheetPack,
   lookWardrobeRefId,
   looksMissingPortrait,
   looksMissingSceneReference,
@@ -502,7 +491,6 @@ import {
   planGroupGeneration,
   allPendingAnchorKeyframeIndices,
   allPendingSegmentIndices,
-  selectedBeatGroupId,
   insertFaceAnchorIntoGroup,
   resplitBeatGroupRule,
   groupHasFaceAnchor,
@@ -514,7 +502,7 @@ import {
   SEGMENT_DURATION_CHOICES,
   nextShotId,
   numFramesForDurationSec,
-  projectStateForServer,
+  episodeStateForServer,
   removeKeyframeAt,
   removeKeyframeNeedsConfirm,
   shotDurationSec,
@@ -524,7 +512,7 @@ import {
   invalidateStructuredShotForReview,
   markShotStalePreservingTakes,
   pushShotTake,
-} from '@/utils/longVideoProject';
+} from '@/utils/longVideoEpisode';
 import {
   bindEpisodeLookReferences,
 } from '@/utils/longVideoTaskCenter';
@@ -567,6 +555,11 @@ import {
   type EffectiveEpisodeScene,
 } from '@/utils/longVideoEpisodeScenes';
 import {
+  episodeOwnedProps,
+  promotePropToSeries,
+  resolveEffectiveProps,
+} from '@/utils/longVideoEpisodeProps';
+import {
   attachParseRosterToEpisode,
   remapShotsThroughCharacterLinks,
 } from '@/utils/longVideoEpisodeAttach';
@@ -576,26 +569,27 @@ import '@/styles/long-video.css';
 
 const props = defineProps<{
   embedded?: boolean;
-  projectId?: string;
-  /** When embedded under SeriesView, keep episode cast in sync with project roster edits. */
+  episodeId?: string;
+  /** When embedded under SeriesView, keep episode cast in sync with episode roster edits. */
   seriesDetail?: LongVideoSeriesDetail | null;
 }>();
 
 const embedded = computed(() => Boolean(props.embedded));
-const embeddedProjectId = computed(() => String(props.projectId || route.params.projectId || ''));
+const embeddedEpisodeId = computed(() => String(props.episodeId || route.params.episodeId || ''));
 const route = useRoute();
 const router = useRouter();
-const tasksStore = useTasksStore();
 const runConfirmation = useRunConfirmationStore();
+const reparseOpen = ref(false);
+const reparseBusy = ref(false);
+const reparseError = ref('');
 const registryStore = useRegistryStore();
 const systemInfo = inject<Ref<SystemInfo>>('systemInfo', ref({} as SystemInfo));
 const refreshWorkspaceNav = inject<() => void>('lvRefreshWorkspaceNav', () => undefined);
-const longVideoProject = useLongVideoProject();
+const longVideoEpisode = useLongVideoEpisode();
 const {
   profile,
   modelLabel,
   modelParameters,
-  modelHasBerniniRenderer,
   resolutionOptionsForModel,
   pickOutputSizeForModel,
   loadRegistry,
@@ -614,25 +608,13 @@ const briefPanelRef = ref<{
 } | null>(null);
 const pendingRepairPipeline = ref<import('@/types').ScriptPipeline | null>(null);
 const { locale: uiLocale } = useI18n();
-const previewFrameGenerating = ref(false);
-const previewAnimaticAssetId = ref('');
 const { galleryItems, loadGallery } = useStudioGallery('image', { defaultGroupMode: false });
 
 const generating = ref(false);
 const assembleError = ref('');
-const savingProject = ref(false);
+const savingEpisode = ref(false);
 const keyframeGeneratingIndex = ref<number | null>(null);
 const segmentGeneratingIndices = ref<Set<number>>(new Set());
-const segmentGeneratingIndicesList = computed(() => [...segmentGeneratingIndices.value]);
-const segmentGeneratingForSelection = computed(() => {
-  const sel = selection.value;
-  if (sel?.kind !== 'segment' && sel?.kind !== 'clip') return false;
-  return segmentGeneratingIndices.value.has(sel.index);
-});
-
-const segmentModelSupportsR2v = computed(() =>
-  modelHasBerniniRenderer(segmentModelId.value),
-);
 const visualPolishing = ref(false);
 const motionPolishing = ref(false);
 const showKeyframePicker = ref(false);
@@ -654,13 +636,79 @@ const batchGroupGenerating = ref(false);
 const failedGenerationRuns = ref<Array<{ index: number; kind: 'keyframe' | 'segment' }>>([]);
 const castBatchFailures = ref<Array<{ kind: 'front' | 'look'; ci: number; li?: number }>>([]);
 const sceneBatchFailures = ref<Array<{ si: number; li: number }>>([]);
-const galleryPickMode = ref<'keyframe' | 'portrait' | 'scene_ref' | 'identity'>('keyframe');
+const galleryPickMode = ref<'keyframe' | 'portrait' | 'scene_ref' | 'identity' | 'prop_ref'>('keyframe');
+const galleryPickPropId = ref('');
+const propGeneratingKey = ref<string | null>(null);
+const effectiveProps = computed((): LongVideoProp[] => {
+  const registry: LongVideoProp[] = (activeScriptPipeline.value?.entity_registry?.props ?? []).map((row) => ({
+    id: row.element_id, name: row.name, description: row.description,
+    category: row.category, scene_ids: row.scene_ids,
+    reference_asset_id: row.reference_asset_id, holder_character_id: row.holder_character_id, scope: 'episode',
+  } as LongVideoProp));
+  return resolveEffectiveProps(
+    registry,
+    episode.value?.props,
+    matchedSeriesState.value?.props,
+  );
+});
+/** Episode-owned props shown on the props tab; promoted ones live on the episode. */
+const episodeProps = computed(() => episodeOwnedProps(effectiveProps.value));
+// Which sets each prop actually appears in, derived from the approved shot list;
+// a carried prop (sword, token) may span several scenes or none of them.
+const propSceneLabels = computed((): Record<string, string[]> => {
+  const names = new Map(effectiveScenes.value.map((scene) => [scene.id, scene.name.trim() || scene.id]));
+  const out: Record<string, string[]> = {};
+  for (const shot of activeScriptPipeline.value?.shot_list ?? []) {
+    const sceneName = names.get(shot.location_id ?? '');
+    if (!sceneName) continue;
+    for (const propId of shot.prop_ids ?? []) {
+      out[propId] = [...new Set([...(out[propId] ?? []), sceneName])];
+    }
+  }
+  return out;
+});
+function onUpdateProps(next: LongVideoProp[]) {
+  const lv = episode.value;
+  if (!lv) return;
+  // Episode-owned props are edited on the episode page; the episode tab only
+  // owns episode props, so promoting never silently rewrites the series copy.
+  longVideoEpisode.patchEpisode({ props: episodeOwnedProps(next) });
+}
+async function onPromotePropToSeries(propId: string) {
+  const lv = episode.value;
+  const detail = activeSeriesDetail.value;
+  if (!lv?.series_id || !detail || detail.id !== lv.series_id) {
+    toast.warning($tt('video.longVideoPropPromoteNeedSeries'));
+    return;
+  }
+  if (!propId) return;
+  const prop = effectiveProps.value.find((item) => item.id === propId);
+  if (!prop || prop.scope === 'series') return;
+  try {
+    activeSeriesDetail.value = {
+      ...detail,
+      state: promotePropToSeries(detail.state, prop),
+    };
+    longVideoEpisode.patchEpisode({
+      props: (lv.props ?? []).filter((item) => item.id !== propId),
+    });
+    await persistActiveSeries();
+    toast.success($tt('video.longVideoPropPromoteOk'));
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    toast.error($tt('studio.error', { msg }));
+  }
+}
+function onPickPropRef(propId: string) {
+  galleryPickPropId.value = propId;
+  galleryPickMode.value = 'prop_ref';
+  showKeyframePicker.value = true;
+}
 const galleryPickIdentity = ref<{ ci: number; angle: CharacterIdentityAngle } | null>(null);
 const galleryPickPortrait = ref<{ ci: number; li: number } | null>(null);
 const galleryPickSceneRef = ref<{ si: number; li: number } | null>(null);
 const consistencyWarnings = ref<Record<number, string>>({});
 const consistencyChecking = ref(false);
-const contextCollapsed = ref(typeof window !== 'undefined' && window.innerWidth <= 1280);
 const scriptParseError = ref('');
 const scriptParseProgressPhase = ref('');
 const scriptParseProgressMessage = ref('');
@@ -668,28 +716,28 @@ const beatRegeneratingIndex = ref<number | null>(null);
 const isScriptExpanding = ref(false);
 /** Episode cast/scene page always edits episode variants; series masters change via promote. */
 
-const project = computed(() => longVideoProject.project.value);
-const shots = computed(() => project.value?.shots ?? []);
-const selection = computed(() => project.value?.selection ?? null);
+const episode = computed(() => longVideoEpisode.episode.value);
+const shots = computed(() => episode.value?.shots ?? []);
+const selection = computed(() => episode.value?.selection ?? null);
 const editorTab = computed((): LongVideoEditorTab =>
-  project.value?.editor_tab && !['settings', 'artifacts'].includes(project.value.editor_tab) ? project.value.editor_tab : 'script',
+  episode.value?.editor_tab && !['settings', 'artifacts'].includes(episode.value.editor_tab) ? episode.value.editor_tab : 'script',
 );
 
 const matchedSeriesState = computed((): LongVideoSeriesState | null => {
-  const lv = project.value;
+  const lv = episode.value;
   const detail = activeSeriesDetail.value;
   if (!lv?.series_id || !detail || detail.id !== lv.series_id) return null;
   return detail.state ?? null;
 });
 
 const effectiveRoster = computed(() => {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return { characters: [] as LongVideoCharacter[], scenes: [] as LongVideoScene[] };
   return effectiveEpisodeRoster(lv, matchedSeriesState.value);
 });
 
 const effectiveCharacters = computed((): EffectiveEpisodeCharacter[] => {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return [];
   if (lv.series_id && matchedSeriesState.value) {
     return materializeEpisodeCast(
@@ -705,7 +753,7 @@ const effectiveCharacters = computed((): EffectiveEpisodeCharacter[] => {
   }));
 });
 const effectiveScenes = computed((): EffectiveEpisodeScene[] => {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return [];
   if (lv.series_id && matchedSeriesState.value) {
     return materializeEpisodeScenes(
@@ -722,7 +770,7 @@ const effectiveScenes = computed((): EffectiveEpisodeScene[] => {
 });
 
 const effectiveStyleAnchor = computed(() => {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return '';
   if (matchedSeriesState.value) {
     return matchedSeriesState.value.style_anchor ?? lv.style_anchor ?? '';
@@ -731,16 +779,16 @@ const effectiveStyleAnchor = computed(() => {
 });
 
 const workspaceSnapshot = computed(() => {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return null;
   return buildWorkspaceSnapshot(lv, matchedSeriesState.value);
 });
 
 const productionBlockerCodes = computed(() => {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return [];
   const roster = effectiveEpisodeRoster(lv, matchedSeriesState.value);
-  return productionBlockers(projectWithEffectiveRoster(lv), roster);
+  return productionBlockers(episodeWithEffectiveRoster(lv), roster);
 });
 
 const productionBlockerLabels = computed(() =>
@@ -751,51 +799,44 @@ const productionBlockerLabels = computed(() =>
   }),
 );
 
-const batchGenerateBlocked = computed(() =>
-  productionBlockerCodes.value.some((c) =>
-    [
-      'missing_cast_reference',
-      'missing_scene_reference',
-      'missing_keyframe',
-      'reference_r2v_missing_refs',
-      'last_frame_missing_tail',
-      'first_last_missing_end_frame',
-    ].includes(c),
-  ),
-);
-
 const assembleBlocked = computed(() => productionBlockerCodes.value.length > 0);
 
 const deliveryChecklist = computed(() => {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return { ready: false, items: [] as ReturnType<typeof episodeDeliveryChecklist>['items'] };
   const roster = effectiveEpisodeRoster(lv, matchedSeriesState.value);
-  return episodeDeliveryChecklist(projectWithEffectiveRoster(lv), roster);
+  return episodeDeliveryChecklist(episodeWithEffectiveRoster(lv), roster);
 });
 
 const deliveryChecklistItems = computed(() => deliveryChecklist.value.items);
 const deliveryChecklistReady = computed(() => deliveryChecklist.value.ready);
 
-const deliveryStepDone = computed(() => false);
+type EpisodeDeliveryStatus = NonNullable<import('@/utils/longVideoWorkflow').LongVideoWorkflowInput['delivery']>;
+const episodeDeliveryStatus = ref<EpisodeDeliveryStatus | null>(null);
+const deliveryStepDone = computed(() => workflowStage('delivery').status === 'ready');
+
+function onDeliveryStatusChange(status: EpisodeDeliveryStatus) {
+  episodeDeliveryStatus.value = status;
+}
 
 function onRestoreCharacterFromSeries(characterId?: string) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv?.series_id || !characterId) return;
-  longVideoProject.patchProject({
+  longVideoEpisode.patchEpisode({
     cast: clearEpisodeLooksForSeriesRef(lv.cast, characterId),
   });
 }
 
 function onRestoreSceneFromSeries(sceneId?: string) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv?.series_id || !sceneId) return;
-  longVideoProject.patchProject({
+  longVideoEpisode.patchEpisode({
     scene_cast: clearEpisodeLooksForSeriesSceneRef(lv.scene_cast, sceneId),
   });
 }
 
 async function onPromoteCharacterToSeries(characterId: string) {
-  const lv = project.value;
+  const lv = episode.value;
   const detail = activeSeriesDetail.value;
   if (!lv?.series_id || !detail || detail.id !== lv.series_id || !characterId) return;
   const effective = effectiveCharacters.value.find((c) => c.id === characterId);
@@ -808,7 +849,7 @@ async function onPromoteCharacterToSeries(characterId: string) {
       lv.characters,
     );
     activeSeriesDetail.value = { ...detail, state: result.series };
-    longVideoProject.patchProject({
+    longVideoEpisode.patchEpisode({
       cast: result.cast,
       characters: result.characters,
     });
@@ -821,7 +862,7 @@ async function onPromoteCharacterToSeries(characterId: string) {
 }
 
 async function onPromoteCharacterLookToSeries(characterId: string, lookId: string) {
-  const lv = project.value;
+  const lv = episode.value;
   const detail = activeSeriesDetail.value;
   if (!lv?.series_id || !detail || detail.id !== lv.series_id || !characterId || !lookId) return;
   const effective = effectiveCharacters.value.find((c) => c.id === characterId);
@@ -833,7 +874,7 @@ async function onPromoteCharacterLookToSeries(characterId: string, lookId: strin
   try {
     const result = promoteCastLookToSeries(detail.state, characterId, look, lv.cast);
     activeSeriesDetail.value = { ...detail, state: result.series };
-    longVideoProject.patchProject({ cast: result.cast });
+    longVideoEpisode.patchEpisode({ cast: result.cast });
     await persistActiveSeries();
     toast.success($tt('video.longVideoPromoteLookToSeriesOk'));
   } catch (e: unknown) {
@@ -843,7 +884,7 @@ async function onPromoteCharacterLookToSeries(characterId: string, lookId: strin
 }
 
 async function onPromoteSceneToSeries(sceneId: string) {
-  const lv = project.value;
+  const lv = episode.value;
   const detail = activeSeriesDetail.value;
   if (!lv?.series_id || !detail || detail.id !== lv.series_id || !sceneId) return;
   const effective = effectiveScenes.value.find((s) => s.id === sceneId);
@@ -856,7 +897,7 @@ async function onPromoteSceneToSeries(sceneId: string) {
       lv.scenes,
     );
     activeSeriesDetail.value = { ...detail, state: result.series };
-    longVideoProject.patchProject({
+    longVideoEpisode.patchEpisode({
       scene_cast: result.scene_cast,
       scenes: result.scenes,
     });
@@ -869,7 +910,7 @@ async function onPromoteSceneToSeries(sceneId: string) {
 }
 
 async function onPromoteSceneLookToSeries(sceneId: string, lookId: string) {
-  const lv = project.value;
+  const lv = episode.value;
   const detail = activeSeriesDetail.value;
   if (!lv?.series_id || !detail || detail.id !== lv.series_id || !sceneId || !lookId) return;
   const effective = effectiveScenes.value.find((s) => s.id === sceneId);
@@ -881,7 +922,7 @@ async function onPromoteSceneLookToSeries(sceneId: string, lookId: string) {
   try {
     const result = promoteSceneLookToSeries(detail.state, sceneId, look, lv.scene_cast);
     activeSeriesDetail.value = { ...detail, state: result.series };
-    longVideoProject.patchProject({ scene_cast: result.scene_cast });
+    longVideoEpisode.patchEpisode({ scene_cast: result.scene_cast });
     await persistActiveSeries();
     toast.success($tt('video.longVideoPromoteLookToSeriesOk'));
   } catch (e: unknown) {
@@ -890,24 +931,7 @@ async function onPromoteSceneLookToSeries(sceneId: string, lookId: string) {
   }
 }
 
-/** Project snapshot with series-effective cast/scenes for production helpers. */
-function toastProductionBlockers(): boolean {
-  const lv = project.value;
-  if (!lv) return true;
-  const roster = effectiveEpisodeRoster(lv, matchedSeriesState.value);
-  const lvProd = projectWithEffectiveRoster(lv);
-  const codes = productionBlockers(lvProd, roster);
-  if (!codes.length) return false;
-  const labels = codes.slice(0, 4).map((c) => {
-    const key = PRODUCTION_BLOCKER_LABEL_KEYS[c];
-    const t = $tt(key);
-    return t !== key ? t : c;
-  });
-  toast.error($tt('video.longVideoProductionBlocked', { items: labels.join(' · ') }));
-  return true;
-}
-
-function projectWithEffectiveRoster(lv: LongVideoProjectState): LongVideoProjectState {
+function episodeWithEffectiveRoster(lv: LongVideoEpisodeState): LongVideoEpisodeState {
   const snap = workspaceSnapshot.value;
   if (snap) {
     return {
@@ -927,24 +951,25 @@ function projectWithEffectiveRoster(lv: LongVideoProjectState): LongVideoProject
 }
 
 function keyframeContextForShot(shot: LongVideoShotState) {
-  const lv = project.value;
+  const lv = episode.value;
   const snap = workspaceSnapshot.value;
   const base = {
     character_anchor: lv?.character_anchor ?? '',
     characters: snap?.characters ?? lv?.characters ?? [],
     scenes: snap?.scenes ?? lv?.scenes ?? [],
+    props: effectiveProps.value,
     style_anchor: snap?.style_anchor ?? effectiveStyleAnchor.value,
   };
   return keyframePromptContextForShot(shot, base);
 }
 
-function isStillActiveProject(projectId: string | undefined): boolean {
-  return Boolean(projectId) && project.value?.project_id === projectId;
+function isStillActiveEpisode(episodeId: string | undefined): boolean {
+  return Boolean(episodeId) && episode.value?.episode_id === episodeId;
 }
 
 function openScriptReviewTaskCenter() {
-  const seriesId = project.value?.series_id;
-  const projectId = project.value?.project_id;
+  const seriesId = episode.value?.series_id;
+  const episodeId = episode.value?.episode_id;
   if (!seriesId) {
     openGlobalTaskQueue();
     return;
@@ -952,45 +977,45 @@ function openScriptReviewTaskCenter() {
   void router.push({
     name: 'long_video_series',
     params: { seriesId },
-    query: { tab: 'tasks', project: projectId },
+    query: { tab: 'tasks', episode: episodeId },
   });
 }
 
-function withProjectMetadata(meta: Record<string, unknown> = {}): Record<string, unknown> {
-  const pid = project.value?.project_id;
+function withEpisodeMetadata(meta: Record<string, unknown> = {}): Record<string, unknown> {
+  const pid = episode.value?.episode_id;
   if (!pid) return meta;
-  const sid = project.value?.series_id;
+  const sid = episode.value?.series_id;
   return {
     ...meta,
     group_id: pid,
-    long_video_project_id: pid,
-    long_video_project_title: project.value?.title ?? '',
+    long_video_episode_id: pid,
+    long_video_episode_title: episode.value?.title ?? '',
     ...(sid ? { long_video_series_id: sid } : {}),
   };
 }
 
-/** Best-effort save so generated assets get a gallery group via project_id,
+/** Best-effort save so generated assets get a gallery group via episode_id,
  *  and so parse/preview always run against the latest editor script. */
-async function ensureProjectSavedForGeneration(): Promise<void> {
-  const lv = project.value;
+async function ensureEpisodeSavedForGeneration(): Promise<void> {
+  const lv = episode.value;
   if (!lv) return;
-  if (!lv.project_id && !longVideoHasPersistableContent(lv)) return;
-  await persistProjectToServer({ silent: true });
+  if (!lv.episode_id && !longVideoHasPersistableContent(lv)) return;
+  await persistEpisodeToServer({ silent: true });
 }
 
 const scriptText = computed(() => {
-  const lv = project.value;
+  const lv = episode.value;
   return lv ? resolveScriptText(lv) : '';
 });
 
-const projectSynopsis = computed(() => {
-  const lv = project.value;
+const episodeSynopsis = computed(() => {
+  const lv = episode.value;
   if (!lv) return '';
   return lv.chapter_analysis?.synopsis?.trim() || '';
 });
 
 const activeScriptPipeline = computed(() => {
-  const lv = project.value;
+  const lv = episode.value;
   return lv?.script_pipeline ?? null;
 });
 
@@ -999,11 +1024,12 @@ const activeScriptPipeline = computed(() => {
 const blueprintApproved = computed(() => activeScriptPipeline.value?.workflow?.status === 'completed');
 
 const longVideoWorkflow = computed(() => buildLongVideoWorkflow({
-  project: project.value,
+  episode: episode.value,
   characters: effectiveCharacters.value,
   scenes: effectiveScenes.value,
   productionBlockerCount: productionBlockerCodes.value.length,
   mediaGroups: omniMediaBoards.value,
+  delivery: episodeDeliveryStatus.value ?? undefined,
   running: {
     script: pipelineBusy(),
     cast: batchPortraitGenerating.value || portraitGeneratingKey.value != null,
@@ -1018,7 +1044,7 @@ function workflowStage(id: import('@/types').LongVideoEditorTab) {
 }
 
 const scriptStepDone = computed(() => {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return false;
   return Boolean(activeScriptPipeline.value && blueprintApproved.value);
 });
@@ -1036,16 +1062,16 @@ const awaitingBlueprintGate = computed(
 
 /** Hard block shown as error alert (failed parse / critical quality / audit blockers). */
 const scriptParseHardBlocked = computed(() => {
-  const analysis = project.value?.chapter_analysis;
+  const analysis = episode.value?.chapter_analysis;
   if (analysis?.parse_blocked) return true;
-  if (activeScriptPipeline.value?.audit_report?.issues?.some((i) => i.severity === 'blocker' && i.status !== 'resolved')) {
+  if (activeScriptPipeline.value?.audit_report?.issues?.some((i) => i.severity === 'blocker' && i.status !== 'resolved' && i.status !== 'accepted')) {
     return true;
   }
   return (analysis?.quality_issues ?? []).some((i) => i.severity === 'critical');
 });
 
 const scriptParseHardBlockedReason = computed(() => {
-  const analysis = project.value?.chapter_analysis;
+  const analysis = episode.value?.chapter_analysis;
   return analysis?.parse_blocked_reason?.trim()
     || (analysis?.quality_issues ?? []).find((i) => i.severity === 'critical')?.message
     || '';
@@ -1058,27 +1084,15 @@ const storyboardTabBlockedReason = computed(() => {
   return scriptParseHardBlockedReason.value;
 });
 
-const episodeNextStepTab = computed((): LongVideoEditorTab | '' => longVideoWorkflow.value.nextStage ?? '');
-
-const episodeNextStepLabel = computed(() => {
-  const tab = episodeNextStepTab.value;
-  if (awaitingBlueprintGate.value) return $tt('video.longVideoPipeNeedBlueprint');
-  if (!tab) return $tt('video.filmReviewBeforeGenerate');
-  const map: Record<string, string> = {
-    settings: 'video.longVideoEditorTabSettingsDesc',
-    script: 'video.longVideoEditorTabScriptDesc',
-    cast: 'video.longVideoEditorTabCastDesc',
-    scenes: 'video.longVideoEditorTabScenesDesc',
-    storyboard: 'video.longVideoEditorTabStoryboardDesc',
-    delivery: 'video.longVideoEditorTabDeliveryDesc',
-  };
-  return $tt(map[tab] || 'video.filmReviewBeforeGenerate');
-});
-
 const effectiveScriptParseLlmModel = computed(() => matchedSeriesState.value?.script_parse_llm_model ?? '');
 const defaultKeyframeModel = computed(() => matchedSeriesState.value?.keyframe_model ?? profile.value?.keyframe_models[0] ?? 'z-image-turbo');
 const defaultSegmentModel = computed(() => matchedSeriesState.value?.segment_video_model ?? profile.value?.segment_models[0] ?? 'wan-2.2-i2v-14b');
 const segmentDurationOptions = [...SEGMENT_DURATION_CHOICES];
+// Declared before every computed that reads it: an immediate watcher evaluates
+// omniVideoModelRef during setup, so a later declaration would hit the TDZ and
+// abort the whole setup (which also left $tt uninitialized).
+const filmProvidersSettings = ref<FilmSettingsPayload['providers'] | null>(null);
+
 const omniVideoModelRef = computed(() => String(
   matchedSeriesState.value?.segment_video_model
   || filmProvidersSettings.value?.generation_default_model
@@ -1139,7 +1153,7 @@ function onParseProgress(phase: string, message?: string) {
 }
 
 function markParseBlocked(reason: string, incomingIssues: ScriptParseQualityIssue[] = []) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const prev = lv.chapter_analysis ?? {
     synopsis: '',
@@ -1149,7 +1163,7 @@ function markParseBlocked(reason: string, incomingIssues: ScriptParseQualityIssu
     ? incomingIssues
     : [{ code: 'parse_blocked', message: reason, severity: 'critical' as const }];
   const mergedIssues = mergeQualityIssues(prev.quality_issues, structured);
-  setProjectWithChapterSync({
+  setEpisodeWithChapterSync({
     ...lv,
     chapter_analysis: {
       ...prev,
@@ -1161,10 +1175,10 @@ function markParseBlocked(reason: string, incomingIssues: ScriptParseQualityIssu
 }
 
 function clearParseBlocked() {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv?.chapter_analysis?.parse_blocked) return;
   const prev = lv.chapter_analysis;
-  setProjectWithChapterSync({
+  setEpisodeWithChapterSync({
     ...lv,
     chapter_analysis: {
       ...prev,
@@ -1187,7 +1201,7 @@ function onEditorTabChange(tab: LongVideoEditorTab) {
   if (
     activeScriptPipeline.value
     && !blueprintApproved.value
-    && (tab === 'cast' || tab === 'scenes' || tab === 'storyboard')
+    && (tab === 'cast' || tab === 'scenes' || tab === 'props' || tab === 'storyboard')
   ) {
     toast.warning($tt('video.longVideoPipeNeedBlueprint'));
     return;
@@ -1196,7 +1210,7 @@ function onEditorTabChange(tab: LongVideoEditorTab) {
     onStoryboardTabBlocked();
     return;
   }
-  patchProjectField('editor_tab', tab);
+  patchEpisodeField('editor_tab', tab);
 }
 
 function portraitKey(ci: number, li: number): string {
@@ -1237,13 +1251,19 @@ function patchLookWardrobe(
 function patchCharacterIdentity(
   ci: number,
   angle: CharacterIdentityAngle,
-  patch: { asset_id?: string | null; prompt?: string | null },
+  patch: { asset_id?: string | null; prompt?: string | null; source?: CharacterIdentityView['source'] | null },
 ) {
   const base = normalizeCharacterRoster(effectiveCharacters.value);
   const ch = base[ci];
   if (!ch) return;
   const next = base.map((c, i) => (i === ci ? patchIdentityView(c, angle, patch) : c));
   onUpdateCharacters(next);
+}
+
+function patchCharacterSheet(ci: number, sheetAssetId: string, faceAssetId: string, sheetPrompt: string, views: Parameters<typeof patchIdentitySheetPack>[1]['views']) {
+  const base = normalizeCharacterRoster(effectiveCharacters.value);
+  if (!base[ci]) return;
+  onUpdateCharacters(base.map((c, i) => (i === ci ? patchIdentitySheetPack(c, { sheetAssetId, faceAssetId, sheetPrompt, views }) : c)));
 }
 
 function sceneRefKey(si: number, li: number): string {
@@ -1253,7 +1273,7 @@ function sceneRefKey(si: number, li: number): string {
 function patchSceneLookRef(
   si: number,
   li: number,
-  patch: { reference_asset_id?: string; environment_prompt?: string; body?: string; vision_description?: string },
+  patch: { reference_asset_id?: string; body?: string; vision_description?: string },
 ) {
   const base = effectiveScenes.value;
   if (!base[si]?.looks[li]) return;
@@ -1264,9 +1284,6 @@ function patchSceneLookRef(
       looks: sc.looks.map((lk, j) => {
         if (j !== li) return lk;
         const next = { ...lk, ...patch };
-        if ('environment_prompt' in patch && patch.environment_prompt === undefined) {
-          delete next.environment_prompt;
-        }
         if ('vision_description' in patch && patch.vision_description === undefined) {
           delete next.vision_description;
         }
@@ -1278,18 +1295,18 @@ function patchSceneLookRef(
 }
 
 function onUpdateScenes(scenes: LongVideoScene[]) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   if (lv.series_id && activeSeriesDetail.value?.id === lv.series_id) {
     const seriesScenes = activeSeriesDetail.value.state.scenes ?? [];
     const persisted = persistEpisodeSceneEdits(scenes, lv.scene_cast, seriesScenes);
-    longVideoProject.patchProject({
+    longVideoEpisode.patchEpisode({
       scenes: persisted.scenes,
       scene_cast: persisted.scene_cast,
     });
     return;
   }
-  longVideoProject.patchProject({
+  longVideoEpisode.patchEpisode({
     scenes,
     scene_cast: scenes.map((sc) => ({
       scene_id: sc.id,
@@ -1309,13 +1326,53 @@ function patchSceneGrounding(
   onUpdateScenes(scenes);
 }
 
+/**
+ * Mirror a generated scene-look ref onto the series copy. Episode records only
+ * persist episode-owned looks, so a series look's new reference would otherwise
+ * vanish on the next load. Episode-only scenes are ignored (not in the series).
+ */
+function persistSeriesSceneLookRef(
+  sceneId: string,
+  lookId: string,
+  patch: {
+    reference_asset_id?: string;
+    grounding_panorama_asset_id?: string;
+    grounding_depth_asset_id?: string;
+  },
+) {
+  const detail = activeSeriesDetail.value;
+  if (!detail?.state.scenes?.some((sc) => sc.id === sceneId)) return;
+  const scenePatch: Record<string, string> = {};
+  if (patch.grounding_panorama_asset_id) {
+    scenePatch.grounding_panorama_asset_id = patch.grounding_panorama_asset_id;
+  }
+  if (patch.grounding_depth_asset_id) {
+    scenePatch.grounding_depth_asset_id = patch.grounding_depth_asset_id;
+  }
+  const scenes = detail.state.scenes.map((sc) => {
+    if (sc.id !== sceneId) return sc;
+    return {
+      ...sc,
+      ...scenePatch,
+      looks: sc.looks.map((lk) => {
+        if (lk.id !== lookId) return lk;
+        const next = { ...lk };
+        if (patch.reference_asset_id) next.reference_asset_id = patch.reference_asset_id;
+        return next;
+      }),
+    };
+  });
+  activeSeriesDetail.value = { ...detail, state: { ...detail.state, scenes } };
+  scheduleSeriesPersist();
+}
+
 async function onExpandSceneEnv(si: number, li: number) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const sc = effectiveScenes.value[si];
   const look = sc?.looks[li];
   if (!sc || !look) return;
-  const seed = (look.body || look.environment_prompt || '').trim();
+  const seed = (look.body || '').trim();
   if (!seed) {
     toast.warning($tt('video.longVideoSceneEnvExpandNeedBody'));
     return;
@@ -1336,13 +1393,7 @@ async function onExpandSceneEnv(si: number, li: number) {
       })
     ).trim();
     if (!expanded) throw new Error($tt('video.longVideoSceneEnvExpandEmpty'));
-    const wrapped =
-      locale === 'zh'
-        ? (expanded.startsWith('【场景参考】') ? expanded : `【场景参考】纯无人空镜，画面中不出现任何人物或人物服饰。地点：${sc.name}（${look.label}）。环境：${expanded}。`)
-        : (expanded.startsWith('[Set reference]')
-          ? expanded
-          : `[Set reference] Completely unpopulated environment; no people or worn clothing. Location: ${sc.name} (${look.label}). Environment: ${expanded}.`);
-    patchSceneLookRef(si, li, { environment_prompt: wrapped });
+    patchSceneLookRef(si, li, { body: expanded });
     toast.success($tt('video.longVideoSceneEnvExpandDone'));
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -1353,9 +1404,9 @@ async function onExpandSceneEnv(si: number, li: number) {
 }
 
 async function onGenerateSceneRef(si: number, li: number): Promise<boolean> {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return false;
-  const boundProjectId = lv.project_id;
+  const boundEpisodeId = lv.episode_id;
   const sc = effectiveScenes.value[si];
   const look = sc?.looks[li];
   if (!sc || !look) return false;
@@ -1367,18 +1418,20 @@ async function onGenerateSceneRef(si: number, li: number): Promise<boolean> {
     toast.warning($tt('video.longVideoSceneMasterRequired'));
     return false;
   }
+  const facts = scenePromptFacts(sc, look);
   const prompt = master
-    ? buildSceneEnvironmentPrompt(sc, look, effectiveStyleAnchor.value, locale, { useCache: false })
-    : buildSceneVariantPrompt(sc, look, effectiveStyleAnchor.value, locale, { useCache: false });
+    ? buildSceneEnvironmentPrompt(sc, look, effectiveStyleAnchor.value, locale, { facts })
+    : buildSceneVariantPrompt(sc, look, effectiveStyleAnchor.value, locale);
   const model = keyframeModelId.value;
-  const { width, height } = projectReferencePixels(projectOutputSize.value);
   const key = sceneRefKey(si, li);
   const modelParameters = (registryStore.registry?.models?.[model] as Record<string, unknown> | undefined)
     ?.parameters as Record<string, unknown> | undefined;
+  const target = sceneReferencePixels(episodeOutputSize.value);
+  const { width, height } = parseSizeValue(imageSizeForTarget(modelParameters, target)) ?? target;
 
   sceneRefGeneratingKey.value = key;
   try {
-    await ensureProjectSavedForGeneration();
+    await ensureEpisodeSavedForGeneration();
     const genBody: Record<string, unknown> = {
       model,
       mode: master ? 't2i' : 'i2i',
@@ -1388,7 +1441,7 @@ async function onGenerateSceneRef(si: number, li: number): Promise<boolean> {
       n: 1,
       steps: keyframeComposeParams.steps,
       guidance: keyframeComposeParams.guidance,
-      metadata: withProjectMetadata({
+      metadata: withEpisodeMetadata({
         long_video_phase: 'scene_ref',
         scene_id: sc.id,
         scene_look_id: look.id,
@@ -1406,25 +1459,40 @@ async function onGenerateSceneRef(si: number, li: number): Promise<boolean> {
     );
     const submitRes = await api.gen.createImageGeneration(genBody);
     const tid = taskIdFromSubmitResponse(submitRes);
-    if (!tid) throw new Error('no task id');
-    tasksStore.registerPageOwnedStream(tid);
+    if (!tid) throw new Error('no job id');
     const { assetId } = await waitForImageTask(tid);
     if (!assetId) throw new Error('no asset');
-    if (!isStillActiveProject(boundProjectId)) return false;
-    patchSceneLookRef(si, li, { reference_asset_id: assetId, environment_prompt: prompt });
+    if (!isStillActiveEpisode(boundEpisodeId)) return false;
+    patchSceneLookRef(si, li, { reference_asset_id: assetId });
     if (master) {
       patchSceneGrounding(si, { grounding_panorama_asset_id: assetId });
+    }
+    // Series-owned scenes live in the series state; the episode only stores
+    // episode-scoped looks, so write the generated ref back to the series copy
+    // or it would be dropped on reload.
+    persistSeriesSceneLookRef(sc.id, look.id, {
+      reference_asset_id: assetId,
+      grounding_panorama_asset_id: master ? assetId : undefined,
+    });
+    // The generation is asynchronous: persist the backfilled ref immediately so
+    // a reload or tab switch cannot drop it.
+    await persistEpisodeToServer({ silent: true });
+    if (master) {
       try {
         const depth = await api.longVideo.sceneGroundingDepthFromAsset({
           source_asset_id: assetId,
           width,
           height,
         });
-        if (depth.depth_asset_id && isStillActiveProject(boundProjectId)) {
+        if (depth.depth_asset_id && isStillActiveEpisode(boundEpisodeId)) {
           patchSceneGrounding(si, {
             grounding_panorama_asset_id: assetId,
             grounding_depth_asset_id: depth.depth_asset_id,
           });
+          persistSeriesSceneLookRef(sc.id, look.id, {
+            grounding_depth_asset_id: depth.depth_asset_id,
+          });
+          await persistEpisodeToServer({ silent: true });
         }
       } catch {
         /* depth-pro optional; panorama still usable */
@@ -1447,6 +1515,49 @@ async function onGenerateSceneRef(si: number, li: number): Promise<boolean> {
   }
 }
 
+async function onGeneratePropRef(propId: string) {
+  const prop = effectiveProps.value.find((item) => item.id === propId);
+  if (!prop) return;
+  const model = String(episode.value?.portrait_model || episode.value?.keyframe_model || defaultKeyframeModel.value || '').trim();
+  if (!model) {
+    toast.warning($tt('video.selectModel'));
+    return;
+  }
+  const zh = uiLocale.value.startsWith('zh');
+  const description = prop.description?.trim() || (zh ? '按剧情需要的关键道具' : 'Story-critical prop');
+  const modelParameters = (registryStore.registry?.models?.[model] as Record<string, unknown> | undefined)
+    ?.parameters as Record<string, unknown> | undefined;
+  const { width, height } = parseSizeValue(imageSizeForTarget(modelParameters, PROP_REFERENCE_PIXELS))
+    ?? PROP_REFERENCE_PIXELS;
+  propGeneratingKey.value = propId;
+  try {
+    await ensureEpisodeSavedForGeneration();
+    const response = await api.gen.createImageGeneration({
+      model, mode: 't2i', n: 1, size: `${width}x${height}`,
+      prompt: (() => {
+        const style = effectiveStyleAnchor.value.trim();
+        return zh
+          ? `关键道具「${prop.name}」主视图。${description}。单一完整道具，主体居中，结构清楚，中性纯色背景，柔和均匀光线，无人物，无文字，无边框。${style ? `视觉风格：${style}。` : ''}`
+          : `Master view of key prop "${prop.name}". ${description}. One complete prop, centered, clear structure, neutral plain background, soft even lighting, no people, text or border.${style ? ` Visual style: ${style}.` : ''}`;
+      })(),
+      metadata: withEpisodeMetadata({ long_video_phase: 'prop_ref', prop_id: prop.id, prop_ref_role: 'master' }),
+      priority: 'normal',
+    });
+    const taskId = taskIdFromSubmitResponse(response);
+    if (!taskId) throw new Error('no job id');
+    const { assetId } = await waitForImageTask(taskId);
+    if (!assetId) throw new Error('no asset');
+    onUpdateProps(episodeProps.value.map((item) => item.id === propId ? { ...item, reference_asset_id: assetId } : item));
+    await saveEpisode();
+    await loadGallery(true);
+    toast.success(zh ? '道具参考图已生成；未出图的道具仍可直接使用文字描述。' : 'Prop reference saved. Text-only props remain supported.');
+  } catch (e: unknown) {
+    toast.error($tt('studio.genFailed', { msg: e instanceof Error ? e.message : String(e) }));
+  } finally {
+    propGeneratingKey.value = null;
+  }
+}
+
 function onPickSceneRefGallery(si: number, li: number) {
   galleryPickMode.value = 'scene_ref';
   galleryPickSceneRef.value = { si, li };
@@ -1456,7 +1567,6 @@ function onPickSceneRefGallery(si: number, li: number) {
 function onClearSceneRef(si: number, li: number) {
   patchSceneLookRef(si, li, {
     reference_asset_id: undefined,
-    environment_prompt: undefined,
     vision_description: undefined,
   });
 }
@@ -1490,7 +1600,7 @@ async function onVisionBackfillSceneLook(si: number, li: number) {
 }
 
 async function onBatchGenerateSceneRefs() {
-  if (!project.value || batchSceneRefGenerating.value) return;
+  if (!episode.value || batchSceneRefGenerating.value) return;
   const missing = looksMissingSceneReference(effectiveScenes.value);
   if (!missing.length) return;
   batchSceneRefGenerating.value = true;
@@ -1524,20 +1634,17 @@ function identityGenKey(ci: number, angle: CharacterIdentityAngle): string {
   return `id-${ci}-${angle}`;
 }
 
-async function submitCastImageGen(opts: {
+async function submitCastImageGenTask(opts: {
   key: string;
   model: string;
   prompt: string;
   size: string;
   metadata: Record<string, unknown>;
   referenceAssetIds?: string[];
-  boundProjectId: string;
-}): Promise<string | null> {
+}): Promise<string> {
   const locale = resolveLongVideoLocale(uiLocale.value);
   const modelParameters = (registryStore.registry?.models?.[opts.model] as Record<string, unknown> | undefined)
     ?.parameters as Record<string, unknown> | undefined;
-  portraitGeneratingKey.value = opts.key;
-  await ensureProjectSavedForGeneration();
   const genBody: Record<string, unknown> = {
     model: opts.model,
     mode: opts.referenceAssetIds?.length ? 'i2i' : 't2i',
@@ -1547,7 +1654,7 @@ async function submitCastImageGen(opts: {
     n: 1,
     steps: keyframeComposeParams.steps,
     guidance: keyframeComposeParams.guidance,
-    metadata: withProjectMetadata(opts.metadata),
+    metadata: withEpisodeMetadata(opts.metadata),
     priority: 'normal',
   };
   if (opts.referenceAssetIds?.length) {
@@ -1560,42 +1667,63 @@ async function submitCastImageGen(opts: {
   );
   const submitRes = await api.gen.createImageGeneration(genBody);
   const tid = taskIdFromSubmitResponse(submitRes);
-  if (!tid) throw new Error('no task id');
-  tasksStore.registerPageOwnedStream(tid);
+  if (!tid) throw new Error('no job id');
+  return tid;
+}
+
+/** Await one queued cast task and return its first asset id. */
+async function awaitCastImageTask(tid: string, boundEpisodeId: string): Promise<string | null> {
   const taskResult = await waitForImageTask(tid);
   const assetId = taskResult?.assetId;
   if (!assetId) throw new Error('no asset');
-  if (!isStillActiveProject(opts.boundProjectId)) return null;
+  if (!isStillActiveEpisode(boundEpisodeId)) return null;
   return assetId;
 }
 
+async function submitCastImageGen(opts: {
+  key: string;
+  model: string;
+  prompt: string;
+  size: string;
+  metadata: Record<string, unknown>;
+  referenceAssetIds?: string[];
+  boundEpisodeId: string;
+}): Promise<string | null> {
+  portraitGeneratingKey.value = opts.key;
+  await ensureEpisodeSavedForGeneration();
+  const tid = await submitCastImageGenTask(opts);
+  return awaitCastImageTask(tid, opts.boundEpisodeId);
+}
+
 async function onGenerateIdentityFront(ci: number): Promise<boolean> {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return false;
-  const boundProjectId = lv.project_id;
+  const boundEpisodeId = lv.episode_id;
   const chars = normalizeCharacterRoster(effectiveCharacters.value);
   const ch = chars[ci];
   if (!ch) return false;
   const locale = resolveLongVideoLocale(uiLocale.value);
-  const prompt = buildIdentityFrontPrompt(ch, effectiveStyleAnchor.value, locale, { useCache: false });
+  const prompt = buildIdentitySheetPrompt(ch, effectiveStyleAnchor.value, locale);
   const model = keyframeModelId.value;
-  const { width, height } = outputSizePixels.value;
+  const size = `${IDENTITY_SHEET_PIXELS.width}x${IDENTITY_SHEET_PIXELS.height}`;
   const key = identityGenKey(ci, 'front');
   try {
-    const assetId = await submitCastImageGen({
+    const sheetAssetId = await submitCastImageGen({
       key,
       model,
       prompt,
-      size: `${width}x${height}`,
+      size,
       metadata: {
         long_video_phase: 'cast_identity',
         cast_character_id: ch.id,
-        cast_identity_angle: 'front',
+        cast_identity_angle: 'sheet',
       },
-        boundProjectId: boundProjectId ?? '',
+      boundEpisodeId: boundEpisodeId ?? '',
     });
-    if (!assetId) return false;
-    patchCharacterIdentity(ci, 'front', { asset_id: assetId, prompt });
+    if (!sheetAssetId) return false;
+    const pack = await cropIdentitySheet(sheetAssetId);
+    patchCharacterSheet(ci, sheetAssetId, pack.faceAssetId, prompt, pack.views);
+    await persistEpisodeToServer({ silent: true });
     try {
       await loadGallery(true);
     } catch { /* ignore */ }
@@ -1616,9 +1744,10 @@ async function onGenerateIdentityAngle(ci: number, angle: CharacterIdentityAngle
     await onGenerateIdentityFront(ci);
     return;
   }
-  const lv = project.value;
+  if (angle === 'three_quarter' || angle === 'profile') return;
+  const lv = episode.value;
   if (!lv) return;
-  const boundProjectId = lv.project_id;
+  const boundEpisodeId = lv.episode_id;
   const chars = normalizeCharacterRoster(effectiveCharacters.value);
   const ch = chars[ci];
   if (!ch) return;
@@ -1630,24 +1759,27 @@ async function onGenerateIdentityAngle(ci: number, angle: CharacterIdentityAngle
   const locale = resolveLongVideoLocale(uiLocale.value);
   const prompt = buildIdentityAnglePrompt(ch, angle, effectiveStyleAnchor.value, locale);
   const model = keyframeModelId.value;
-  const { width, height } = outputSizePixels.value;
+  const modelParameters = (registryStore.registry?.models?.[model] as Record<string, unknown> | undefined)
+    ?.parameters as Record<string, unknown> | undefined;
+  const size = imageSizeForTarget(modelParameters, IDENTITY_PANEL_PIXELS);
   const key = identityGenKey(ci, angle);
   try {
     const assetId = await submitCastImageGen({
       key,
       model,
       prompt,
-      size: `${width}x${height}`,
+      size,
       metadata: {
         long_video_phase: 'cast_identity',
         cast_character_id: ch.id,
         cast_identity_angle: angle,
       },
       referenceAssetIds: [frontId],
-      boundProjectId: boundProjectId ?? '',
+      boundEpisodeId: boundEpisodeId ?? '',
     });
     if (!assetId) return;
-    patchCharacterIdentity(ci, angle, { asset_id: assetId, prompt });
+    patchCharacterIdentity(ci, angle, { asset_id: assetId, prompt, source: 'generated' });
+    await persistEpisodeToServer({ silent: true });
     try {
       await loadGallery(true);
     } catch { /* ignore */ }
@@ -1671,9 +1803,9 @@ function onClearIdentityView(ci: number, angle: CharacterIdentityAngle) {
 }
 
 async function onGenerateWardrobeRef(ci: number, li: number): Promise<boolean> {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return false;
-  const boundProjectId = lv.project_id;
+  const boundEpisodeId = lv.episode_id;
   const chars = normalizeCharacterRoster(effectiveCharacters.value);
   const ch = chars[ci];
   const look = ch?.looks[li];
@@ -1697,24 +1829,27 @@ async function onGenerateWardrobeRef(ci: number, li: number): Promise<boolean> {
     identityAngleRefs.map((r) => r.angle),
   );
   const model = keyframeModelId.value;
-  const { width, height } = outputSizePixels.value;
+  const modelParameters = (registryStore.registry?.models?.[model] as Record<string, unknown> | undefined)
+    ?.parameters as Record<string, unknown> | undefined;
+  const size = imageSizeForTarget(modelParameters, WARDROBE_REFERENCE_PIXELS);
   const key = portraitKey(ci, li);
   try {
     const assetId = await submitCastImageGen({
       key,
       model,
       prompt,
-      size: `${width}x${height}`,
+      size,
       metadata: {
         long_video_phase: 'cast_wardrobe',
         cast_character_id: ch.id,
         cast_look_id: look.id,
       },
       referenceAssetIds: identityRefs,
-      boundProjectId: boundProjectId ?? '',
+      boundEpisodeId: boundEpisodeId ?? '',
     });
     if (!assetId) return false;
     patchLookWardrobe(ci, li, { wardrobe_ref_asset_id: assetId });
+    await persistEpisodeToServer({ silent: true });
     try {
       await loadGallery(true);
     } catch { /* ignore */ }
@@ -1777,22 +1912,129 @@ async function onVisionBackfillLook(ci: number, li: number) {
 }
 
 async function onBatchGenerateWardrobeRefs() {
-  if (!project.value || batchPortraitGenerating.value) return;
-  const missingFront = charactersMissingIdentityFront(effectiveCharacters.value);
-  const missing = looksMissingPortrait(effectiveCharacters.value);
+  if (!episode.value || batchPortraitGenerating.value) return;
+  const boundEpisodeId = episode.value.episode_id ?? '';
+  const chars = normalizeCharacterRoster(effectiveCharacters.value);
+  const missingFront = charactersMissingIdentityFront(chars);
+  const missing = looksMissingPortrait(chars);
   if (!missing.length && !missingFront.length) return;
-  batchPortraitGenerating.value = true;
+  const model = keyframeModelId.value;
+  if (!model) {
+    toast.warning($tt('video.selectModel'));
+    return;
+  }
+  const locale = resolveLongVideoLocale(uiLocale.value);
+  const modelParameters = (registryStore.registry?.models?.[model] as Record<string, unknown> | undefined)
+    ?.parameters as Record<string, unknown> | undefined;
+  const sheetSize = `${IDENTITY_SHEET_PIXELS.width}x${IDENTITY_SHEET_PIXELS.height}`;
+  const wardrobeSize = imageSizeForTarget(modelParameters, WARDROBE_REFERENCE_PIXELS);
   const failures: Array<{ kind: 'front' | 'look'; ci: number; li?: number }> = [];
+  batchPortraitGenerating.value = true;
   try {
+    await ensureEpisodeSavedForGeneration();
+
+    // Queue every missing identity front in one pass. Make's scheduler owns the
+    // run order; this client only awaits completion and backfills the result.
+    const frontJobs: Array<{ ci: number; tid: string; prompt: string }> = [];
     for (const ci of missingFront) {
-      if (!(await onGenerateIdentityFront(ci))) failures.push({ kind: 'front', ci });
+      const ch = chars[ci];
+      if (!ch) continue;
+      const prompt = buildIdentitySheetPrompt(ch, effectiveStyleAnchor.value, locale);
+      portraitGeneratingKey.value = identityGenKey(ci, 'front');
+      try {
+        const tid = await submitCastImageGenTask({
+          key: identityGenKey(ci, 'front'),
+          model,
+          prompt,
+          size: sheetSize,
+          metadata: {
+            long_video_phase: 'cast_identity',
+            cast_character_id: ch.id,
+            cast_identity_angle: 'sheet',
+          },
+        });
+        frontJobs.push({ ci, tid, prompt });
+      } catch (e: unknown) {
+        failures.push({ kind: 'front', ci });
+        toast.error($tt('studio.genFailed', { msg: e instanceof Error ? e.message : String(e) }));
+      }
     }
-    for (const { characterIndex, lookIndex } of missing) {
-      if (!(await onGenerateWardrobeRef(characterIndex, lookIndex))) failures.push({ kind: 'look', ci: characterIndex, li: lookIndex });
+    for (const job of frontJobs) {
+      try {
+        const sheetAssetId = await awaitCastImageTask(job.tid, boundEpisodeId);
+        if (!sheetAssetId) throw new Error('no sheet asset');
+        const pack = await cropIdentitySheet(sheetAssetId);
+        patchCharacterSheet(job.ci, sheetAssetId, pack.faceAssetId, job.prompt, pack.views);
+      } catch {
+        failures.push({ kind: 'front', ci: job.ci });
+      }
     }
+    if (frontJobs.some((job) => !failures.some((f) => f.kind === 'front' && f.ci === job.ci))) {
+      await persistEpisodeToServer({ silent: true });
+    }
+
+    // Wardrobe refs condition on the freshly backfilled identity fronts. The
+    // sheet pack invalidates old wardrobe refs, so recompute what is missing.
+    const latest = normalizeCharacterRoster(effectiveCharacters.value);
+    const lookJobs: Array<{ ci: number; li: number; tid: string }> = [];
+    for (const { characterIndex: ci, lookIndex: li } of looksMissingPortrait(latest)) {
+      const ch = latest[ci];
+      const look = ch?.looks[li];
+      if (!ch || !look) continue;
+      const identityRefs: { angle: CharacterIdentityAngle; id: string }[] = [];
+      const frontId = identityFrontAssetId(ch);
+      if (frontId) identityRefs.push({ angle: 'front', id: frontId });
+      const tqId = ch.identity_sheet?.views.find((v) => v.angle === 'three_quarter')?.asset_id?.trim();
+      if (tqId) identityRefs.push({ angle: 'three_quarter', id: tqId });
+      if (!identityRefs.length) {
+        failures.push({ kind: 'look', ci, li });
+        continue;
+      }
+      const prompt = buildWardrobeRefPrompt(
+        ch,
+        look,
+        effectiveStyleAnchor.value,
+        locale,
+        identityRefs.map((r) => r.angle),
+      );
+      portraitGeneratingKey.value = portraitKey(ci, li);
+      try {
+        const tid = await submitCastImageGenTask({
+          key: portraitKey(ci, li),
+          model,
+          prompt,
+          size: wardrobeSize,
+          metadata: {
+            long_video_phase: 'cast_wardrobe',
+            cast_character_id: ch.id,
+            cast_look_id: look.id,
+          },
+          referenceAssetIds: identityRefs.map((r) => r.id),
+        });
+        lookJobs.push({ ci, li, tid });
+      } catch (e: unknown) {
+        failures.push({ kind: 'look', ci, li });
+        toast.error($tt('studio.genFailed', { msg: e instanceof Error ? e.message : String(e) }));
+      }
+    }
+    for (const job of lookJobs) {
+      try {
+        const assetId = await awaitCastImageTask(job.tid, boundEpisodeId);
+        if (assetId) patchLookWardrobe(job.ci, job.li, { wardrobe_ref_asset_id: assetId });
+      } catch {
+        failures.push({ kind: 'look', ci: job.ci, li: job.li });
+      }
+    }
+    if (lookJobs.length) await persistEpisodeToServer({ silent: true });
   } finally {
     castBatchFailures.value = failures;
     batchPortraitGenerating.value = false;
+    portraitGeneratingKey.value = null;
+    try {
+      await loadGallery(true);
+    } catch {
+      /* gallery refresh must not fail the batch */
+    }
   }
 }
 
@@ -1815,7 +2057,7 @@ async function onRetryFailedCastRefs() {
 }
 
 async function onCheckConsistency(index: number) {
-  const lv = project.value;
+  const lv = episode.value;
   const shot = lv?.shots[index];
   if (!lv || !shot?.keyframe_asset_id) return;
   const scene = shotCastMatchText(shot);
@@ -1859,6 +2101,19 @@ async function onCheckConsistency(index: number) {
 }
 
 function onGalleryDrawerPick(payload: { path: string }) {
+  if (galleryPickMode.value === 'prop_ref' && galleryPickPropId.value) {
+    const assetId = assetIdFromGalleryPath(payload.path);
+    if (!assetId) {
+      toast.warning($tt('canvas.controlImageAssetRequired'));
+      return;
+    }
+    onUpdateProps(episodeProps.value.map((prop) => prop.id === galleryPickPropId.value ? { ...prop, reference_asset_id: assetId } : prop));
+    galleryPickPropId.value = '';
+    galleryPickMode.value = 'keyframe';
+    showKeyframePicker.value = false;
+    void saveEpisode();
+    return;
+  }
   if (galleryPickMode.value === 'identity' && galleryPickIdentity.value) {
     const assetId = assetIdFromGalleryPath(payload.path);
     if (!assetId) {
@@ -1939,12 +2194,12 @@ function resolveInpaintAssetId(ref: { path: string; assetId?: string } | null): 
 }
 
 function patchShotReference(index: number, assetId: string | undefined) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const shotsNext = lv.shots.map((s, i) =>
     i === index ? { ...s, reference_asset_id: assetId } : s,
   );
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
 }
 
 function onRemoveReference() {
@@ -1986,15 +2241,23 @@ function onAssetPickerPick(payload: { path: string; previewUrl: string }) {
   if (idx != null && assetId) patchShotReference(idx, assetId);
 }
 
-const projectTitle = computed(() => project.value?.title ?? '');
+const episodeTitle = computed(() => episode.value?.title ?? '');
+/** Prefer the authored chapter title; the container title is only the episode number. */
+const episodeDisplayTitle = computed(
+  () => (episode.value?.chapter_title ?? '').trim() || episodeTitle.value,
+);
 
-function effectiveTargetDurationSec(lv: LongVideoProjectState): number {
+function effectiveTargetDurationSec(lv: LongVideoEpisodeState): number {
   if (!lv.shots.length) return lv.target_duration_sec ?? 60;
   const total = lv.shots.reduce((sum, s) => sum + shotDurationSec(s), 0);
   return Math.max(lv.target_duration_sec ?? 60, total);
 }
 
-const segmentModelId = computed(() => matchedSeriesState.value?.segment_video_model ?? defaultSegmentModel.value);
+const segmentModelId = computed(() =>
+  matchedSeriesState.value?.segment_video_model
+  || omniVideoModelRef.value
+  || defaultSegmentModel.value,
+);
 
 const segmentModelLabel = computed(() => modelLabel(segmentModelId.value));
 
@@ -2011,33 +2274,26 @@ const {
 
 const segmentResolutionOptions = computed(() => resolutionOptionsForModel(segmentModelId.value));
 
-/** Resolution is project-scoped; episode inherits series output_size. */
-const projectOutputSize = computed(() => {
+/** Resolution is episode-scoped; episode inherits series output_size. */
+const episodeOutputSize = computed(() => {
   const seriesSize = matchedSeriesState.value?.output_size;
   const saved =
-    project.value?.series_id && seriesSize
+    episode.value?.series_id && seriesSize
       ? seriesSize
-      : project.value?.output_size || seriesSize;
+      : episode.value?.output_size || seriesSize;
   const picked = pickOutputSizeForModel(segmentModelId.value, saved);
   return picked ?? segmentResolutionOptions.value[0]?.value ?? '1280x720';
 });
 
-const effectiveOverlapFrames = computed(() => {
-  if (project.value?.series_id && matchedSeriesState.value) {
-    return matchedSeriesState.value.overlap_frames ?? 4;
-  }
-  return project.value?.overlap_frames ?? 4;
-});
-
 const outputSizePixels = computed(() => {
-  const parsed = parseSizeValue(projectOutputSize.value);
+  const parsed = parseSizeValue(episodeOutputSize.value);
   return parsed ?? { width: 1280, height: 720 };
 });
 
 const outputSizeLabel = computed(() => {
-  const opt = segmentResolutionOptions.value.find((o) => o.value === projectOutputSize.value);
+  const opt = segmentResolutionOptions.value.find((o) => o.value === episodeOutputSize.value);
   if (opt) return formatResolutionOptionLabel(opt);
-  return projectOutputSize.value.replace('x', '×');
+  return episodeOutputSize.value.replace('x', '×');
 });
 
 function scalarDefault(modelId: string, key: string, fallback: number): number {
@@ -2047,16 +2303,16 @@ function scalarDefault(modelId: string, key: string, fallback: number): number {
 }
 
 function syncOutputSizeForSegmentModel(modelId: string) {
-  // Under a series, resolution is project-locked — do not write episode.output_size.
-  if (project.value?.series_id) return;
-  const next = pickOutputSizeForModel(modelId, project.value?.output_size);
-  if (next && next !== project.value?.output_size) {
-    patchProjectField('output_size', next);
+  // Under a series, resolution is episode-locked — do not write episode.output_size.
+  if (episode.value?.series_id) return;
+  const next = pickOutputSizeForModel(modelId, episode.value?.output_size);
+  if (next && next !== episode.value?.output_size) {
+    patchEpisodeField('output_size', next);
   }
 }
 
-function openProjectSettings() {
-  const sid = project.value?.series_id;
+function openEpisodeSettings() {
+  const sid = episode.value?.series_id;
   if (!sid) return;
   void router.push({ name: 'long_video_series', params: { seriesId: sid } });
 }
@@ -2070,7 +2326,7 @@ watch(
 );
 
 watch(
-  projectOutputSize,
+  episodeOutputSize,
   (size) => {
     composeOutputSize.value = size;
   },
@@ -2091,7 +2347,7 @@ function onRemoveInpaintMask() {
 
 const mergeDisabled = computed(() => {
   if (!shots.value.length || generating.value || segmentGeneratingIndices.value.size > 0) return true;
-  // v4 omni delivery: one ingested group take per shot; the server EDL compile
+  // omni delivery: one ingested group take per shot; the server EDL compile
   // + final review are the authority. No per-shot keyframe/segment_ready gate.
   if (blueprintApproved.value) {
     return !shots.value.every((s) => Boolean(s.segment_asset_id));
@@ -2105,11 +2361,11 @@ const segmentReadyCount = computed(() => shots.value.filter((shot) => Boolean(sh
 
 const recentImages = computed(() => galleryItems.value.slice(0, 40) as Array<Record<string, unknown>>);
 
-function patchProjectField<K extends keyof LongVideoProjectState>(key: K, value: LongVideoProjectState[K]) {
-  longVideoProject.patchProject({ [key]: value } as Partial<LongVideoProjectState>);
+function patchEpisodeField<K extends keyof LongVideoEpisodeState>(key: K, value: LongVideoEpisodeState[K]) {
+  longVideoEpisode.patchEpisode({ [key]: value } as Partial<LongVideoEpisodeState>);
 }
 
-function setProjectWithChapterSync(next: LongVideoProjectState) {
+function setEpisodeWithChapterSync(next: LongVideoEpisodeState) {
   const locale: 'zh' | 'en' = uiLocale.value.startsWith('zh') ? 'zh' : 'en';
   const beatTexts = (next.chapter_analysis?.scene_beats ?? []).map((b) => b.beat);
   const characters = normalizeCharacterLookLabels(next.characters ?? [], locale, beatTexts);
@@ -2118,7 +2374,7 @@ function setProjectWithChapterSync(next: LongVideoProjectState) {
     characters.length > 0
       ? syncRosterToCharacterAnchor(characters, style)
       : next.character_anchor;
-  let patched: LongVideoProjectState = {
+  let patched: LongVideoEpisodeState = {
     ...next,
     characters,
     character_anchor: characterAnchor,
@@ -2134,13 +2390,13 @@ function setProjectWithChapterSync(next: LongVideoProjectState) {
       }),
     };
   }
-  longVideoProject.setProject(patched);
+  longVideoEpisode.setEpisode(patched);
 }
 
 function onScriptTextChange(text: string) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
-  longVideoProject.patchProject({ script_text: text });
+  longVideoEpisode.patchEpisode({ script_text: text });
 }
 
 type RunConfirmKind = 'parse' | 'expand' | 'resume' | 'rerun' | 'repair';
@@ -2175,7 +2431,7 @@ const runConfirmActionLabel = computed(() =>
 );
 
 function buildRunPreviewRequest(instruction: string): Record<string, unknown> {
-  const lv = project.value;
+  const lv = episode.value;
   const kind = runConfirmKind.value;
   const stage = runConfirmStage.value;
   // Fresh blueprint parse/re-parse must not seed from this episode's prior pipeline;
@@ -2203,6 +2459,8 @@ function buildRunPreviewRequest(instruction: string): Record<string, unknown> {
     segment_duration_sec: lv?.segment_duration_sec ?? 5,
     max_clip_sec: MAX_SHOT_DURATION_SEC,
     instruction,
+    director_profile_id: directorProfileFor(lv?.episode_id ?? '') || undefined,
+    scene_hints: sceneHintsFor(lv?.episode_id ?? '', scriptText.value),
   };
 }
 
@@ -2227,9 +2485,9 @@ async function previewRunRequest(instruction: string): Promise<import('@/types')
     };
   }
   if (runConfirmKind.value === 'repair' && activeScriptPipeline.value && pendingRepairPayload.value) {
-    if (!project.value?.project_id) throw new Error('repair project must be saved first');
+    if (!episode.value?.episode_id) throw new Error('repair episode must be saved first');
     return api.gen.scriptParseRepairRequestPreview({
-      project_id: project.value.project_id,
+      episode_id: episode.value.episode_id,
       finding_ids: pendingRepairPayload.value.findingIds,
       user_note: instruction || pendingRepairPayload.value.userNote,
     });
@@ -2240,7 +2498,7 @@ async function previewRunRequest(instruction: string): Promise<import('@/types')
 const scriptTargetDurationOptions = [45, 60, 90, 120, 180, 240];
 
 function scriptParseDurationEstimate(targetDurationSec: number, segmentDurationSec: number) {
-  const beats = project.value?.chapter_analysis?.scene_beats ?? [];
+  const beats = episode.value?.chapter_analysis?.scene_beats ?? [];
   const count = Math.max(2, beats.length);
   const total = allocateShotDurations({
     sceneCount: count,
@@ -2252,7 +2510,7 @@ function scriptParseDurationEstimate(targetDurationSec: number, segmentDurationS
 }
 
 function currentScriptParseRunParameters(): ScriptParseRunParameters {
-  const lv = project.value;
+  const lv = episode.value;
   const segmentDurationSec = Math.max(1, lv?.segment_duration_sec ?? 5);
   const targetDurationSec = Math.max(segmentDurationSec, lv?.target_duration_sec ?? 60);
   const targetDurationOptions = Array.from(new Set([...scriptTargetDurationOptions, targetDurationSec])).sort((a, b) => a - b);
@@ -2282,7 +2540,7 @@ function onScriptParseParametersChange(patch: { targetDurationSec?: number; segm
 }
 
 function openRunConfirmation(kind: RunConfirmKind, stage = '') {
-  const seriesId = project.value?.series_id;
+  const seriesId = episode.value?.series_id;
   if (!seriesId) {
     toast.warning($tt('video.longVideoStandaloneRemoved'));
     return;
@@ -2304,11 +2562,6 @@ function openRunConfirmation(kind: RunConfirmKind, stage = '') {
     buildRequest: buildRunPreviewRequest,
     confirm: onRunConfirm,
   });
-  void router.push({
-    name: 'long_video_series',
-    params: { seriesId },
-    query: { tab: 'tasks', confirm: '1', project: project.value?.project_id },
-  });
 }
 
 async function onRunConfirm(instruction: string) {
@@ -2316,11 +2569,11 @@ async function onRunConfirm(instruction: string) {
   const kind = runConfirmKind.value;
   if (kind === 'expand') {
     await executeScriptExpand(instruction);
-    await finalizeProjectRunConfirmation();
+    await finalizeEpisodeRunConfirmation();
     return;
   }
   // Persist local edits so preview/run use the same script as the editor.
-  await persistProjectToServer({ silent: true });
+  await persistEpisodeToServer({ silent: true });
   runConfirmation.close();
   if (kind === 'parse') {
     await runScriptParsePipeline(instruction);
@@ -2331,17 +2584,17 @@ async function onRunConfirm(instruction: string) {
   } else if (kind === 'repair' && pendingRepairPayload.value) {
     await executePipelineRepairPreview(pendingRepairPayload.value, instruction);
   }
-  await finalizeProjectRunConfirmation();
+  await finalizeEpisodeRunConfirmation();
 }
 
-async function finalizeProjectRunConfirmation() {
-  await persistProjectToServer({ silent: true });
-  const seriesId = project.value?.series_id;
-  if (seriesId) appEvents.emit('project-tasks-changed', { seriesId });
+async function finalizeEpisodeRunConfirmation() {
+  await persistEpisodeToServer({ silent: true });
+  const seriesId = episode.value?.series_id;
+  if (seriesId) appEvents.emit('episode-tasks-changed', { seriesId });
 }
 
 async function onScriptExpand() {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const text = scriptText.value.trim();
   if (!text) {
@@ -2370,7 +2623,7 @@ async function executeScriptExpand(instruction = '') {
     });
     const next = expanded.trim();
     if (!next) throw new Error($tt('video.longVideoChapterAnalyzeEmpty'));
-    longVideoProject.patchProject({ script_text: next });
+    longVideoEpisode.patchEpisode({ script_text: next });
     runConfirmation.close();
     toast.success($tt('video.longVideoScriptExpandDone'));
   } catch (e: unknown) {
@@ -2383,14 +2636,39 @@ async function executeScriptExpand(instruction = '') {
   }
 }
 
-async function runBlueprintProjectPipeline(projectId: string, options: import('@/utils/api').ProductionRunOptions): Promise<import('@/utils/api').ScriptParsePipelineResult | null> {
+
+// waitForProductionJob follows a persisted blueprint/reparse job by its task id.
+// The run continues on the server even if this tab closes; on return, the same
+// job id resumes the progress display instead of losing the run.
+async function waitForProductionJob(jobId: string): Promise<void> {
+  const deadline = Date.now() + 21 * 60 * 1000;
+  for (;;) {
+    const job = await api.jobs.get(jobId);
+    const steps = job.steps ?? [];
+    const current = steps.filter((s) => s.status === 'running').map((s) => s.name).join(', ');
+    if (current) {
+      scriptParseProgressMessage.value = uiLocale.value.startsWith('zh')
+        ? `执行中：${current}（任务 ${jobId}）`
+        : `Running: ${current} (job ${jobId})`;
+    }
+    if (job.status === 'completed') return;
+    if (job.status === 'failed') throw new Error(job.error || $tt('video.longVideoChapterAnalyzeFailedGeneric'));
+    if (job.status === 'cancelled') throw new Error($tt('video.longVideoChapterAnalyzeFailedGeneric'));
+    if (Date.now() > deadline) throw new Error($tt('video.longVideoChapterAnalyzeFailedGeneric'));
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+}
+async function runBlueprintEpisodePipeline(episodeId: string, options: import('@/utils/api').ProductionRunOptions): Promise<import('@/utils/api').ScriptParsePipelineResult | null> {
   scriptParseProgressPhase.value = 'story_scenes';
   scriptParseProgressMessage.value = uiLocale.value.startsWith('zh') ? '生成故事包、独立审校并复验' : 'Generating and independently reviewing the story bundle';
   try {
-    await api.production.runBlueprint(projectId, options);
+    const started = await api.production.runBlueprint(episodeId, options);
     scriptParseProgressPhase.value = 'direction_scenes';
-    scriptParseProgressMessage.value = uiLocale.value.startsWith('zh') ? '载入复验后的制作蓝图' : 'Loading the revalidated production blueprint';
-    return await api.gen.scriptParseGetPipeline(projectId);
+    if (started.job_id) {
+      await waitForProductionJob(started.job_id);
+    }
+    scriptParseProgressMessage.value = uiLocale.value.startsWith('zh') ? '载入复验后的剧本制作方案' : 'Loading the revalidated blueprint';
+    return await api.gen.scriptParseGetPipeline(episodeId);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     scriptParseError.value = message;
@@ -2399,20 +2677,62 @@ async function runBlueprintProjectPipeline(projectId: string, options: import('@
   }
 }
 
+async function onReparseConfirm(value: {
+  preserveCharacters: boolean;
+  preserveScenes: boolean;
+  preserveProps: boolean;
+}) {
+  const episodeId = episode.value?.episode_id;
+  if (!episodeId || reparseBusy.value) return;
+  reparseBusy.value = true;
+  reparseError.value = '';
+  try {
+    const reparseStart = await api.production.reparse(episodeId, {
+      // The re-parse always uses the current editor text; there is no "keep the
+      // locked text" option, because re-parsing means re-parsing what you see.
+      preserve_script: false,
+      preserve_characters: value.preserveCharacters,
+      preserve_scenes: value.preserveScenes,
+      preserve_props: value.preserveProps,
+      script_text: scriptText.value,
+      model: effectiveScriptParseLlmModel.value || undefined,
+      locale: uiLocale.value,
+      target_duration_sec: episode.value?.target_duration_sec,
+      preferred_shot_sec: episode.value?.segment_duration_sec,
+      max_shot_sec: 20,
+    });
+    const reparseJobId = reparseStart.job_id;
+    if (reparseJobId) {
+      await waitForProductionJob(reparseJobId);
+    }
+    const result = await api.gen.scriptParseGetPipeline(episodeId);
+    await applyPipelineResult(result, { mergeCharacters: true, applyShots: true });
+    reparseOpen.value = false;
+    toast.success(uiLocale.value.startsWith('zh')
+      ? '重新解析完成，请审核剧本制作方案'
+      : 'Re-parse complete; review the production plan');
+    onEditorTabChange('storyboard');
+  } catch (error) {
+    reparseError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    reparseBusy.value = false;
+  }
+}
+
 async function onApprovePipelineBlueprint() {
-  const projectId = project.value?.project_id;
-  if (!projectId) return;
+  const episodeId = episode.value?.episode_id;
+  if (!episodeId) return;
   pipelineApproving.value = true;
   scriptParseError.value = '';
   try {
-    const review = await api.production.blueprintReview(projectId);
-    await api.production.approveBlueprint(projectId, { version: String(review.version ?? ''), hash: String(review.content_hash ?? ''), approved_by: 'workbench' });
-    const result = await api.gen.scriptParseGetPipeline(projectId);
+    await api.production.blueprintReview(episodeId);
+    await api.production.approveBlueprint(episodeId, { approved_by: 'workbench' });
+    const result = await api.gen.scriptParseGetPipeline(episodeId);
     await applyPipelineResult(result, { mergeCharacters: true, applyShots: true });
     if (result.script_pipeline.episode_exit) {
       await persistApprovedEpisodeExit(result.script_pipeline.episode_exit);
     }
-    toast.success(uiLocale.value.startsWith('zh') ? '制作蓝图已确认，可开始媒体生产' : 'Production blueprint approved; media production is unlocked');
+    toast.success(uiLocale.value.startsWith('zh') ? '剧本制作方案已确认，可开始媒体生产' : 'Production blueprint approved; media production is unlocked');
     onEditorTabChange('storyboard');
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -2430,12 +2750,38 @@ async function onOpenStoryboardShot(shotId: string) {
   onEditorTabChange('storyboard');
 }
 
+const artifactDrawerOpen = ref(false);
+const artifactWorkspace = ref<ArtifactWorkspace | 'all'>('all');
+const artifactFocusId = ref('');
+function openArtifactInventory(tab: LongVideoEditorTab = editorTab.value, artifactId = ''): void {
+  artifactWorkspace.value = ['script', 'cast', 'scenes', 'storyboard', 'delivery'].includes(tab)
+    ? tab as ArtifactWorkspace
+    : 'all';
+  artifactFocusId.value = artifactId;
+  artifactDrawerOpen.value = true;
+}
+function openArtifactWorkspace(workspace: LongVideoEditorTab): void {
+  artifactDrawerOpen.value = false;
+  onEditorTabChange(workspace);
+}
+function openArtifactShot(shotId: string): void {
+  if (!shots.value.some((shot) => shot.id === shotId)) {
+    toast.warning(uiLocale.value.startsWith('zh') ? '当前分镜中未找到此产物关联的镜头。' : 'The shot linked to this artifact is not in the current storyboard.');
+    return;
+  }
+  artifactDrawerOpen.value = false;
+  onOpenStoryboardShot(shotId);
+}
+function openShotArtifact(shotId: string): void {
+  openArtifactInventory('storyboard', shotId);
+}
+
 async function onScriptParse() {
   openRunConfirmation('parse');
 }
 
 /**
- * Standalone projects: write cast/scenes onto the project.
+ * Standalone episodes: write cast/scenes onto the episode.
  * Episode mode: style only onto series — cast/scenes attach via {@link attachParseRosterToEpisode}.
  */
 function commitSharedRoster(opts: {
@@ -2443,8 +2789,8 @@ function commitSharedRoster(opts: {
   scenes: LongVideoScene[];
   style_anchor?: string;
   character_anchor?: string;
-}): Pick<LongVideoProjectState, 'characters' | 'scenes' | 'style_anchor' | 'character_anchor'> {
-  const lv = project.value;
+}): Pick<LongVideoEpisodeState, 'characters' | 'scenes' | 'style_anchor' | 'character_anchor'> {
+  const lv = episode.value;
   if (lv?.series_id && activeSeriesDetail.value?.id === lv.series_id) {
     if (opts.style_anchor !== undefined) {
       const st: LongVideoSeriesState = {
@@ -2474,9 +2820,9 @@ async function attachIncomingRosterToEpisode(
   incomingChars: LongVideoCharacter[],
   incomingScenes: LongVideoScene[],
 ): Promise<{
-  cast: NonNullable<LongVideoProjectState['cast']>;
+  cast: NonNullable<LongVideoEpisodeState['cast']>;
   characters: LongVideoCharacter[];
-  scene_cast: NonNullable<LongVideoProjectState['scene_cast']>;
+  scene_cast: NonNullable<LongVideoEpisodeState['scene_cast']>;
   scenes: LongVideoScene[];
   characterLinks: Record<string, string>;
   sceneLinks: Record<string, string>;
@@ -2492,7 +2838,7 @@ async function attachIncomingRosterToEpisode(
     candidate_names: string[];
   }>;
 }> {
-  const lv = project.value!;
+  const lv = episode.value!;
   const series = matchedSeriesState.value;
   const seriesChars = series?.characters ?? [];
   const seriesScenes = series?.scenes ?? [];
@@ -2568,10 +2914,10 @@ function toastParseAttachSummary(
 }
 
 function onChapterAnalysisChange(value: LongVideoChapterAnalysis | undefined) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   if (!value) {
-    setProjectWithChapterSync({ ...lv, chapter_analysis: value });
+    setEpisodeWithChapterSync({ ...lv, chapter_analysis: value });
     return;
   }
   const nextChars = value.characters?.length ? value.characters : effectiveCharacters.value;
@@ -2582,7 +2928,7 @@ function onChapterAnalysisChange(value: LongVideoChapterAnalysis | undefined) {
     style_anchor: value.style_anchor ?? effectiveStyleAnchor.value,
     character_anchor: value.character_anchor ?? lv.character_anchor,
   });
-  setProjectWithChapterSync({
+  setEpisodeWithChapterSync({
     ...lv,
     chapter_analysis: value,
     ...roster,
@@ -2590,12 +2936,12 @@ function onChapterAnalysisChange(value: LongVideoChapterAnalysis | undefined) {
 }
 
 function onTargetDurationChange(value: number) {
-  patchProjectField('target_duration_sec', value);
+  patchEpisodeField('target_duration_sec', value);
 }
 
 function onSegmentDurationChange(value: number) {
   const sec = Math.max(1, Number(value) || 5);
-  longVideoProject.patchProject({ segment_duration_sec: sec });
+  longVideoEpisode.patchEpisode({ segment_duration_sec: sec });
 }
 
 function storyboardShotsFromResponse(
@@ -2680,7 +3026,7 @@ async function applyPipelineRoster(
   result: import('@/utils/api').ScriptParsePipelineResult,
   opts: { mergeCharacters?: boolean } = {},
 ): Promise<void> {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv || !result.characters?.length) return;
 
   const rosterPatch = hydrateCharacterRoster(
@@ -2695,7 +3041,7 @@ async function applyPipelineRoster(
   const inEpisode = Boolean(lv.series_id && matchedSeriesState.value);
   let displayChars = rosterPatch.characters ?? [];
   let displayScenes = incomingScenes;
-  let episodePatch: Partial<LongVideoProjectState> = {};
+  let episodePatch: Partial<LongVideoEpisodeState> = {};
 
   if (inEpisode) {
     const attached = await attachIncomingRosterToEpisode(displayChars, incomingScenes);
@@ -2745,7 +3091,7 @@ async function applyPipelineRoster(
     });
   }
 
-  setProjectWithChapterSync({
+  setEpisodeWithChapterSync({
     ...lv,
     ...episodePatch,
     chapter_analysis: {
@@ -2761,9 +3107,9 @@ async function applyPipelineRoster(
 function persistPipelineCheckpoint(result: import('@/utils/api').ScriptParsePipelineResult) {
   const pipe = result.script_pipeline;
   if (!pipe) return;
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
-  setProjectWithChapterSync({
+  setEpisodeWithChapterSync({
     ...lv,
     script_pipeline: pipe,
     chapter_analysis: chapterAnalysisFromPipeline(pipe),
@@ -2786,7 +3132,7 @@ async function runScriptParsePipeline(instruction = '') {
   scriptParseError.value = '';
   scriptParseProgressPhase.value = 'source';
 
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const text = scriptText.value.trim();
   if (!text) {
@@ -2795,32 +3141,38 @@ async function runScriptParsePipeline(instruction = '') {
   }
 
   const mergeCharacters = true;
+  isChapterAnalyzing.value = true;
+  try {
+    await ensureEpisodeSavedForGeneration();
+    const episodeId = episode.value?.episode_id ?? lv.episode_id ?? '';
+    const parseModel = effectiveScriptParseLlmModel.value?.trim() || '';
 
-  await ensureProjectSavedForGeneration();
-  const projectId = project.value?.project_id ?? lv.project_id ?? '';
-  const parseModel = effectiveScriptParseLlmModel.value?.trim() || '';
-
-  const pipelineResult = await runBlueprintProjectPipeline(projectId, {
-    model: parseModel,
-    locale: uiLocale.value,
-    target_duration_sec: lv.target_duration_sec,
-    preferred_shot_sec: lv.segment_duration_sec,
-    instruction,
-    script_text: text,
-    title: lv.title,
-  });
-  scriptParseProgressPhase.value = '';
-  scriptParseProgressMessage.value = '';
-  if (!pipelineResult?.script_pipeline) {
-    if (!scriptParseError.value) {
-      scriptParseError.value = $tt('video.longVideoChapterAnalyzeFailedGeneric');
+    const pipelineResult = await runBlueprintEpisodePipeline(episodeId, {
+      model: parseModel,
+      locale: uiLocale.value,
+      target_duration_sec: lv.target_duration_sec,
+      preferred_shot_sec: lv.segment_duration_sec,
+      instruction,
+      script_text: text,
+      title: lv.title,
+      director_profile_id: directorProfileFor(episodeId) || undefined,
+      scene_hints: sceneHintsFor(episodeId, text),
+    });
+    if (!pipelineResult?.script_pipeline) {
+      if (!scriptParseError.value) {
+        scriptParseError.value = $tt('video.longVideoChapterAnalyzeFailedGeneric');
+      }
+      return;
     }
-    return;
-  }
 
-  await applyPipelineResult(pipelineResult, { mergeCharacters, applyShots: true });
-  toast.success($tt('video.longVideoPipeParseOk'));
-  // Stay on script tab for blueprint review — do not auto-jump to cast.
+    await applyPipelineResult(pipelineResult, { mergeCharacters, applyShots: true });
+    toast.success($tt('video.longVideoPipeParseOk'));
+    // Stay on script tab for blueprint review — do not auto-jump to cast.
+  } finally {
+    scriptParseProgressPhase.value = '';
+    scriptParseProgressMessage.value = '';
+    isChapterAnalyzing.value = false;
+  }
 }
 
 async function onResumePipeline() {
@@ -2861,7 +3213,7 @@ async function runRerunPipelineStage(
   const pipe = activeScriptPipeline.value;
   if (!pipe) return false;
   scriptParseProgressPhase.value = payload.stage;
-  const lv = project.value;
+  const lv = episode.value;
   const result = await scriptParseProcess({
     script_text: scriptText.value.trim(),
     title: (lv?.chapter_title || '').trim(),
@@ -2876,7 +3228,7 @@ async function runRerunPipelineStage(
     model: effectiveScriptParseLlmModel.value || undefined,
     locale: uiLocale.value,
     instruction,
-    long_video_project_id: lv?.project_id,
+    long_video_episode_id: lv?.episode_id,
     rerun_stage: payload.stage,
     only_scene_ids: payload.sceneIds ?? (payload.sceneId ? [payload.sceneId] : undefined),
     only_shot_ids: payload.shotId ? [payload.shotId] : undefined,
@@ -2916,14 +3268,36 @@ async function executeRerunPipelineStage(payload: { stage: string; sceneId?: str
   }
 }
 
+/**
+ * Seed the series visual style from the LLM's parse choice once. A style that
+ * is already set on the series is authoritative (the user may have changed it).
+ */
+function applyParsedVisualStyle(result: import('@/utils/api').ScriptParsePipelineResult) {
+  const lv = episode.value;
+  if (!lv?.series_id) return;
+  const id = String(result.script_pipeline?.story_map?.visual_style_id ?? '').trim();
+  if (!id) return;
+  const detail = activeSeriesDetail.value;
+  if (!detail || detail.id !== lv.series_id) return;
+  if (String(detail.state.visual_style_id ?? '').trim()) return;
+  const anchor = String(
+    result.style_anchor || result.script_pipeline?.story_map?.style_anchor || '',
+  ).trim();
+  const state = { ...detail.state, visual_style_id: id };
+  if (anchor) state.style_anchor = anchor;
+  activeSeriesDetail.value = { ...detail, state };
+  scheduleSeriesPersist();
+}
+
 async function applyPipelineResult(
   result: import('@/utils/api').ScriptParsePipelineResult,
   opts: { mergeCharacters?: boolean; applyShots?: boolean } = {},
 ) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
-  if (result.project_state) {
-    applyServerProject({ id: lv.project_id!, title: lv.title ?? '', state: result.project_state }, { silent: true });
+  applyParsedVisualStyle(result);
+  if (result.episode_state) {
+    applyServerEpisode({ id: lv.episode_id!, title: lv.title ?? '', state: result.episode_state }, { silent: true });
     return;
   }
   let pipe = result.script_pipeline;
@@ -2942,7 +3316,7 @@ async function applyPipelineResult(
   if (result.characters?.length) {
     await applyPipelineRoster(result, { mergeCharacters: opts.mergeCharacters ?? true });
   }
-  const base = project.value ?? lv;
+  const base = episode.value ?? lv;
   let nextShots = base.shots;
   if (opts.applyShots && result.shots?.length) {
     let parsed = enrichShotsWithSceneLooks(
@@ -2964,7 +3338,7 @@ async function applyPipelineResult(
     }
     nextShots = mergeParsedShotsWithPrevious(base.shots ?? [], parsed);
   }
-  setProjectWithChapterSync({
+  setEpisodeWithChapterSync({
     ...base,
     script_pipeline: pipe,
     chapter_analysis: {
@@ -2979,16 +3353,16 @@ async function applyPipelineResult(
 
 /**
  * Blueprint approval stores the audited exit contract on the pipeline. If the
- * series-side continuity write was lost (revision race), heal it on project load
+ * series-side continuity write was lost (revision race), heal it on episode load
  * so the next episode still inherits a read-only opening bridge.
  */
 async function backfillEpisodeExitFromPipeline() {
-  const lv = project.value;
+  const lv = episode.value;
   const series = activeSeriesDetail.value;
   const exit = lv?.script_pipeline?.episode_exit;
-  if (!lv?.project_id || !lv.series_id || !series || series.id !== lv.series_id) return;
+  if (!lv?.episode_id || !lv.series_id || !series || series.id !== lv.series_id) return;
   if (!exit?.ending_summary?.trim()) return;
-  if (series.state.episode_continuity?.[lv.project_id]?.exit_state) return;
+  if (series.state.episode_continuity?.[lv.episode_id]?.exit_state) return;
   try {
     await persistApprovedEpisodeExit(exit);
   } catch {
@@ -2996,10 +3370,10 @@ async function backfillEpisodeExitFromPipeline() {
   }
 }
 
-async function persistApprovedEpisodeExit(exit: NonNullable<LongVideoProjectState['episode_exit']>) {  const lv = project.value;
+async function persistApprovedEpisodeExit(exit: NonNullable<LongVideoEpisodeState['episode_exit']>) {  const lv = episode.value;
   const series = activeSeriesDetail.value;
-  if (!lv?.project_id || !lv.series_id || !series) return;
-  const projectId = lv.project_id;
+  if (!lv?.episode_id || !lv.series_id || !series) return;
+  const episodeId = lv.episode_id;
   const sourceID = lv.continuity_bridge?.previous_episode_id;
   const sourceExit = sourceID
     ? series.state.episode_continuity?.[sourceID]?.exit_state?.ending_summary
@@ -3009,30 +3383,17 @@ async function persistApprovedEpisodeExit(exit: NonNullable<LongVideoProjectStat
     ...state,
     episode_continuity: {
       ...(state.episode_continuity ?? {}),
-      [projectId]: {
+      [episodeId]: {
         prev_summary: sourceExit ?? lv.continuity_bridge?.previous_ending_summary ?? lv.opening_from_prev ?? '',
         ending_summary: exit.ending_summary,
         exit_state: exit,
       },
     },
   });
-  let saved: Awaited<ReturnType<typeof api.longVideo.updateSeries>>;
-  try {
-    saved = await api.longVideo.updateSeries(series.id, {
-      title: series.title,
-      state: withExit(series.state),
-    });
-  } catch (e: unknown) {
-    if (!isRevisionConflictError(e)) throw e;
-    // The blueprint approval bumped the series revision server-side; adopt it and
-    // merge this episode's exit into the latest series state so parallel episode
-    // writes are not clobbered.
-    const fresh = await api.longVideo.getSeries(series.id);
-    saved = await api.longVideo.updateSeries(series.id, {
-      title: fresh.title || series.title,
-      state: withExit(defaultSeriesState(fresh.state ?? {})),
-    });
-  }
+  const saved: Awaited<ReturnType<typeof api.longVideo.updateSeries>> = await api.longVideo.updateSeries(series.id, {
+    title: series.title,
+    state: withExit(series.state),
+  });
   activeSeriesDetail.value = {
     ...saved,
     state: defaultSeriesState(saved.state ?? series.state),
@@ -3042,14 +3403,14 @@ async function persistApprovedEpisodeExit(exit: NonNullable<LongVideoProjectStat
 /** Blueprint production edit: the server validates the patch against the locked
  * story, publishes a new immutable shot version and re-opens blueprint review. */
 async function onEditProductionShot(payload: { shot_id: string; patch: Record<string, unknown> }) {
-  const projectId = project.value?.project_id;
-  if (!projectId || !payload?.shot_id || pipelineBusy()) return;
+  const episodeId = episode.value?.episode_id;
+  if (!episodeId || !payload?.shot_id || pipelineBusy()) return;
   scriptParseError.value = '';
   try {
-    const saved = await persistProjectToServer({ silent: true });
-    if (!saved) throw new Error('shot edit project could not be saved');
+    const saved = await persistEpisodeToServer({ silent: true });
+    if (!saved) throw new Error('shot edit episode could not be saved');
     const result = await api.gen.scriptParseEditShot(
-      projectId,
+      episodeId,
       payload.shot_id,
       payload.patch as import('@/types').ShotProductionEditPayload,
     );
@@ -3057,7 +3418,7 @@ async function onEditProductionShot(payload: { shot_id: string; patch: Record<st
       mergeCharacters: true,
       applyShots: Boolean(result.shots?.length),
     });
-    await persistProjectToServer({ silent: true });
+    await persistEpisodeToServer({ silent: true });
     toast.success($tt('video.longVideoPipeShotEditSaved'));
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -3078,11 +3439,11 @@ async function executePipelineRepairPreview(payload: { findingIds: string[]; use
   if (!pipe || !payload.findingIds.length) return;
   pipelineRepairing.value = true;
   try {
-    const saved = await persistProjectToServer({ silent: true });
-    const projectId = project.value?.project_id;
-    if (!saved || !projectId) throw new Error('repair project could not be saved');
+    const saved = await persistEpisodeToServer({ silent: true });
+    const episodeId = episode.value?.episode_id;
+    if (!saved || !episodeId) throw new Error('repair episode could not be saved');
     const result = await api.gen.scriptParseRepairPreview({
-      project_id: projectId,
+      episode_id: episodeId,
       finding_ids: payload.findingIds,
       user_note: instruction || payload.userNote,
       model: effectiveScriptParseLlmModel.value || undefined,
@@ -3103,15 +3464,15 @@ async function executePipelineRepairPreview(payload: { findingIds: string[]; use
 
 async function onPipelineApplyRepair(previewPipe: import('@/types').ScriptPipeline) {
   const pipe = previewPipe || pendingRepairPipeline.value;
-  if (!pipe?.repair_run_id || !project.value?.project_id) return;
+  if (!pipe?.repair_run_id || !episode.value?.episode_id) return;
   pipelineApplyingRepair.value = true;
   try {
-    const result = await api.gen.scriptParseApplyPatches(project.value.project_id, pipe.repair_run_id);
+    const result = await api.gen.scriptParseApplyPatches(episode.value.episode_id, pipe.repair_run_id);
     // Commit the re-opened blueprint review before replacing the storyboard;
     // otherwise stale media can be rendered under a new version.
-    const current = project.value;
-    if (current) longVideoProject.patchProject({ script_pipeline: result.script_pipeline });
-    await persistProjectToServer({ silent: true });
+    const current = episode.value;
+    if (current) longVideoEpisode.patchEpisode({ script_pipeline: result.script_pipeline });
+    await persistEpisodeToServer({ silent: true });
     await applyPipelineResult(result, {
       mergeCharacters: true,
       applyShots: Boolean(result.shots?.length),
@@ -3141,7 +3502,7 @@ async function runExpandPipeline(
   scriptParseError.value = '';
   scriptParseProgressMessage.value = '';
   const pipe = activeScriptPipeline.value;
-  const lv = project.value;
+  const lv = episode.value;
   if (opts.mode === 'beat') beatRegeneratingIndex.value = opts.beatIndex;
   if (!lv || !pipe) {
     scriptParseError.value = $tt('video.longVideoPipeNeedBlueprint');
@@ -3164,14 +3525,14 @@ async function runExpandPipeline(
   }
   scriptParseProgressPhase.value = opts.mode === 'beat' ? 'direction_review' : 'direction_scenes';
 
-  await ensureProjectSavedForGeneration();
+  await ensureEpisodeSavedForGeneration();
   const result = await scriptParseProcess(
     {
       script_text: scriptText.value.trim(),
       title: (lv.chapter_title || '').trim(),
       locale: uiLocale.value,
       model: effectiveScriptParseLlmModel.value || undefined,
-      long_video_project_id: project.value?.project_id ?? lv.project_id,
+      long_video_episode_id: episode.value?.episode_id ?? lv.episode_id,
       existing_pipeline: pipe,
       existing_roster: buildSeriesRosterForParse(
         matchedSeriesState.value?.characters,
@@ -3255,17 +3616,15 @@ async function onCastGoToStoryboard() {
 }
 
 function clearSelection() {
-  longVideoProject.setSelection(null);
+  longVideoEpisode.setSelection(null);
 }
 
 function onSelectSegment(index: number) {
-  longVideoProject.setSelection({ kind: 'segment', index });
+  longVideoEpisode.setSelection({ kind: 'segment', index });
 }
 
 function onSelectBeatGroup(groupId: string) {
-  longVideoProject.setSelection({ kind: 'beat_group', groupId });
-  const idx = shots.value.findIndex((s) => s.segment_group_id === groupId);
-  if (idx >= 0) onSelectSegment(idx);
+  longVideoEpisode.setSelection({ kind: 'beat_group', groupId });
   requestAnimationFrame(() => {
     const el = document.querySelector(`[data-group-id="${CSS.escape(groupId)}"]`);
     el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -3273,7 +3632,7 @@ function onSelectBeatGroup(groupId: string) {
 }
 
 function onUpdateCharacters(characters: LongVideoCharacter[]) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   characters = normalizeCharacterRoster(characters);
   const style = effectiveStyleAnchor.value;
@@ -3281,7 +3640,7 @@ function onUpdateCharacters(characters: LongVideoCharacter[]) {
   if (lv.series_id && activeSeriesDetail.value?.id === lv.series_id) {
     const seriesChars = activeSeriesDetail.value.state.characters ?? [];
     const persisted = persistEpisodeCastEdits(characters, lv.cast, seriesChars);
-    setProjectWithChapterSync({
+    setEpisodeWithChapterSync({
       ...lv,
       characters: persisted.characters,
       cast: persisted.cast,
@@ -3289,7 +3648,7 @@ function onUpdateCharacters(characters: LongVideoCharacter[]) {
     });
     return;
   }
-  setProjectWithChapterSync({
+  setEpisodeWithChapterSync({
     ...lv,
     characters,
     cast: characters.map((ch) => ({
@@ -3302,13 +3661,13 @@ function onUpdateCharacters(characters: LongVideoCharacter[]) {
 }
 
 function onUpdateStyleAnchor(styleAnchor: string) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const character_anchor = syncRosterToCharacterAnchor(effectiveCharacters.value, styleAnchor);
   if (lv.series_id && activeSeriesDetail.value?.id === lv.series_id) {
     const st = { ...activeSeriesDetail.value.state, style_anchor: styleAnchor };
     activeSeriesDetail.value = { ...activeSeriesDetail.value, state: st };
-    setProjectWithChapterSync({
+    setEpisodeWithChapterSync({
       ...lv,
       style_anchor: styleAnchor,
       character_anchor,
@@ -3316,7 +3675,7 @@ function onUpdateStyleAnchor(styleAnchor: string) {
     scheduleSeriesPersist();
     return;
   }
-  setProjectWithChapterSync({
+  setEpisodeWithChapterSync({
     ...lv,
     style_anchor: styleAnchor,
     character_anchor,
@@ -3324,7 +3683,7 @@ function onUpdateStyleAnchor(styleAnchor: string) {
 }
 
 function onUpdateVisual(index: number, value: string) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const scene = value.trim();
   const shotsNext = lv.shots.map((s, i) => {
@@ -3341,11 +3700,11 @@ function onUpdateVisual(index: number, value: string) {
       visual_action: scene,
     });
   });
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
 }
 
 function onUpdateMotion(index: number, value: string) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const motion = value;
   const shotsNext = lv.shots.map((s, i) =>
@@ -3356,21 +3715,21 @@ function onUpdateMotion(index: number, value: string) {
       })
       : s,
   );
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
 }
 
 function onUpdateCastLooks(index: number, castLooks: LongVideoShotCastLook[]) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const shotsNext = lv.shots.map((s, i) => {
     if (i !== index) return s;
     return invalidateShotArtifactsOnBindingChange(s, { ...s, cast_looks: castLooks });
   });
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
 }
 
 function onUpdateSceneLook(index: number, sceneLook: LongVideoShotSceneLook | undefined) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const shotsNext = lv.shots.map((s, i) => {
     if (i !== index) return s;
@@ -3379,21 +3738,21 @@ function onUpdateSceneLook(index: number, sceneLook: LongVideoShotSceneLook | un
     else delete next.scene_look;
     return invalidateShotArtifactsOnBindingChange(s, next);
   });
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
 }
 
 function onUpdateDuration(index: number, value: number) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const sec = Math.max(1, Number(value) || 5);
   const shotsNext = lv.shots.map((s, i) =>
     i === index ? markShotStalePreservingTakes({ ...s, duration_sec: sec }) : s,
   );
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
 }
 
 function onUpdateChainMode(index: number, value: LongVideoChainMode) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const shotsNext = lv.shots.map((s, i) => {
     if (i !== index) return s;
@@ -3401,7 +3760,7 @@ function onUpdateChainMode(index: number, value: LongVideoChainMode) {
     if (stored === s.chain_mode) return s;
     return invalidateSegmentAsset({ ...s, chain_mode: stored });
   });
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
 }
 
 function shotExpandCastLooksText(shot: (typeof shots.value)[number]): string {
@@ -3438,12 +3797,12 @@ function shotExpandBeatContext(shot: (typeof shots.value)[number]) {
   const flat =
     fromPipe.length > 0
       ? fromPipe
-      : flattenExpandBeatsFromChapter(project.value?.chapter_analysis?.scene_beats);
+      : flattenExpandBeatsFromChapter(episode.value?.chapter_analysis?.scene_beats);
   return resolveExpandBeatsAround(flat, shot.narrative_beat_index);
 }
 
 async function onPolishMotion(index: number) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const shot = lv.shots[index];
   if (!shot) return;
@@ -3487,7 +3846,7 @@ async function onPolishMotion(index: number) {
 }
 
 async function onPolishVisual(index: number) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const shot = lv.shots[index];
   const prompt = shot ? shotKeyframeText(shot) : '';
@@ -3522,22 +3881,22 @@ async function onPolishVisual(index: number) {
 }
 
 function openFinalInGallery() {
-  const id = project.value?.final_asset_id;
+  const id = episode.value?.final_asset_id;
   if (!id) return;
   window.open(`/api/assets/${encodeURIComponent(id)}/file`, '_blank', 'noopener,noreferrer');
 }
 
 function onAddKeyframe() {
   const lv =
-    project.value ||
-    defaultLongVideoProject({
+    episode.value ||
+    defaultLongVideoEpisode({
       keyframe_model: defaultKeyframeModel.value,
       segment_video_model: defaultSegmentModel.value,
-      title: projectTitle.value,
+      title: episodeTitle.value,
     });
   const id = nextShotId(lv.shots);
   const shotsNext = [...lv.shots, createEmptyShot(lv.shots.length, id)];
-  longVideoProject.setProject({
+  longVideoEpisode.setEpisode({
     ...lv,
     shots: shotsNext,
     selection: { kind: 'segment', index: shotsNext.length - 1 },
@@ -3545,11 +3904,11 @@ function onAddKeyframe() {
 }
 
 function onInsertKeyframeBefore(index: number) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const id = nextShotId(lv.shots);
   const { shots: shotsNext, newIndex } = insertKeyframeBefore(lv.shots, index, id);
-  longVideoProject.setProject({
+  longVideoEpisode.setEpisode({
     ...lv,
     shots: shotsNext,
     selection: { kind: 'segment', index: newIndex },
@@ -3557,11 +3916,11 @@ function onInsertKeyframeBefore(index: number) {
 }
 
 function onInsertKeyframeAfter(index: number) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const id = nextShotId(lv.shots);
   const { shots: shotsNext, newIndex } = insertKeyframeAfter(lv.shots, index, id);
-  longVideoProject.setProject({
+  longVideoEpisode.setEpisode({
     ...lv,
     shots: shotsNext,
     selection: { kind: 'segment', index: newIndex },
@@ -3569,7 +3928,7 @@ function onInsertKeyframeAfter(index: number) {
 }
 
 async function onRemoveKeyframe(index: number) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   if (lv.shots.length <= MIN_LONG_VIDEO_KEYFRAMES) {
     toast.warning($tt('video.longVideoRemoveKeyframeMin'));
@@ -3602,7 +3961,7 @@ async function onRemoveKeyframe(index: number) {
 
   const result = removeKeyframeAt(lv.shots, index);
   if (!result) return;
-  longVideoProject.setProject({
+  longVideoEpisode.setEpisode({
     ...lv,
     shots: result.shots,
     selection: result.selection,
@@ -3610,16 +3969,16 @@ async function onRemoveKeyframe(index: number) {
 }
 
 function onClearKeyframe(index: number) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const shotsNext = lv.shots.map((s, i) =>
     i === index ? { ...s, keyframe_asset_id: undefined, status: 'draft' as const } : s,
   );
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
 }
 
 function onClearSegment(index: number) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const shotsNext = lv.shots.map((s, i) => {
     if (i !== index) return s;
@@ -3629,7 +3988,7 @@ function onClearSegment(index: number) {
     }
     return next;
   });
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
 }
 
 function onPickKeyframeGallery(index: number) {
@@ -3644,7 +4003,7 @@ function onKeyframeAssetPick(payload: { path: string }) {
   if (index == null) return;
   const assetId = assetIdFromGalleryPath(payload.path);
   if (!assetId) return;
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const shotsNext = lv.shots.map((s, i) =>
     i === index
@@ -3656,14 +4015,14 @@ function onKeyframeAssetPick(payload: { path: string }) {
         })
       : s,
   );
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
 }
 
 function markShotGenerationError(index: number, message: string) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv?.shots[index]) return;
   const shotsNext = lv.shots.map((shot, i) => i === index ? { ...shot, status: 'failed' as const, error: message } : shot);
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
 }
 
 function clearFailedGenerationRun(index: number, kind: 'keyframe' | 'segment') {
@@ -3671,7 +4030,7 @@ function clearFailedGenerationRun(index: number, kind: 'keyframe' | 'segment') {
 }
 
 function clearShotGenerationError(index: number) {
-  const lv = project.value;
+  const lv = episode.value;
   const shot = lv?.shots[index];
   if (!lv || !shot?.error) return;
   const shotsNext = lv.shots.map((row, i) => i === index ? {
@@ -3679,34 +4038,16 @@ function clearShotGenerationError(index: number) {
     status: row.segment_asset_id ? 'segment_ready' as const : row.keyframe_asset_id ? 'keyframe_ready' as const : 'draft' as const,
     error: undefined,
   } : row);
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
 }
 
-function waitForImageTask(tid: string): Promise<{ assetId: string | null }> {
-  return new Promise((resolve, reject) => {
-    let assetId: string | null = null;
-    api.gen.streamMediaTask(tid, {
-      onResult: (resultData: unknown) => {
-        const data = resultData as { asset_ids?: string[] };
-        const ids = data?.asset_ids || [];
-        if (ids.length > 0) assetId = ids[0];
-      },
-      onDone: (doneData: unknown) => {
-        tasksStore.unregisterPageOwnedStream(tid);
-        const data = doneData as { status: string };
-        if (data.status === 'completed') resolve({ assetId });
-        else reject(new Error('keyframe generation failed'));
-      },
-      onError: () => {
-        tasksStore.unregisterPageOwnedStream(tid);
-        reject(new Error('connection lost'));
-      },
-    });
-  });
+function waitForImageTask(jobId: string): Promise<{ assetId: string | null }> {
+  // Job state is server-owned; the reconciler ingests + projects the asset.
+  return waitForJobAsset(jobId);
 }
 
 async function onGenerateKeyframe(index: number): Promise<boolean> {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return false;
   const shot = lv.shots[index];
   const keyframeText = shotKeyframeText(shot);
@@ -3743,6 +4084,9 @@ async function onGenerateKeyframe(index: number): Promise<boolean> {
     castScope,
     shot.scene_look,
     scenes,
+    effectiveProps.value,
+    shot.prop_ids ?? [],
+    { shotSize: shot.shot_size, visibility: shot.first_frame_visibility },
   );
   const keyframeModelRow = registryStore.registry?.models?.[keyframeModelId.value] as
     | Record<string, unknown>
@@ -3791,7 +4135,7 @@ async function onGenerateKeyframe(index: number): Promise<boolean> {
     .filter(Boolean)
     .join(', ');
 
-  const meta = withProjectMetadata({
+  const meta = withEpisodeMetadata({
     long_video_shot_id: shot.id,
     long_video_phase: 'keyframe',
   });
@@ -3828,7 +4172,12 @@ async function onGenerateKeyframe(index: number): Promise<boolean> {
   };
 
   const seedNum = p.seed ? parseInt(String(p.seed), 10) : null;
-  const { width, height } = outputSizePixels.value;
+  const targetPixels = outputSizePixels.value;
+  const keyframeSize = imageSizeForTarget(
+    keyframeModelConfig.value?.parameters as Record<string, unknown> | undefined,
+    targetPixels,
+  );
+  const { width, height } = parseSizeValue(keyframeSize) ?? targetPixels;
   const t2iPrompt = keyframeGenerationPrompt(keyframeText, keyframeContextForShot(shot), {
     referenceBindings: orderBindingsByAssetIds(refBindings, castRefIds),
   });
@@ -3836,7 +4185,7 @@ async function onGenerateKeyframe(index: number): Promise<boolean> {
   clearShotGenerationError(index);
   keyframeGeneratingIndex.value = index;
   try {
-    await ensureProjectSavedForGeneration();
+    await ensureEpisodeSavedForGeneration();
     const inference: Record<string, unknown> = {
       mode: castRefIds.length ? 'i2i' : 't2i',
       size: `${width}x${height}`,
@@ -3855,7 +4204,7 @@ async function onGenerateKeyframe(index: number): Promise<boolean> {
       p as Record<string, unknown>,
       keyframeModelConfig.value?.parameters as Record<string, unknown> | undefined,
     );
-    // v4: keyframe T2I/I2I stays per-shot; the legacy render-plan staging wrapper is gone.
+    // : keyframe T2I/I2I stays per-shot; the legacy render-plan staging wrapper is gone.
     const genBody: Record<string, unknown> = {
       model: modelStr,
       prompt: t2iPrompt,
@@ -3866,11 +4215,10 @@ async function onGenerateKeyframe(index: number): Promise<boolean> {
     const submitRes = await api.gen.createImageGeneration(genBody);
 
     const tid = taskIdFromSubmitResponse(submitRes);
-    if (!tid) throw new Error('no task id');
-    tasksStore.registerPageOwnedStream(tid);
+    if (!tid) throw new Error('no job id');
     const { assetId } = await waitForImageTask(tid);
     if (!assetId) throw new Error('no asset');
-    const latest = project.value ?? lv;
+    const latest = episode.value ?? lv;
     const shotsNext = latest.shots.map((s, i) =>
       i === index
         ? pushShotTake(s, {
@@ -3885,7 +4233,7 @@ async function onGenerateKeyframe(index: number): Promise<boolean> {
           })
         : s,
     );
-    longVideoProject.setProject({ ...latest, shots: shotsNext });
+    longVideoEpisode.setEpisode({ ...latest, shots: shotsNext });
     const nextWarnings = { ...consistencyWarnings.value };
     delete nextWarnings[index];
     consistencyWarnings.value = nextWarnings;
@@ -3922,7 +4270,7 @@ function unmarkSegmentPending(index: number) {
 }
 
 function applySegmentGenerationResult(index: number, shotId: string, assetId: string) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv?.shots[index] || lv.shots[index].id !== shotId) return;
   const shotsNext = lv.shots.map((s, i) =>
     i === index
@@ -3936,7 +4284,7 @@ function applySegmentGenerationResult(index: number, shotId: string, assetId: st
         })
       : s,
   );
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
   clearFailedGenerationRun(index, 'segment');
   void extractAndBindPrevTailFrame(index, shotId, assetId);
 }
@@ -3951,7 +4299,7 @@ async function extractAndBindPrevTailFrame(
     const frame = await api.gen.extractLastFrame(segmentAssetId);
     const frameId = String((frame as { id?: string }).id || '').trim();
     if (!frameId) return;
-    const lv = project.value;
+    const lv = episode.value;
     if (!lv?.shots[index] || lv.shots[index].id !== shotId) return;
     const shotsNext = lv.shots.map((s, i) => {
       if (i === index) {
@@ -3969,80 +4317,20 @@ async function extractAndBindPrevTailFrame(
       }
       return s;
     });
-    longVideoProject.setProject({ ...lv, shots: shotsNext });
+    longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     toast.warning($tt('video.longVideoTailFrameExtractFailed', { msg }));
   }
 }
 
-// ---- v4 ShotGroup media execution (the only video path; no per-shot slots) ----
+// ---- ShotGroup media execution (the only video path; no per-shot slots) ----
 
-const filmProvidersSettings = ref<FilmSettingsPayload['providers'] | null>(null);
 async function ensureFilmProviders(): Promise<FilmSettingsPayload['providers']> {
   if (filmProvidersSettings.value) return filmProvidersSettings.value;
   const settings = await api.settings.getFilmSettings();
   filmProvidersSettings.value = settings.providers;
   return settings.providers;
-}
-
-/** Resolve the verified capability row for a profile_id/model_id ref. Fail loud. */
-function omniCapabilityForRef(providers: FilmSettingsPayload['providers'], modelRef: string): OmniCapability {
-  const bare = modelRef.includes('/') ? modelRef.slice(modelRef.indexOf('/') + 1) : modelRef;
-  const row = providers.video_model_params?.[bare];
-  if (!row) {
-    throw new Error(`model ${bare} has no verified v4 capability row; configure providers.video_model_params (Wan 3.0 / LTX 2.5 / MiniMax H3)`);
-  }
-  const capability: OmniCapability = {
-    model_id: bare,
-    omni_multishot: Boolean(row.omni_multishot),
-    reference_group: Boolean(row.reference_group),
-    audio_driven: Boolean(row.audio_driven),
-    native_audio: Boolean(row.native_audio),
-    reference_image: Boolean(row.reference_image),
-    reference_video: Boolean(row.reference_video),
-    reference_audio: Boolean(row.reference_audio),
-    keyframed_shot: Boolean(row.keyframed_shot),
-    first_frame: Boolean(row.first_frame),
-    last_frame: Boolean(row.last_frame),
-    video_extend: Boolean(row.video_extend),
-    max_group_duration: Number(row.max_group_duration ?? 0),
-    min_group_duration: row.min_group_duration,
-    max_references: Number(row.max_references ?? 0),
-    supported_resolutions: row.supported_resolutions,
-    fps: row.fps,
-  };
-  const err = validateOmniCapability(capability);
-  if (err) throw new Error(err);
-  return capability;
-}
-
-/** Deterministic grouping preview mirroring the server's BuildShotGroups. */
-function omniShotInputs(lv: LongVideoProjectState): OmniShotInput[] {
-  const lvProd = projectWithEffectiveRoster(lv);
-  const chars = lvProd.characters ?? [];
-  const scenes = lvProd.scenes ?? [];
-  return lvProd.shots.map((shot, index) => {
-    const sceneId = shot.scene_look?.scene_id || `S${String(index + 1).padStart(2, '0')}`;
-    const locationLook = shot.scene_look?.look_id || '';
-    // Mirror BuildShotGroups continuity: scene + location look. Cast looks are
-    // carried as the group's reference union, never as a grouping boundary.
-    const refs: string[] = [];
-    for (const b of shot.cast_looks ?? []) {
-      const look = chars.find((c) => c.id === b.character_id)?.looks.find((l) => l.id === b.look_id);
-      if (look?.wardrobe_ref_asset_id) refs.push(look.wardrobe_ref_asset_id);
-    }
-    const sceneLook = scenes.find((s) => s.id === sceneId)?.looks.find((l) => l.id === locationLook);
-    if (sceneLook?.reference_asset_id) refs.push(sceneLook.reference_asset_id);
-    return {
-      shot_ref: shot.id,
-      scene_ref: sceneId,
-      duration_sec: shotDurationSec(shot),
-      continuity_key: `${sceneId}|${sceneId}:${locationLook}`,
-      needs_audio_track: shot.audio_plan?.mode === 'post_tts_lipsync_pending',
-      reference_asset_refs: [...new Set(refs)],
-    };
-  });
 }
 
 // Read-only server compile shown in the storyboard so the operator sees the
@@ -4055,7 +4343,7 @@ const acceptingTakeId = ref('');
 /** Production snapshot state (animatic / music bed) — server-authoritative. */
 const productionState = ref<Record<string, unknown> | null>(null);
 async function refreshProductionState() {
-  const episodeId = project.value?.project_id;
+  const episodeId = episode.value?.episode_id;
   if (!episodeId || !blueprintApproved.value) { productionState.value = null; return; }
   try {
     const snapshot = await api.production.get(episodeId);
@@ -4064,9 +4352,6 @@ async function refreshProductionState() {
     productionState.value = null;
   }
 }
-const episodeAnimaticAssetId = computed(() =>
-  previewAnimaticAssetId.value || String(productionState.value?.animatic_asset_id ?? ''),
-);
 
 /** Direction-layer BGM suggestions for the delivery music-bed selector. */
 const shotMusicNotes = computed(() =>
@@ -4076,16 +4361,81 @@ const shotMusicNotes = computed(() =>
   }),
 );
 
+async function onCastVoicePreset(payload: {
+  characterId: string;
+  presetId: string;
+  description: string;
+}) {
+  const patch = {
+    voice_preset_id: payload.presetId,
+    voice_description: payload.description,
+  };
+  const selected = effectiveCharacters.value.find((character) => character.id === payload.characterId);
+  if (selected?.source === 'series' && activeSeriesDetail.value) {
+    const detail = activeSeriesDetail.value;
+    const characters = (detail.state.characters ?? []).map((character) =>
+      character.id === payload.characterId ? { ...character, ...patch } : character,
+    );
+    activeSeriesDetail.value = { ...detail, state: { ...detail.state, characters } };
+    await persistActiveSeries();
+    return;
+  }
+  onUpdateCharacters(normalizeCharacterRoster(effectiveCharacters.value).map((character) =>
+    character.id === payload.characterId ? { ...character, ...patch } : character,
+  ));
+}
+
+async function onCastVoiceBind(payload: {
+  characterId: string;
+  voiceId: string;
+  modelRef: string;
+  vendorVoiceId: string;
+  timbre: string;
+  voiceLabel: string;
+  voiceDescription: string;
+  voicePresetId?: string;
+  voiceSampleAssetId?: string;
+  voiceSampleText?: string;
+  voiceSampleDurationSec?: number;
+}) {
+  const patch = {
+    voice_id: payload.voiceId,
+    voice_preset_id: payload.voicePresetId,
+    voice_model_ref: payload.modelRef,
+    voice_vendor_id: payload.vendorVoiceId,
+    voice_timbre: payload.timbre,
+    voice_label: payload.voiceLabel,
+    voice_description: payload.voiceDescription,
+    voice_sample_asset_id: payload.voiceSampleAssetId,
+    voice_sample_text: payload.voiceSampleText,
+    voice_sample_duration_sec: payload.voiceSampleDurationSec,
+  };
+  const selected = effectiveCharacters.value.find((character) => character.id === payload.characterId);
+  if (selected?.source === 'series' && activeSeriesDetail.value) {
+    const detail = activeSeriesDetail.value;
+    const characters = (detail.state.characters ?? []).map((character) =>
+      character.id === payload.characterId ? { ...character, ...patch } : character,
+    );
+    activeSeriesDetail.value = { ...detail, state: { ...detail.state, characters } };
+    await persistActiveSeries();
+    return;
+  }
+  const characters = normalizeCharacterRoster(effectiveCharacters.value).map((character) =>
+    character.id === payload.characterId ? { ...character, ...patch } : character,
+  );
+  onUpdateCharacters(characters);
+}
+
 async function onCastVoiceBound() {
-  const episodeId = project.value?.project_id;
-  if (episodeId) await loadSavedProject(episodeId, { silent: true });
+  const episodeId = episode.value?.episode_id;
+  if (episodeId) await loadSavedEpisode(episodeId, { silent: true });
 }
 const selectedMediaBoard = computed(() => {
   const preview = omniPreviewForSelection.value;
   return preview ? omniMediaBoards.value.find((board) => board.group_id === preview.group_id) ?? null : null;
 });
 async function refreshMediaCandidates() {
-  const episodeId = project.value?.project_id;
+  const episodeId = episode.value?.episode_id;
   if (!episodeId || !blueprintApproved.value) { omniMediaBoards.value = []; return; }
   try {
     const result = await api.production.mediaCandidates(episodeId);
@@ -4096,7 +4446,7 @@ async function refreshMediaCandidates() {
 }
 async function onAcceptGroupTake(takeId: string) {
   const board = selectedMediaBoard.value;
-  const episodeId = project.value?.project_id;
+  const episodeId = episode.value?.episode_id;
   if (!board || !episodeId || acceptingTakeId.value) return;
   acceptingTakeId.value = takeId;
   try {
@@ -4109,8 +4459,8 @@ async function onAcceptGroupTake(takeId: string) {
 let omniPreviewToken = 0;
 
 async function refreshOmniGroupPreviews() {
-  const lv = project.value;
-  if (!lv?.project_id || !blueprintApproved.value) {
+  const lv = episode.value;
+  if (!lv?.episode_id || !blueprintApproved.value) {
     omniGroupPreviews.value = [];
     omniPreviewError.value = '';
     return;
@@ -4130,7 +4480,28 @@ async function refreshOmniGroupPreviews() {
       omniGroupPreviews.value = [];
       return;
     }
-    const { groups } = await api.production.mediaPreview(lv.project_id, { model_profile: modelRef });
+    // Compile reads reference images from the episode's production bindings,
+    // not from the editor state. Sync look/scene/prop inputs first so a newly
+    // generated reference is part of this preview instead of a stale text-only
+    // group that the model may not be able to execute.
+    try {
+      await bindEpisodeLookReferences(
+        lv.episode_id,
+        effectiveCharacters.value,
+        effectiveScenes.value,
+        activeScriptPipeline.value,
+        effectiveProps.value,
+      );
+    } catch (e: unknown) {
+      omniPreviewError.value = e instanceof Error ? e.message : String(e);
+      return;
+    }
+    if (token !== omniPreviewToken) return;
+    const { groups } = await api.production.mediaPreview(lv.episode_id, {
+      model_profile: modelRef,
+      style_anchor: effectiveStyleAnchor.value,
+      output_size: episodeOutputSize.value,
+    });
     if (token !== omniPreviewToken) return;
     omniGroupPreviews.value = groups;
     omniPreviewError.value = '';
@@ -4144,38 +4515,205 @@ async function refreshOmniGroupPreviews() {
 const omniPreviewForSelection = computed<MediaGroupPreview | null>(() => {
   if (!blueprintApproved.value || !omniGroupPreviews.value.length) return null;
   const sel = selection.value;
-  if (!sel || sel.kind !== 'segment') return null;
+  if (!sel) return null;
+  if (sel.kind === 'beat_group') {
+    return omniGroupPreviews.value.find((group) => group.group_id === sel.groupId) ?? null;
+  }
+  if (sel.kind !== 'segment' && sel.kind !== 'clip') return null;
   const shotId = shots.value[sel.index]?.id;
   if (!shotId) return null;
   return omniGroupPreviews.value.find((g) => g.shot_ids.includes(shotId)) ?? null;
 });
 
 watch(
-  [() => project.value?.project_id, blueprintApproved, () => editorTab.value],
+  [() => episode.value?.episode_id, blueprintApproved, () => editorTab.value],
   () => {
-    if (editorTab.value === 'storyboard') void refreshOmniGroupPreviews();
+    if (editorTab.value === 'storyboard') {
+      void refreshOmniGroupPreviews();
+      void resumeOmniIngestFromServer();
+    }
   },
   { immediate: true },
 );
 
 interface OmniGroupRun {
-  plan: ReturnType<typeof buildOmniGroupPlans>[number];  view?: MediaGroupView;
+  plan: OmniGroupPlan;  view?: MediaGroupView;
   taskId?: string;
   error?: string;
+  done?: boolean;
+  assetId?: string;
 }
 
 const omniGroupRuns = ref<OmniGroupRun[]>([]);
+const failedGroupCount = computed(() => omniGroupRuns.value.filter((run) => run.error).length);
+const selectedGroupRunError = computed(() => {
+  const preview = omniPreviewForSelection.value;
+  if (!preview) return '';
+  return omniGroupRuns.value.find((run) => run.plan.group_id === preview.group_id)?.error || '';
+});
 
-/** Compile → confirm → submit → ingest every deterministic ShotGroup. */
-async function runOmniGroupGeneration(scopeShotIds?: string[]): Promise<void> {
-  const lv = project.value;
-  if (!lv?.project_id) return;
+// Generation is slow. Submit returns a `fjob_*` id and the server reconciler
+// polls the provider + ingests the take; this timer only mirrors that state so
+// the editor never blocks and still resumes after a reload.
+let omniPollTimer: ReturnType<typeof setInterval> | null = null;
+const omniPollBusy = ref(false);
+
+function omniRunsPending(): OmniGroupRun[] {
+  return omniGroupRuns.value.filter((run) => run.taskId && !run.error && !run.done);
+}
+
+function stopOmniPoll() {
+  if (omniPollTimer) {
+    clearInterval(omniPollTimer);
+    omniPollTimer = null;
+  }
+}
+
+onUnmounted(() => {
+  stopOmniPoll();
+});
+
+function syncFailedGenerationRuns() {
+  const lv = episode.value;
+  const failed = omniGroupRuns.value.filter((run) => run.error);
+  failedGenerationRuns.value = failed.flatMap((run) =>
+    run.plan.shot_ids
+      .map((id) => lv?.shots.findIndex((s) => s.id === id) ?? -1)
+      .filter((idx) => idx >= 0)
+      .map((idx) => ({ index: idx, kind: 'segment' as const })),
+  );
+}
+
+async function pollOmniRunsOnce() {
+  const lv = episode.value;
+  if (!lv?.episode_id || omniPollBusy.value) return;
+  const pending = omniRunsPending();
+  if (!pending.length) {
+    stopOmniPoll();
+    return;
+  }
+  omniPollBusy.value = true;
+  let settled = 0;
+  try {
+    // The server reconciler owns provider polling and take ingest. The editor
+    // only reads the authoritative job state and the resulting take asset.
+    const [board, jobsResponse] = await Promise.all([
+      api.production.mediaCandidates(lv.episode_id),
+      api.jobs.list({ episode_id: lv.episode_id, kind: 'video_group', limit: 100 }),
+    ]);
+    const boards = new Map((board.groups ?? []).map((group) => [group.group_id, group]));
+    const latestJobs = new Map<string, Job>();
+    for (const job of jobsResponse.jobs ?? []) {
+      if (job.group_id && !latestJobs.has(job.group_id)) latestJobs.set(job.group_id, job);
+    }
+    for (const run of pending) {
+      const groupId = run.plan.group_id;
+      const group = boards.get(groupId);
+      const job = latestJobs.get(groupId);
+      if (job?.status === 'failed' || job?.status === 'cancelled') {
+        run.error = job.error || job.status;
+        settled += 1;
+        continue;
+      }
+      const ready = job?.status === 'completed'
+        || group?.status === 'media_ready'
+        || group?.status === 'accepted'
+        || Boolean(group?.accepted_take_id);
+      if (!ready) continue;
+      const assetId = jobAssetId(job) || boardTakeAssetId(group);
+      if (assetId) {
+        run.assetId = assetId;
+        applyOmniGroupTake(run, assetId);
+      }
+      run.done = true;
+      settled += 1;
+    }
+  } catch {
+    /* a transient board/job read failure retries on the next tick */
+  } finally {
+    omniPollBusy.value = false;
+  }
+  if (settled) {
+    await refreshMediaCandidates();
+    void refreshOmniGroupPreviews();
+    try {
+      await loadGallery(true);
+    } catch {
+      /* gallery refresh is best-effort; the take is already in Film assets */
+    }
+    const failed = omniGroupRuns.value.filter((run) => run.error).length;
+    const ok = omniGroupRuns.value.filter((run) => run.assetId).length;
+    if (failed) {
+      toast.error($tt('video.longVideoBatchFailed', { count: failed }));
+    } else if (ok) {
+      toast.success($tt('video.batchSubmitted', { count: ok }));
+    }
+    await saveEpisode();
+  }
+}
+
+function jobAssetId(job?: Job): string {
+  const ids = job?.result?.asset_ids;
+  if (!Array.isArray(ids)) return '';
+  return String(ids[0] ?? '').trim();
+}
+
+function boardTakeAssetId(group?: GroupMediaBoard): string {
+  if (!group) return '';
+  const take = group.takes.find((row) => row.accepted || row.selected) ?? group.takes[0];
+  return String(take?.asset_id ?? '').trim();
+}
+
+function ensureOmniPoll() {
+  if (omniPollTimer || !omniRunsPending().length) return;
+  omniPollTimer = setInterval(() => {
+    void pollOmniRunsOnce();
+  }, 8000);
+  void pollOmniRunsOnce();
+}
+
+/** Reattach to groups the server already owns after a reload or tab switch. */
+async function resumeOmniIngestFromServer() {
+  const lv = episode.value;
+  if (!lv?.episode_id) return;
+  try {
+    const board = await api.production.mediaCandidates(lv.episode_id);
+    const active = (board.groups ?? []).filter(
+      (g) => g.status === 'generating' || g.status === 'media_ready',
+    );
+    if (!active.length) return;
+    const known = new Map(omniGroupRuns.value.map((run) => [run.plan.group_id, run]));
+    for (const group of active) {
+      if (known.has(group.group_id)) continue;
+      const plan = {
+        group_id: group.group_id,
+        scene_id: '',
+        shot_ids: group.shot_ids ?? [],
+        duration_sec: group.duration_sec ?? 0,
+        reference_asset_refs: [] as string[],
+        needs_audio_track: false,
+      } satisfies OmniGroupPlan;
+      omniGroupRuns.value.push({
+        plan,
+        taskId: group.group_id,
+        done: group.status === 'media_ready' || Boolean(group.accepted_take_id),
+      });
+    }
+    ensureOmniPoll();
+  } catch {
+    /* resume is best-effort; explicit compile still works */
+  }
+}
+
+/** Compile → confirm → submit every deterministic ShotGroup; the server ingests. */
+async function runOmniGroupGeneration(scopeShotIds?: string[], opts?: { retry?: boolean }): Promise<void> {
+  const lv = episode.value;
+  if (!lv?.episode_id) return;
   if (batchGroupGenerating.value) return;
   if (activeScriptPipeline.value && !blueprintApproved.value) {
     toast.warning($tt('video.longVideoPipeNeedBlueprint'));
     return;
   }
-  if (toastProductionBlockers()) return;
   batchGroupGenerating.value = true;
   try {
     const providers = await ensureFilmProviders();
@@ -4186,56 +4724,81 @@ async function runOmniGroupGeneration(scopeShotIds?: string[]): Promise<void> {
       || '',
     ).trim();
     if (!modelRef || !modelRef.includes('/')) {
-      throw new Error('no v4 video model configured; set a profile_id/model_id video default in Settings');
+      throw new Error('no video model configured; set a profile_id/model_id video default in Settings');
     }
-    const capability = omniCapabilityForRef(providers, modelRef);
-    const inputs = omniShotInputs(lv);
-    const plans = buildOmniGroupPlans(inputs, capability);
+    // The server is the only grouping authority. Do not mirror BuildShotGroups
+    // in the client: a stale mirror produces a group id that the server compile
+    // never emitted, and submission silently fails before reaching a task.
+    await bindEpisodeLookReferences(
+      lv.episode_id,
+      effectiveCharacters.value,
+      effectiveScenes.value,
+      activeScriptPipeline.value,
+      effectiveProps.value,
+    );
+    const { groups } = await api.production.mediaCompile(lv.episode_id, {
+      model_profile: modelRef,
+      style_anchor: effectiveStyleAnchor.value,
+      output_size: episodeOutputSize.value,
+    });
     const scoped = scopeShotIds?.length
-      ? plans.filter((g) => g.shot_ids.some((id) => scopeShotIds.includes(id)))
-      : plans;
+      ? groups.filter((g) => g.shot_ids.some((id) => scopeShotIds.includes(id)))
+      : groups;
     if (!scoped.length) {
       toast.info($tt('video.longVideoBatchNothingToDo'));
       return;
     }
-    const ttsPending = scoped.filter((g) => g.needs_audio_track);
-    if (ttsPending.length) {
-      throw new Error(`${ttsPending.length} group(s) need deterministic TTS tracks (audio_driven); generate the audio tracks before video`);
-    }
     const totalSec = scoped.reduce((sum, g) => sum + g.duration_sec, 0);
+    const zh = uiLocale.value.startsWith('zh');
+    const retry = Boolean(opts?.retry);
     try {
       await confirm(
-        `${scoped.length} ShotGroups · ${totalSec.toFixed(1)}s · ${modelRef}`,
-        scopeShotIds?.length ? $tt('video.filmRunRetryAction') : $tt('video.filmRunConfirmAction'),
-        { type: 'warning' },
+        `${scoped.length} ${zh ? '个镜头组' : 'shot groups'} · ${totalSec.toFixed(1)}s · ${modelRef}`,
+        retry ? (zh ? '重试生成镜头组' : 'Retry shot groups') : (zh ? '确认生成镜头组' : 'Generate shot groups'),
+        {
+          type: 'warning',
+          confirmButtonText: retry ? (zh ? '重试' : 'Retry') : (zh ? '确认生成' : 'Generate'),
+          cancelButtonText: zh ? '取消' : 'Cancel',
+        },
       );
     } catch {
       return;
     }
-    // Server is authoritative: it recompiles every group from the approved blueprint lock.
-    await bindEpisodeLookReferences(
-      lv.project_id,
-      effectiveCharacters.value,
-      effectiveScenes.value,
-      activeScriptPipeline.value,
-    );
-    const { groups } = await api.production.mediaCompile(lv.project_id, { model_profile: modelRef });
-    const byId = new Map(groups.map((g) => [g.group_id, g]));
-    const runs: OmniGroupRun[] = scoped.map((plan) => ({ plan, view: byId.get(plan.group_id) }));
+    const plans: OmniGroupPlan[] = scoped.map((g) => ({
+      group_id: g.group_id,
+      scene_id: g.scene_id,
+      shot_ids: g.shot_ids,
+      duration_sec: g.duration_sec,
+      reference_asset_refs: [],
+      needs_audio_track: false,
+    }));
+    const runs: OmniGroupRun[] = plans.map((plan, index) => ({ plan, view: scoped[index] }));
     omniGroupRuns.value = runs;
+    // Submit every group, then let the server reconciler poll + ingest. Waiting
+    // here would freeze the editor for the whole render.
     for (const run of runs) {
       if (!run.view) {
         run.error = `group ${run.plan.group_id} missing from server compile`;
         continue;
       }
       if (run.view.status === 'generating' || run.view.status === 'media_ready' || run.view.status === 'accepted') {
-        // A submitted group is already owned by the production task. Recover
-        // its ingest loop instead of double-billing after a page reload.
+        // A submitted group is already owned by a job (or an adopted legacy
+        // task). Mirror its state instead of double-billing after a reload.
         run.taskId = run.view.group_id;
+        run.done = run.view.status === 'media_ready' || run.view.status === 'accepted';
+        continue;
+      }
+      if (run.view.status === 'pending_control_input') {
+        run.error = run.view.pending_reason || 'waiting for control input';
+        run.done = true;
         continue;
       }
       try {
-        const submitted = await api.production.mediaSubmitGroup(lv.project_id, run.plan.group_id, { model_profile: modelRef });
+        const submitted = await api.production.mediaSubmitGroup(lv.episode_id, run.plan.group_id, {
+          model_profile: modelRef,
+          style_anchor: effectiveStyleAnchor.value,
+          output_size: episodeOutputSize.value,
+        });
         const tid = taskIdFromSubmitResponse(submitted);
         if (!tid) throw new Error(submitted.error || 'no task id');
         run.taskId = tid;
@@ -4243,51 +4806,28 @@ async function runOmniGroupGeneration(scopeShotIds?: string[]): Promise<void> {
         run.error = e instanceof Error ? e.message : String(e);
       }
     }
-    // Poll + ingest: Film downloads the bytes and publishes immutable takes.
-    const pending = runs.filter((r) => r.taskId);
-    const deadline = Date.now() + 30 * 60_000;
-    while (pending.length && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5000));
-      for (let i = pending.length - 1; i >= 0; i -= 1) {
-        const run = pending[i];
-        try {
-          const task = await api.production.mediaIngestGroup(lv.project_id!, run.plan.group_id);
-          if (task.status === 'completed') {
-            const assetId = task.asset_ids?.[0];
-            if (assetId) applyOmniGroupTake(run, assetId);
-            await refreshMediaCandidates();
-            pending.splice(i, 1);
-          } else if (task.status === 'failed' || task.error) {
-            run.error = task.error || 'group generation failed';
-            pending.splice(i, 1);
-          }
-        } catch (e: unknown) {
-          run.error = e instanceof Error ? e.message : String(e);
-          pending.splice(i, 1);
-        }
+    syncFailedGenerationRuns();
+    const queued = runs.filter((r) => r.taskId && !r.done).length;
+    if (queued) {
+      ensureOmniPoll();
+      toast.success($tt('video.longVideoBatchQueued', { n: queued }));
+    }
+    if (!queued) {
+      const failed = runs.filter((r) => r.error);
+      if (failed.length) {
+        toast.warning($tt('video.longVideoBatchPartial', { ok: runs.length - failed.length, fail: failed.length }));
       }
     }
-    for (const run of pending) run.error = 'group ingest timed out; retry from the task center';
-    const failed = runs.filter((r) => r.error);
-    failedGenerationRuns.value = failed.flatMap((r) =>
-      r.plan.shot_ids
-        .map((id) => lv.shots.findIndex((s) => s.id === id))
-        .filter((idx) => idx >= 0)
-        .map((idx) => ({ index: idx, kind: 'segment' as const })),
-    );
-    if (!failed.length) toast.success($tt('video.batchSubmitted', { count: runs.length }));
-    else toast.warning($tt('video.longVideoBatchPartial', { ok: runs.length - failed.length, fail: failed.length }));
   } catch (e: unknown) {
     toast.error($tt('studio.genFailed', { msg: e instanceof Error ? e.message : String(e) }));
   } finally {
     batchGroupGenerating.value = false;
-    await loadGallery(true);
   }
 }
 
 /** Bind the group take onto its member shots (preview only; EDL stays server-owned). */
 function applyOmniGroupTake(run: OmniGroupRun, assetId: string) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const memberIds = new Set(run.plan.shot_ids);
   const shotsNext = lv.shots.map((s) => {
@@ -4302,47 +4842,55 @@ function applyOmniGroupTake(run: OmniGroupRun, assetId: string) {
       note: `shot_group:${run.plan.group_id}`,
     });
   });
-  longVideoProject.setProject({ ...lv, shots: shotsNext });
+  longVideoEpisode.setEpisode({ ...lv, shots: shotsNext });
 }
 
 async function onGenerateSegment(index: number) {
-  const lv = project.value;
+  const lv = episode.value;
   const shot = lv?.shots[index];
   if (!lv || !shot) return;
   await runOmniGroupGeneration([shot.id]);
 }
 
 async function onRetryFailedGeneration() {
-  const lv = project.value;
-  if (!lv) return;
-  const ids = failedGenerationRuns.value
-    .map((row) => lv.shots[row.index]?.id)
-    .filter((id): id is string => Boolean(id));
+  const ids = omniGroupRuns.value
+    .filter((run) => run.error)
+    .flatMap((run) => run.plan.shot_ids);
   if (!ids.length) return;
-  await runOmniGroupGeneration(ids);
+  await runOmniGroupGeneration(ids, { retry: true });
 }
 
-async function onBatchGenerateCurrentGroup() {
-  const lv = project.value;
-  if (!lv) return;
-  const groupId = selectedBeatGroupId(lv.shots, selection.value);
-  if (!groupId) {
-    toast.warning($tt('video.longVideoBatchSelectGroup'));
-    return;
+async function onUpdateGroupAudioMode(mode: string) {
+  const lv = episode.value;
+  const preview = omniPreviewForSelection.value;
+  const episodeId = lv?.episode_id;
+  if (!lv || !episodeId || !preview) return;
+  const valid = ['native_audio', 'post_tts_lipsync_pending', 'silent'];
+  if (!valid.includes(mode)) return;
+  try {
+    for (const shotId of preview.shot_ids) {
+      await api.production.editShot(episodeId, shotId, { audio_mode: mode });
+    }
+    await loadSavedEpisode(episodeId, { silent: true });
+    toast.success(uiLocale.value.startsWith('zh')
+      ? '镜头组音频模式已更新'
+      : 'Shot group audio mode updated');
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : String(error));
   }
-  const group = groupShotsByBeat(lv.shots).find((g) => g.groupId === groupId);
-  const ids = group
-    ? group.shotIndices.map((i) => lv.shots[i]?.id).filter((id): id is string => Boolean(id))
-    : [];
+}
+
+async function onBatchGenerateGroup(groupId: string) {
+  const ids = omniGroupPreviews.value.find((group) => group.group_id === groupId)?.shot_ids ?? [];
   if (!ids.length) {
-    toast.warning($tt('video.longVideoBatchSelectGroup'));
+    toast.warning($tt('video.longVideoBatchNothingToDo'));
     return;
   }
   await runOmniGroupGeneration(ids);
 }
 
 async function onBatchGenerateAllAnchors() {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   const indices = allPendingAnchorKeyframeIndices(lv.shots);
   if (!indices.length) {
@@ -4363,7 +4911,7 @@ async function onBatchGenerateAllSegments() {
 }
 
 function onInsertFaceAnchor(groupId: string) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   if (groupHasFaceAnchor(lv.shots, groupId)) {
     toast.warning($tt('video.longVideoAnchorAlreadyExists'));
@@ -4375,7 +4923,7 @@ function onInsertFaceAnchor(groupId: string) {
     return;
   }
   const firstIdx = shotsNext.findIndex((s) => s.segment_group_id === groupId);
-  longVideoProject.setProject({
+  longVideoEpisode.setEpisode({
     ...lv,
     shots: shotsNext,
     selection: firstIdx >= 0 ? { kind: 'segment', index: firstIdx } : lv.selection,
@@ -4384,7 +4932,7 @@ function onInsertFaceAnchor(groupId: string) {
 }
 
 async function onResplitBeatGroup(groupId: string) {
-  const lv = project.value;
+  const lv = episode.value;
   if (!lv) return;
   try {
     await confirm($tt('video.longVideoResplitBeatConfirm'), $tt('video.longVideoResplitBeat'), {
@@ -4395,7 +4943,7 @@ async function onResplitBeatGroup(groupId: string) {
   }
   const shotsNext = resplitBeatGroupRule(lv.shots, groupId);
   const firstIdx = shotsNext.findIndex((s) => s.segment_group_id === groupId);
-  longVideoProject.setProject({
+  longVideoEpisode.setEpisode({
     ...lv,
     shots: shotsNext,
     selection: firstIdx >= 0 ? { kind: 'segment', index: firstIdx } : null,
@@ -4424,13 +4972,9 @@ async function loadSeriesDetail(seriesId: string) {
   try {
     const detail = await api.longVideo.getSeries(seriesId);
     applySeriesDetail(detail);
-  } catch (e: unknown) {
+  } catch {
     activeSeriesDetail.value = null;
-    if (isRevisionConflictError(e)) {
-      toast.error($tt('video.longVideoRevisionConflict'));
-    } else {
-      toast.warning($tt('video.longVideoSeriesLoadFailed'));
-    }
+    toast.warning($tt('video.longVideoSeriesLoadFailed'));
   }
 }
 
@@ -4438,7 +4982,7 @@ watch(
   () => props.seriesDetail,
   (detail) => {
     if (!detail?.id) return;
-    if (project.value?.series_id && project.value.series_id !== detail.id) return;
+    if (episode.value?.series_id && episode.value.series_id !== detail.id) return;
     applySeriesDetail(detail);
   },
   { deep: true },
@@ -4468,10 +5012,6 @@ async function persistActiveSeries(): Promise<boolean> {
     }
     return true;
   } catch (e: unknown) {
-    if (isRevisionConflictError(e)) {
-      toast.error($tt('video.longVideoRevisionConflict'));
-      return false;
-    }
     const msg = e instanceof Error ? e.message : String(e);
     toast.error($tt('studio.error', { msg }));
     return false;
@@ -4484,24 +5024,23 @@ async function flushBeforeSwitch(): Promise<void> {
     seriesPersistTimer = null;
     await persistActiveSeries();
   }
-  await persistProjectToServer({ silent: true });
+  await persistEpisodeToServer({ silent: true });
 }
 
-function applyServerProject(
-  detail: { id: string; title: string; state: Partial<LongVideoProjectState> },
+function applyServerEpisode(
+  detail: { id: string; title: string; state: Partial<LongVideoEpisodeState> },
   opts?: { silent?: boolean },
 ) {
   const base = hydrateCharacterRoster(
-    defaultLongVideoProject(detail.state),
+    defaultLongVideoEpisode(detail.state),
     uiLocale.value.startsWith('zh') ? 'zh' : 'en',
   );
-  setProjectWithChapterSync({
+  setEpisodeWithChapterSync({
     ...base,
-    project_id: detail.id,
+    episode_id: detail.id,
     title: detail.title || detail.state.title,
     series_id: detail.state.series_id,
     episode_number: detail.state.episode_number,
-    revision: detail.state.revision,
     cast: detail.state.cast ?? [],
     characters: detail.state.characters ?? [],
     scene_cast: detail.state.scene_cast ?? [],
@@ -4517,95 +5056,81 @@ function applyServerProject(
   keyframeInpaintMaskImage.value = null;
   consistencyWarnings.value = {};
   if (!opts?.silent) {
-    toast.success($tt('video.longVideoProjectLoaded'));
+    toast.success($tt('video.longVideoEpisodeLoaded'));
   }
 }
 
-async function persistProjectToServer(opts: { silent?: boolean } = {}): Promise<boolean> {
-  const lv = project.value;
+async function persistEpisodeToServer(opts: { silent?: boolean } = {}): Promise<boolean> {
+  const lv = episode.value;
   if (!lv) return false;
-  if (!lv.project_id && !longVideoHasPersistableContent(lv)) {
+  if (!lv.episode_id && !longVideoHasPersistableContent(lv)) {
     if (!opts.silent) {
       toast.warning($tt('video.longVideoSaveNothing'));
     }
     return false;
   }
-  for (let i = 0; i < 50 && savingProject.value; i += 1) {
+  for (let i = 0; i < 50 && savingEpisode.value; i += 1) {
     await new Promise((r) => setTimeout(r, 40));
   }
-  if (savingProject.value) return false;
-  savingProject.value = true;
+  if (savingEpisode.value) return false;
+  savingEpisode.value = true;
   const title = lv.title?.trim() || $tt('video.longVideoPageTitle');
   try {
-    const state = projectStateForServer({ ...lv, title });
-    if (lv.project_id) {
-      const saved = await api.longVideo.updateProject(lv.project_id, { title, state });
-      patchProjectField('title', saved.title);
-      if (typeof saved.state?.revision === 'number') {
-        patchProjectField('revision', saved.state.revision);
-      }
+    const state = episodeStateForServer({ ...lv, title });
+    if (lv.episode_id) {
+      const saved = await api.longVideo.updateEpisode(lv.episode_id, { title, state });
+      patchEpisodeField('title', saved.title);
     } else if (lv.series_id) {
-      const { project: created } = await api.longVideo.createSeriesEpisode(lv.series_id, {
+      const { episode: created } = await api.longVideo.createSeriesEpisode(lv.series_id, {
         title,
         state,
       });
-      longVideoProject.patchProject({ project_id: created.id, title: created.title });
+      longVideoEpisode.patchEpisode({ episode_id: created.id, title: created.title });
       if (!opts.silent) {
-        toast.success($tt('video.longVideoProjectCreated'));
+        toast.success($tt('video.longVideoEpisodeCreated'));
       }
     } else {
       toast.warning($tt('video.longVideoStandaloneRemoved'));
       return false;
     }
-    longVideoProject.persistNow();
+    longVideoEpisode.persistNow();
     refreshWorkspaceNav();
-    if (!opts.silent && lv.project_id) {
-      toast.success($tt('video.longVideoSaveProjectOk'));
+    if (!opts.silent && lv.episode_id) {
+      toast.success($tt('video.longVideoSaveEpisodeOk'));
     }
     return true;
   } catch (e: unknown) {
-    if (isRevisionConflictError(e) && lv.project_id) {
-      // A pipeline checkpoint bumped the server revision after this client
-      // captured its state. Adopt the server revision and retry once — the
-      // in-memory project holds the newer interactive edits (shot edits,
-      // ending summary) that must reach the server before Gate approval.
-      try {
-        const detail = await api.longVideo.getProject(lv.project_id);
-        const serverRevision = detail.state?.revision;
-        if (typeof serverRevision === 'number') {
-          patchProjectField('revision', serverRevision);
-          const current = project.value ?? lv;
-          const retryState = projectStateForServer({ ...current, title });
-          const saved = await api.longVideo.updateProject(lv.project_id, { title, state: retryState });
-          patchProjectField('title', saved.title);
-          if (typeof saved.state?.revision === 'number') {
-            patchProjectField('revision', saved.state.revision);
-          }
-          longVideoProject.persistNow();
-          refreshWorkspaceNav();
-          return true;
-        }
-      } catch (retryErr: unknown) {
-        e = retryErr;
-      }
-    }
-    if (isRevisionConflictError(e)) {
-      if (!opts.silent) toast.error($tt('video.longVideoRevisionConflict'));
-      return false;
-    }
     if (!opts.silent) {
       const msg = e instanceof Error ? e.message : String(e);
       toast.error($tt('studio.error', { msg }));
     }
     return false;
   } finally {
-    savingProject.value = false;
+    savingEpisode.value = false;
   }
 }
 
-const previewArtifactError = ref('');
-const previewGenerating = previewFrameGenerating;
-const animaticGenerating = ref(false);
+function scenePromptFacts(sc: LongVideoScene, look: LongVideoSceneLook): {
+  atmosphere?: string;
+  baseLighting?: string;
+  fixedProps: string[];
+  anchors: string[];
+} | undefined {
+  const reg = (activeScriptPipeline.value?.entity_registry?.locations ?? []).find((row) => row.location_id === sc.id);
+  const regLook = reg?.looks?.find((row) => row.look_id === look.id) ?? reg?.looks?.[0];
+  const dressing = locationSceneFacts.value[sc.id]?.setDressing ?? [];
+  const fixedProps = [...new Set([
+    ...(regLook?.fixed_props ?? []),
+    ...(look.fixed_props ?? []),
+    ...dressing,
+  ])].filter(Boolean);
+  const anchors = [...new Set([...(regLook?.spatial_anchors ?? []), ...(look.spatial_anchors ?? [])])].filter(Boolean);
+  const atmosphere = regLook?.atmosphere || look.atmosphere;
+  const baseLighting = regLook?.base_lighting || look.base_lighting;
+  if (!fixedProps.length && !anchors.length && !baseLighting && !atmosphere) return undefined;
+  return { atmosphere, baseLighting, fixedProps, anchors };
+}
+
 const locationSceneFacts = computed(() => {
   const out: Record<string, { props: string[]; setDressing: string[] }> = {};
   const artifacts = (activeScriptPipeline.value?.scene_artifacts ?? {}) as Record<string, { breakdown?: { location_id?: string; elements?: Array<{ category?: string; name?: string }> } }>;
@@ -4623,77 +5148,24 @@ const locationSceneFacts = computed(() => {
   return out;
 });
 
-const previewSelectedShot = computed(() => {
-  const selected = selection.value;
-  return selected?.kind === 'segment' ? shots.value[selected.index] : undefined;
-});
-
-async function onGeneratePreviewFrame() {
-  const shot = previewSelectedShot.value;
-  const episodeId = project.value?.project_id;
-  if (!shot || !episodeId || previewGenerating.value) return;
-  previewGenerating.value = true;
-  previewArtifactError.value = '';
-  try {
-    const result = await api.production.generatePreviewFrame(episodeId, {
-      shot_id: shot.id,
-      model_profile: keyframeModelId.value,
-      size: projectOutputSize.value,
-    });
-    const taskId = taskIdFromSubmitResponse(result);
-    if (!taskId) throw new Error(uiLocale.value.startsWith('zh') ? '未返回图片任务 ID' : 'No image task id returned');
-    await runGenerationTask({ task_id: taskId, id: taskId });
-    toast.success(uiLocale.value.startsWith('zh') ? '分镜图已存入本地资产库，请绑定为预演帧。' : 'Preview image saved locally; bind it to the shot.');
-  } catch (error) {
-    previewArtifactError.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    previewGenerating.value = false;
-    await loadGallery(true);
-  }
-}
-
-async function onBindPreviewFrame(assetId: string, asFirstFrame: boolean) {
-  const shot = previewSelectedShot.value;
-  const episodeId = project.value?.project_id;
-  if (!shot || !episodeId) return;
-  previewArtifactError.value = '';
-  try {
-    await api.production.bindPreviewFrame(episodeId, { shot_id: shot.id, asset_id: assetId, as_first_frame: asFirstFrame });
-    await loadSavedProject(episodeId, { silent: true });
-    toast.success(asFirstFrame ? '已明确绑定为视频首帧' : '已采用为预演帧，未改变视频生成语义');
-  } catch (error) {
-    previewArtifactError.value = error instanceof Error ? error.message : String(error);
-  }
-}
-
-async function onGenerateAnimatic() {
-  const episodeId = project.value?.project_id;
-  if (!episodeId || animaticGenerating.value) return;
-  animaticGenerating.value = true;
-  previewArtifactError.value = '';
-  try {
-    const result = await api.production.renderAnimatic(episodeId);
-    previewAnimaticAssetId.value = result.asset_id;
-    await loadGallery(true);
-    toast.success(uiLocale.value.startsWith('zh') ? '动态预演已确定性渲染' : 'Animatic rendered deterministically');
-  } catch (error) {
-    previewArtifactError.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    animaticGenerating.value = false;
-  }
+async function onShotSaved() {
+  const episodeId = episode.value?.episode_id;
+  if (!episodeId) return;
+  await loadSavedEpisode(episodeId, { silent: true });
+  await refreshOmniGroupPreviews();
 }
 
 async function reconcileAuthoritativePipeline(
-  detail: { id: string; state: Partial<LongVideoProjectState> },
+  detail: { id: string; state: Partial<LongVideoEpisodeState> },
   seriesId: string,
 ) {
   const pipe = detail.state.script_pipeline;
   if (!pipe?.script_id || !pipe.version_id) return;
   try {
     const latest = await api.gen.scriptParseGetPipeline(detail.id);
-    if (!latest.project_state) throw new Error('authoritative episode projection missing');
-    const fresh = await api.longVideo.getProject(detail.id);
-    applyServerProject({ id: fresh.id, title: fresh.title, state: latest.project_state }, { silent: true });
+    if (!latest.episode_state) throw new Error('authoritative episode projection missing');
+    const fresh = await api.longVideo.getEpisode(detail.id);
+    applyServerEpisode({ id: fresh.id, title: fresh.title, state: latest.episode_state }, { silent: true });
   } catch (e: unknown) {
     // Never silently fall back to a stale approved roster. The error remains
     // visible and the parse/review path can be retried by the user.
@@ -4702,26 +5174,26 @@ async function reconcileAuthoritativePipeline(
   }
 }
 
-async function loadSavedProject(projectId: string, opts?: { silent?: boolean }) {
-  if (project.value?.project_id && project.value.project_id !== projectId) {
+async function loadSavedEpisode(episodeId: string, opts?: { silent?: boolean }) {
+  if (episode.value?.episode_id && episode.value.episode_id !== episodeId) {
     await flushBeforeSwitch();
   }
   try {
-    const detail = await api.longVideo.getProject(projectId);
+    const detail = await api.longVideo.getEpisode(episodeId);
     const sid = detail.state?.series_id;
     if (!sid) {
-      // Standalone episodes are no longer supported — only project → episode.
+      // Standalone episodes are no longer supported — only episode → episode.
       toast.warning($tt('video.longVideoStandaloneRemoved'));
-      await router.replace({ name: 'long_video_projects' });
+      await router.replace({ name: 'long_video_home' });
       return;
     }
     await loadSeriesDetail(sid);
-    applyServerProject(detail, opts);
+    applyServerEpisode(detail, opts);
     await reconcileAuthoritativePipeline(detail, sid);
     await backfillEpisodeExitFromPipeline();
   } catch (e: unknown) {
     if (!opts?.silent) {
-      toast.warning($tt('video.longVideoProjectLoadFailed'));
+      toast.warning($tt('video.longVideoEpisodeLoadFailed'));
     }
     const msg = e instanceof Error ? e.message : String(e);
     if (!opts?.silent) toast.error($tt('studio.error', { msg }));
@@ -4729,19 +5201,15 @@ async function loadSavedProject(projectId: string, opts?: { silent?: boolean }) 
   }
 }
 
-async function saveProject() {
-  if (seriesPersistTimer) {
-    clearTimeout(seriesPersistTimer);
-    seriesPersistTimer = null;
-  }
-  await persistActiveSeries();
-  const saved = await persistProjectToServer({ silent: false });
-  if (saved && project.value?.project_id && blueprintApproved.value) {
+async function saveEpisode() {
+  const saved = await persistEpisodeToServer({ silent: false });
+  if (saved && episode.value?.episode_id && blueprintApproved.value) {
     await bindEpisodeLookReferences(
-      project.value.project_id,
+      episode.value.episode_id,
       effectiveCharacters.value,
       effectiveScenes.value,
       activeScriptPipeline.value,
+      effectiveProps.value,
     );
     await refreshOmniGroupPreviews();
   }
@@ -4759,63 +5227,36 @@ function buildSegmentAdapters() {
 }
 
 async function runGenerationTask(submitRes: unknown) {
-  const tid = taskIdFromSubmitResponse(submitRes);
-  if (!tid) throw new Error('missing task id');
-  tasksStore.registerPageOwnedStream(tid);
+  const jobId = taskIdFromSubmitResponse(submitRes);
+  if (!jobId) throw new Error('missing job id');
   generating.value = true;
-  return new Promise<void>((resolve, reject) => {
-    api.gen.streamMediaTask(tid, {
-      onDone: async (doneData: unknown) => {
-        generating.value = false;
-        tasksStore.unregisterPageOwnedStream(tid);
-        const data = doneData as { status: string };
-        if (data.status === 'completed') {
-          const updated = (await api.gen.getMediaTask(tid)) as {
-            result?: { metadata?: { shots?: LongVideoProjectState['shots']; primary_asset_id?: string } };
-            metadata?: { long_video?: { shots?: LongVideoProjectState['shots'] } };
-          };
-          const shotsMeta =
-            updated?.result?.metadata?.shots ?? updated?.metadata?.long_video?.shots;
-          const primaryId = updated?.result?.metadata?.primary_asset_id;
-          if (longVideoProject.project.value) {
-            const patch: Partial<LongVideoProjectState> = {};
-            if (Array.isArray(shotsMeta)) patch.shots = shotsMeta;
-            if (primaryId) patch.final_asset_id = primaryId;
-            longVideoProject.patchProject(patch);
-          }
-          toast.success($tt('studio.genComplete'));
-          resolve();
-        } else {
-          toast.error($tt('studio.genFailed', { msg: '' }));
-          reject(new Error('generation failed'));
-        }
-      },
-      onError: () => {
-        generating.value = false;
-        tasksStore.unregisterPageOwnedStream(tid);
-        reject(new Error('connection lost'));
-      },
-    });
-  });
+  try {
+    // The reconciler ingests the provider output into Film assets; waiting on
+    // the job is enough — no browser-side ingest call and no provider polling.
+    await waitForJob(jobId);
+    toast.success($tt('studio.genComplete'));
+  } finally {
+    generating.value = false;
+  }
 }
 
 async function onDeliveryRendered(result: Record<string, unknown>) {
   const assetId = String(result.asset_id || result.render_asset_id || '');
-  if (assetId) longVideoProject.patchProject({ final_asset_id: assetId });
+  if (assetId) longVideoEpisode.patchEpisode({ final_asset_id: assetId });
   await loadGallery(true);
 }
 
 async function bootstrapEpisodeFromRoute() {
-  const projectId = embeddedProjectId.value;
-  if (!projectId) {
-    await router.replace({ name: 'long_video_projects' });
+  const episodeId = embeddedEpisodeId.value;
+  if (!episodeId) {
+    await router.replace({ name: 'long_video_home' });
     return;
   }
   try {
-    await loadSavedProject(projectId, { silent: true });
+    await loadSavedEpisode(episodeId, { silent: true });
   } catch {
-    toast.warning($tt('video.longVideoProjectLoadFailed'));
-    await router.replace({ name: 'long_video_projects' });
+    toast.warning($tt('video.longVideoEpisodeLoadFailed'));
+    await router.replace({ name: 'long_video_home' });
   }
 }
 
@@ -4827,7 +5268,7 @@ onMounted(async () => {
 });
 
 watch(
-  () => embeddedProjectId.value,
+  () => embeddedEpisodeId.value,
   (pid, prev) => {
     if (pid && pid !== prev) void bootstrapEpisodeFromRoute();
   },

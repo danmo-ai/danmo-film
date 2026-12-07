@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -19,7 +20,7 @@ type RunRecorder struct {
 }
 
 func NewRunRecorder(workspace string) *RunRecorder {
-	return &RunRecorder{Root: filepath.Join(workspace, "artifacts", "v4"), now: time.Now}
+	return &RunRecorder{Root: filepath.Join(workspace, "library"), now: time.Now}
 }
 
 func runID() string {
@@ -122,9 +123,8 @@ func (r *RunRecorder) FinishRun(seriesID, runID string, output map[string]any, f
 	return WriteText(r.runPath(seriesID, runID, "findings.json"), append(fraw, '\n'))
 }
 
-// WriteSeriesFile stores an immutable versioned JSON document at a
-// server-generated relative path inside series/{series_id}/ (reviews, locks,
-// approvals, markdown renders). Path components are validated; no traversal.
+// WriteSeriesFile stores a JSON/markdown document at a server-relative path
+// inside library/ (reviews, locks, scripts). Saving overwrites the file.
 func (s *Store) WriteSeriesFile(seriesID, relPath string, content []byte) (string, error) {
 	if err := validID(seriesID); err != nil {
 		return "", err
@@ -141,11 +141,11 @@ func (s *Store) WriteSeriesFile(seriesID, relPath string, content []byte) (strin
 			return "", fmt.Errorf("invalid series file path %q", relPath)
 		}
 	}
-	path := filepath.Join(s.Root, "series", seriesID, filepath.FromSlash(clean))
-	if err := s.checkContained(path); err != nil {
+	path, err := s.seriesFilePath(seriesID, clean)
+	if err != nil {
 		return "", err
 	}
-	if err := writeExclusive(path, content); err != nil {
+	if err := writeAtomic(path, content); err != nil {
 		return "", err
 	}
 	rel, _ := filepath.Rel(s.Root, path)
@@ -165,7 +165,7 @@ func splitPath(p string) []string {
 	return out
 }
 
-// ReadSeriesFile reads a stored series document by its relative path.
+// ReadSeriesFile reads a stored document by its library-relative path.
 func (s *Store) ReadSeriesFile(relPath string) ([]byte, error) {
 	clean := filepath.ToSlash(relPath)
 	for _, part := range splitPath(clean) {
@@ -173,9 +173,57 @@ func (s *Store) ReadSeriesFile(relPath string) ([]byte, error) {
 			return nil, fmt.Errorf("invalid series file path %q", relPath)
 		}
 	}
-	path := filepath.Join(s.Root, filepath.FromSlash(clean))
-	if err := s.checkContained(path); err != nil {
+	path, err := s.resolveReadPath(clean)
+	if err != nil {
 		return nil, err
 	}
 	return os.ReadFile(path)
+}
+
+func (s *Store) episodeDirFor(seriesID, episodeID string) string {
+	paths, _ := filepath.Glob(filepath.Join(s.Root, "series", seriesID, "seasons", "*", "episodes", episodeID))
+	if len(paths) == 0 {
+		return ""
+	}
+	return paths[0]
+}
+
+func (s *Store) seriesFilePath(seriesID, clean string) (string, error) {
+	parts := splitPath(clean)
+	base := filepath.Join(s.Root, "series", seriesID)
+	var path string
+	switch {
+	case len(parts) >= 2 && parts[0] == "episodes":
+		dir := s.episodeDirFor(seriesID, parts[1])
+		if dir == "" {
+			return "", fmt.Errorf("episode %s not found in series %s", parts[1], seriesID)
+		}
+		path = filepath.Join(dir, filepath.FromSlash(strings.Join(parts[2:], "/")))
+	case len(parts) >= 1 && parts[0] == "adaptations":
+		path = filepath.Join(base, "adaptation", filepath.FromSlash(strings.Join(parts[1:], "/")))
+	default:
+		path = filepath.Join(base, filepath.FromSlash(clean))
+	}
+	if err := s.checkContained(path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func (s *Store) resolveReadPath(clean string) (string, error) {
+	parts := splitPath(clean)
+	if len(parts) >= 2 && parts[0] == "series" {
+		seriesID := parts[1]
+		rest := strings.Join(parts[2:], "/")
+		path, err := s.seriesFilePath(seriesID, rest)
+		if err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	path := filepath.Join(s.Root, filepath.FromSlash(clean))
+	if err := s.checkContained(path); err != nil {
+		return "", err
+	}
+	return path, nil
 }

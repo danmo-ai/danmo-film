@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue';
 import { useRegistryStore } from '@/stores/registry';
-import { api } from '@/utils/api';
+import { api, type FilmVideoModelParams } from '@/utils/api';
 import { $mn, $tt } from '@/utils/i18n';
 import {
   buildResolutionSizeOptions,
@@ -8,6 +8,7 @@ import {
   type ResolutionSizeOption,
 } from '@/utils/registryParamSchema';
 import { isBerniniRenderer } from '@/utils/videoEditSource';
+import { isTtsAudioModel } from '@/utils/audioModels';
 
 export interface LongVideoProfile {
   keyframe_models: string[];
@@ -32,6 +33,9 @@ type CloudVideoModel = {
 
 const cloudVideoModels = ref<CloudVideoModel[]>([]);
 const cloudImageModels = ref<CloudVideoModel[]>([]);
+const cloudAudioModels = ref<CloudVideoModel[]>([]);
+/** providers.video_model_params keyed by bare model id (price tiers + sizes). */
+const videoModelParams = ref<Record<string, FilmVideoModelParams>>({});
 const cloudDefaultModel = ref('');
 const cloudDefaultImageModel = ref('');
 let cloudLoadedAt = 0;
@@ -156,15 +160,19 @@ async function loadCloudVideoModels(force = false) {
     return;
   }
   try {
-    const [videoRes, imageRes, settings] = await Promise.all([
+    const [videoRes, imageRes, audioRes, settings] = await Promise.all([
       api.models.list({ media: 'video' }) as Promise<{ items?: Array<Record<string, unknown>> }>,
       api.models.list({ media: 'image' }) as Promise<{ items?: Array<Record<string, unknown>> }>,
+      api.models.list({ media: 'audio' }) as Promise<{ items?: Array<Record<string, unknown>> }>,
       api.settings.getFilmSettings().catch(() => null),
     ]);
     const videoLabels = profileLabelMap(settings?.providers?.generation_profiles as any);
     const imageLabels = profileLabelMap(settings?.providers?.image_profiles as any);
+    const audioLabels = profileLabelMap(settings?.providers?.audio_profiles as any);
     cloudVideoModels.value = mapCloudRows(videoRes.items || [], videoLabels);
     cloudImageModels.value = mapCloudRows(imageRes.items || [], imageLabels);
+    cloudAudioModels.value = mapCloudRows(audioRes.items || [], audioLabels);
+    videoModelParams.value = { ...(settings?.providers?.video_model_params || {}) };
     const def = String(settings?.providers?.generation_default_model || '').trim();
     cloudDefaultModel.value =
       (def && cloudVideoModels.value.some((m) => m.ref === def) ? def : '')
@@ -183,6 +191,12 @@ async function loadCloudVideoModels(force = false) {
 
 export function useLongVideoRegistry() {
   const registryStore = useRegistryStore();
+
+  const audioModelOptions = computed(() =>
+    cloudAudioModels.value
+      .filter((m) => isTtsAudioModel(m.ref))
+      .map((m) => ({ value: m.ref, label: m.label })),
+  );
 
   const profile = computed((): LongVideoProfile | null => {
     const reg = registryStore.registry;
@@ -260,7 +274,8 @@ export function useLongVideoRegistry() {
   function modelLabel(modelId: string): string {
     const cloud =
       cloudVideoModels.value.find((m) => m.ref === modelId)
-      || cloudImageModels.value.find((m) => m.ref === modelId);
+      || cloudImageModels.value.find((m) => m.ref === modelId)
+      || cloudAudioModels.value.find((m) => m.ref === modelId);
     if (cloud) return cloud.label;
     const m = modelRow(registryStore.registry, modelId);
     if (!m?.name) return modelId;
@@ -292,15 +307,21 @@ export function useLongVideoRegistry() {
     return typeof nested === 'number' ? nested : fallback;
   }
 
+  function videoCapabilityForModel(modelId: string): FilmVideoModelParams | undefined {
+    const bare = bareModelId(modelId);
+    return videoModelParams.value[bare] ?? videoModelParams.value[modelId];
+  }
+
   function resolutionOptionsForModel(modelId: string): ResolutionSizeOption[] {
     const bare = bareModelId(modelId);
     return buildResolutionSizeOptions(
       modelParameters(modelId) ?? modelParameters(bare) ?? registryStore.registry?.models?.[bare]?.parameters as Record<string, unknown> | undefined,
+      videoCapabilityForModel(modelId),
     );
   }
 
   function pickOutputSizeForModel(modelId: string, saved?: string | null): string | null {
-    return pickResolutionForModel(modelParameters(modelId), saved);
+    return pickResolutionForModel(modelParameters(modelId), saved, videoCapabilityForModel(modelId));
   }
 
   async function loadRegistry(force = false) {
@@ -310,6 +331,7 @@ export function useLongVideoRegistry() {
   return {
     profile,
     modelLabel,
+    audioModelOptions,
     durationOptions,
     modelParameters,
     modelHasBerniniRenderer,

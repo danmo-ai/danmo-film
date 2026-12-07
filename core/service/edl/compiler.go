@@ -7,6 +7,8 @@ package edl
 
 import (
 	"fmt"
+	"math"
+	"sort"
 	"strings"
 )
 
@@ -17,6 +19,9 @@ type ShotPlacement struct {
 	DurationSec float64
 	Dialogue    []DialoguePlacement
 	Ambience    string
+	// AmbienceAssetRef binds a real ambience bed to this shot. It is placed on
+	// the measured timeline clock, not on the planned one.
+	AmbienceAssetRef string
 }
 
 // DialoguePlacement is one locked dialogue line inside a shot (shot-relative).
@@ -80,76 +85,93 @@ func Compile(in CompileInput) (*Timeline, error) {
 		in.Width, in.Height = 1080, 1920
 	}
 
-	// Shot clock: sequential narrative order.
-	shotStart := map[string]float64{}
-	shotDur := map[string]float64{}
-	var cursor float64
-	for _, sh := range in.Shots {
+	// Narrative order comes from the locked shots; the timeline clock comes from
+	// the MEASURED take durations. Planned shot durations are only a relative
+	// allocation inside one group, so a provider returning 8.2s for a planned
+	// 10s group can no longer push the picture ahead of dialogue and subtitles.
+	shotIndex := map[string]int{}
+	for i, sh := range in.Shots {
 		if strings.TrimSpace(sh.ShotID) == "" || sh.DurationSec <= 0 {
 			return nil, fmt.Errorf("edl shot %q needs an id and positive duration", sh.ShotID)
 		}
-		if _, dup := shotStart[sh.ShotID]; dup {
+		if _, dup := shotIndex[sh.ShotID]; dup {
 			return nil, fmt.Errorf("edl shot %s appears twice in the locked order", sh.ShotID)
 		}
-		shotStart[sh.ShotID] = cursor
-		shotDur[sh.ShotID] = sh.DurationSec
-		cursor += sh.DurationSec
+		shotIndex[sh.ShotID] = i
 	}
-	total := cursor
-
-	// Video track: each accepted take covers a contiguous run of shots exactly
-	// once; take timeline start = first covered shot start.
-	covered := map[string]string{}
-	var videoClips []Clip
-	for _, take := range in.Takes {
+	takes := append([]GroupTake(nil), in.Takes...)
+	for _, take := range takes {
 		if strings.TrimSpace(take.AssetRef) == "" {
 			return nil, fmt.Errorf("take for group %s has no asset_ref", take.GroupID)
 		}
 		if len(take.ShotIDs) == 0 {
 			return nil, fmt.Errorf("take for group %s covers no shots", take.GroupID)
 		}
-		start, ok := shotStart[take.ShotIDs[0]]
-		if !ok {
+		if _, ok := shotIndex[take.ShotIDs[0]]; !ok {
 			return nil, fmt.Errorf("take for group %s references unknown shot %s", take.GroupID, take.ShotIDs[0])
 		}
-		var span float64
-		prev := -1.0
+	}
+	sort.SliceStable(takes, func(a, b int) bool {
+		return shotIndex[takes[a].ShotIDs[0]] < shotIndex[takes[b].ShotIDs[0]]
+	})
+
+	covered := map[string]string{}
+	shotStart := map[string]float64{}
+	shotDur := map[string]float64{}
+	var videoClips []Clip
+	var cursor float64
+	for _, take := range takes {
+		plannedSpan := 0.0
+		prevIdx := -1
 		for _, id := range take.ShotIDs {
-			s, ok := shotStart[id]
+			idx, ok := shotIndex[id]
 			if !ok {
 				return nil, fmt.Errorf("take for group %s references unknown shot %s", take.GroupID, id)
 			}
 			if owner, dup := covered[id]; dup {
 				return nil, fmt.Errorf("shot %s is covered by both group %s and group %s", id, owner, take.GroupID)
 			}
-			if prev >= 0 && s+1e-6 < prev {
-				return nil, fmt.Errorf("take for group %s covers shots out of narrative order", take.GroupID)
+			if prevIdx >= 0 && idx != prevIdx+1 {
+				return nil, fmt.Errorf("take for group %s must cover a contiguous run of shots in narrative order", take.GroupID)
 			}
 			covered[id] = take.GroupID
-			prev = s + shotDur[id]
-			span += shotDur[id]
+			prevIdx = idx
+			plannedSpan += in.Shots[idx].DurationSec
 		}
-		dur := take.DurationSec
-		if dur <= 0 {
-			dur = span
+		actual := take.DurationSec
+		if actual <= 0 || math.IsNaN(actual) || math.IsInf(actual, 0) {
+			return nil, fmt.Errorf("take for group %s has no measured media duration; probe the ingested asset before compiling the EDL", take.GroupID)
+		}
+		scale := 1.0
+		if plannedSpan > 0 {
+			scale = actual / plannedSpan
+		}
+		offset := 0.0
+		for _, id := range take.ShotIDs {
+			idx := shotIndex[id]
+			shotStart[id] = cursor + offset*scale
+			shotDur[id] = in.Shots[idx].DurationSec * scale
+			offset += in.Shots[idx].DurationSec
 		}
 		videoClips = append(videoClips, Clip{
 			ClipID:           "vc_" + take.GroupID,
 			AssetRef:         take.AssetRef,
 			TakeRef:          take.TakeRef,
 			SourceInSec:      0,
-			SourceOutSec:     dur,
-			TimelineStartSec: start,
-			DurationSec:      span,
+			SourceOutSec:     actual,
+			TimelineStartSec: cursor,
+			DurationSec:      actual,
 			NativeAudio:      take.HasAudio,
 			LineageRefs:      append([]string{take.TakeRef}, take.ShotIDs...),
 		})
+		cursor += actual
 	}
 	for _, sh := range in.Shots {
 		if covered[sh.ShotID] == "" {
 			return nil, fmt.Errorf("shot %s has no accepted take; accept group media before compiling the EDL", sh.ShotID)
 		}
 	}
+	total := cursor
 	sortClips(videoClips)
 	shotTake := map[string]string{}
 	for _, clip := range videoClips {
@@ -164,6 +186,12 @@ func Compile(in CompileInput) (*Timeline, error) {
 	for _, sh := range in.Shots {
 		base := shotStart[sh.ShotID]
 		dur := shotDur[sh.ShotID]
+		// Shot-relative dialogue timings are planned seconds; scale them with the
+		// shot's measured window so words stay where the picture puts them.
+		scale := 1.0
+		if sh.DurationSec > 0 {
+			scale = dur / sh.DurationSec
+		}
 		lineCursor := 0.0
 		for i, line := range sh.Dialogue {
 			if strings.TrimSpace(line.Text) == "" {
@@ -183,6 +211,7 @@ func Compile(in CompileInput) (*Timeline, error) {
 			if start < 0 {
 				start = 0
 			}
+			start, span = start*scale, span*scale
 			if start+span > dur+0.5 {
 				return nil, fmt.Errorf("dialogue %s exceeds shot %s (%.2fs > %.2fs); fix Gate 2 timing", line.OccurrenceID, sh.ShotID, start+span, dur)
 			}
@@ -219,6 +248,17 @@ func Compile(in CompileInput) (*Timeline, error) {
 	}
 	sortClips(dialogueClips)
 	sortClips(voiceoverClips)
+
+	// Shot-bound ambience follows the measured clock of its own shot.
+	for _, sh := range in.Shots {
+		if strings.TrimSpace(sh.AmbienceAssetRef) == "" {
+			continue
+		}
+		in.Audio = append(in.Audio, AudioAsset{
+			AssetRef: sh.AmbienceAssetRef, Kind: TrackAmbience,
+			StartSec: shotStart[sh.ShotID], EndSec: shotStart[sh.ShotID] + shotDur[sh.ShotID],
+		})
+	}
 
 	// Ambience / music beds.
 	var ambienceClips, musicClips []Clip

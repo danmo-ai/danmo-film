@@ -236,7 +236,6 @@ const inventory = buildArtifactInventoryProjection({
 });
 assert(inventory.total === 6, 'all inventory rows are retained');
 assert(inventory.items[0].kind === 'episode_story' && inventory.items[0].artifactId === 'story_1', 'typed artifact ref is projected');
-assert(inventory.items[0].version === 'v003' && inventory.items[0].hash === 'sha256:story', 'version and hash are preserved');
 assert(inventory.items[0].statusTone === 'review', 'status tone is projected');
 assert(inventory.byWorkspace.script.length === 1, 'story artifacts belong to script workspace');
 assert(inventory.byWorkspace.cast.length === 1 && inventory.byWorkspace.scenes.length === 1, 'entity inventory is shared by cast and scene workspaces');

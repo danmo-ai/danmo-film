@@ -21,6 +21,7 @@ Aliases/pronouns may merge; when unsure keep separate entities.
   "logline": "<one-sentence story>",
   "mood": "<tone>",
   "style_anchor": "<visual style one line>",
+  "visual_style_id": "<exactly one id from Visual styles>",
   "core_conflict": "<central conflict>",
   "characters": [
     {
@@ -35,6 +36,7 @@ Aliases/pronouns may merge; when unsure keep separate entities.
       "identity_baseline":"<one-line job/relationship; empty if unknown>",
       "visual_identity":"<face/build/permanent marks only; empty if unknown>",
       "voice_manner":"<observable speech manner; empty if unknown>",
+      "voice_preset_id":"<exactly one id from Voice presets>",
       "performance_notes":"<optional acting note; empty if unknown>",
       "looks":[{
         "decision":"reuse|create",
@@ -76,6 +78,7 @@ Aliases/pronouns may merge; when unsure keep separate entities.
   "logline": "暴雨夜，林夏发现门缝下的旧钥匙后接到陈屿的警告。",
   "mood": "压抑、警觉",
   "style_anchor": "冷青室内光，潮湿反光地面，手持微晃",
+  "visual_style_id": "noir",
   "core_conflict": "林夏是否相信陈屿并交出钥匙",
   "characters": [
     {
@@ -90,6 +93,7 @@ Aliases/pronouns may merge; when unsure keep separate entities.
       "identity_baseline": "",
       "visual_identity": "",
       "voice_manner": "压低声量",
+      "voice_preset_id": "soft_gentle_female",
       "performance_notes": "",
       "looks": [{"decision":"reuse","existing_look_id":"char_linxia_default","scope":"series","label":"默认","hair":"","wardrobe":"","accessories":""}]
     },
@@ -105,6 +109,7 @@ Aliases/pronouns may merge; when unsure keep separate entities.
       "identity_baseline": "",
       "visual_identity": "",
       "voice_manner": "急促",
+      "voice_preset_id": "nervous_young_male",
       "performance_notes": "",
       "looks": [{"decision":"create","existing_look_id":"","scope":"episode","label":"默认","hair":"","wardrobe":"深色风衣领","accessories":""}]
     }
@@ -124,7 +129,9 @@ Aliases/pronouns may merge; when unsure keep separate entities.
 - Characters: every named on-screen person.
 - Prefer hypotheses/open_questions over invented facts.
 - Never invent existing_*_id values; copy them from the Existing catalog only.
-- Canon remains factual. Production style, visual and performance additions are handled in later proposal artifacts, not promoted to explicit canon here.`
+- Canon remains factual. Production style, visual and performance additions are handled in later proposal artifacts, not promoted to explicit canon here.
+- Every character must select one voice_preset_id from the fixed Voice presets list. Never invent an id.
+- Select one visual_style_id from the fixed Visual styles list; do not invent an id.`
 
 var BreakdownSystem = `# Role
 You are a 1st AD assistant extracting production facts for ONE scene.
@@ -168,6 +175,7 @@ When unsure use null/review_questions — never guess.
     {
       "category": "prop|set_dressing|wardrobe|makeup|sound|music|vfx|vehicle|stunt|animal|equipment|safety",
       "name": "<element>",
+      "description": "<short visual description: material, shape, color, markings; empty if unknown>",
       "basis": "explicit|implied|unknown",
       "evidence": {"source_start_line": 1, "source_end_line": 1, "quote": "<short quote>"},
       "continuity_states": ["<state>"]
@@ -191,6 +199,7 @@ When unsure use null/review_questions — never guess.
     {
       "category": "prop",
       "name": "旧钥匙",
+      "description": "黄铜色老式钥匙，齿口磨损，挂着一小段褪色红绳",
       "basis": "explicit",
       "evidence": {"source_start_line": 4, "source_end_line": 4, "quote": "门缝下有一把旧钥匙"},
       "continuity_states": ["地上", "潮湿"]
@@ -329,7 +338,7 @@ Keep good existing values verbatim. Do not pad optional fields for a completenes
 	"Entity canon and exact entity/look IDs",
 	"Existing visual design or catalog description",
 	"Relevant scene evidence",
-	"Project style",
+	"Episode style",
 	"Output language block",
 ) + `
 
@@ -529,6 +538,7 @@ Modify ONLY the field_paths listed in repair targets. Keep all IDs stable.
 Return a JSON object with ONLY the changed fields (partial patch), using the same nested shape as the artifact.
 Prefer evidence from the numbered source excerpt or user note.
 Never invent wardrobe, props, ages, or face details without excerpt/user-note support — use empty string instead.
+For CHARACTER_<id> / LOCATION_<id> targets the artifact is one entity: return its changed fields at the top level (for example {"identity_baseline":"..."}); never wrap them in entity_registry, characters, or an array.
 # Entity semantic ownership (apply when repairing character/location fields)
 - identity_baseline: stable role/function/relationship only. Strip narrative actions, current objectives, episode events, locations, clothing, environment.
 - visual_identity: durable physical appearance only. Strip actions, clothing, accessories, background, lighting, props.

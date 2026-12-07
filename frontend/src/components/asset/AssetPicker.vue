@@ -420,7 +420,7 @@ function selectLibraryRow(row: { id: string; previewUrl: string }) {
   height: 72px;
   padding: 0;
   border: 1px solid var(--dq-border);
-  border-radius: 8px;
+  border-radius: var(--film-radius-sm);
   overflow: hidden;
   cursor: pointer;
   background: var(--dq-bg-base);
@@ -446,7 +446,7 @@ function selectLibraryRow(row: { id: string; previewUrl: string }) {
   bottom: 2px;
   font-size: var(--dq-font-size-caption);
   padding: 1px 4px;
-  border-radius: 4px;
+  border-radius: var(--film-radius-xs);
   background: var(--dq-mask);
   color: var(--dq-label-primary);
 }

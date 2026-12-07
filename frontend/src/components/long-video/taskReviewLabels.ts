@@ -1,6 +1,6 @@
 export const taskReviewLabels = {
   zh: {
-    startReview: '开始审校',
+    startReview: '确认制作方案',
     blockers: '{n} 个阻断',
     issues: '{n} 个待处理问题',
     moreIssues: '另有 {n} 个问题',
@@ -30,7 +30,7 @@ export const taskReviewLabels = {
     promptPreview: '高级：查看请求与提示词',
   },
   en: {
-    startReview: 'Start review',
+    startReview: 'Review production plan',
     blockers: '{n} blockers',
     issues: '{n} open issues',
     moreIssues: '{n} more issues',

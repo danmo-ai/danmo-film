@@ -94,7 +94,9 @@ func BuildProcessPreview(opts ProcessPreviewOpts) (*ProcessPreview, error) {
 		add(StageStoryReview, "Independent story review / 独立故事审校", "Independent whole-story editor", storyAuditPrompt(pipe))
 	}
 	if !opts.ReviewOnly && opts.RerunStage != StageDirectionReview && len(selected) > 0 {
-		add(StageDirectionScenes, "Episode direction bundle / 整集导演包", episodeDirectionSystem, episodeDirectionPrompt(pipe, selected, ProcessOpts{TargetDurationSec: opts.TargetDurationSec, SegmentDurationSec: opts.SegmentDurationSec, MaxClipSec: opts.MaxClipSec}))
+		directionOpts := ProcessOpts{TargetDurationSec: opts.TargetDurationSec, SegmentDurationSec: opts.SegmentDurationSec, MaxClipSec: opts.MaxClipSec}
+		add(StageDirectionScenes, "Episode direction: shot list / 导演镜头表", episodeDirectionShotSystem, episodeDirectionPrompt(pipe, selected, directionOpts))
+		add(StageDirectionScenes, "Episode direction: execution / 导演执行包", episodeDirectionExecutionSystem, episodeDirectionPrompt(pipe, selected, directionOpts)+" Locked shot table: produced and validated by the shot-list pass before this call.")
 	}
 	if opts.ReviewOnly || opts.RerunStage == StageDirectionReview || directionNeedsReview(pipe, ProcessOpts{Instruction: opts.Instruction}) || pipe.AuditReport == nil {
 		add(StageDirectionReview, "Director review / 导演审校", "Independent director review", directionAuditPrompt(pipe))
@@ -105,7 +107,7 @@ func BuildProcessPreview(opts ProcessPreviewOpts) (*ProcessPreview, error) {
 	}
 	blocks := []PreviewBlock{{ID: "script", Label: "Numbered script", Source: "source_document", Content: pipe.SourceDocument.NumberedText, Bytes: len(pipe.SourceDocument.NumberedText)}}
 	if opts.ExistingRoster != nil {
-		blocks = append(blocks, PreviewBlock{ID: "roster", Label: "Project roster / 项目目录", Source: "existing_roster", Content: string(mustJSON(opts.ExistingRoster))})
+		blocks = append(blocks, PreviewBlock{ID: "roster", Label: "Series roster / 剧角色与场景目录", Source: "existing_roster", Content: string(mustJSON(opts.ExistingRoster))})
 	}
 	return &ProcessPreview{ContractVersion: "film-run-preview-v3", Kind: "parse_to_blueprint", SourceHash: pipe.SourceHash,
 		Blocks: blocks,

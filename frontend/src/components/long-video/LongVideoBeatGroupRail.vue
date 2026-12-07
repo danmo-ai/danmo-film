@@ -11,15 +11,8 @@
           :group="group"
           :shots="shots"
           :selection="selection"
-          :variant="variant"
-          :keyframe-generating-index="keyframeGeneratingIndex"
-          :segment-generating-indices="segmentGeneratingIndices"
-          :parse-regenerating="beatRegeneratingIndex === group.beatIndex"
-          :omni-mode="omniMode"
-          @select-segment="$emit('select-segment', $event)"
-          @insert-anchor="$emit('insert-anchor', $event)"
-          @resplit-beat="$emit('resplit-beat', $event)"
-          @regenerate-beat="$emit('regenerate-beat', $event)"
+          :preview="previewFor(group.groupId)"
+          @select-group="$emit('select-group', $event)"
         />
       </div>
     </div>
@@ -29,35 +22,34 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { groupShotsByBeat } from '@/utils/longVideoProject';
+import { groupShotsByPreview } from '@/utils/longVideoEpisode';
+import type { MediaGroupPreview } from '@/utils/omniRequestCompile';
 import LongVideoBeatGroupCard from './LongVideoBeatGroupCard.vue';
 import type { LongVideoSelection, LongVideoShotState } from '@/types';
 
-const props = withDefaults(defineProps<{
+const props = defineProps<{
   shots: LongVideoShotState[];
   selection: LongVideoSelection;
-  keyframeGeneratingIndex?: number | null;
-  segmentGeneratingIndices?: number[];
   outputWidth?: number;
   outputHeight?: number;
-  beatRegeneratingIndex?: number | null;
-  variant?: 'rail' | 'list';
-  /** v4 omni production: hide legacy face-anchor / resplit / beat-regen actions. */
-  omniMode?: boolean;
-}>(), {
-  variant: 'rail',
-});
+  groupPreviews?: MediaGroupPreview[];
+}>();
 
 defineEmits<{
-  (e: 'select-segment', index: number): void;
-  (e: 'insert-anchor', groupId: string): void;
-  (e: 'resplit-beat', groupId: string): void;
-  (e: 'regenerate-beat', beatIndex: number): void;
+  (e: 'select-group', groupId: string): void;
 }>();
 
 const { t: $tt } = useI18n();
 
-const groups = computed(() => groupShotsByBeat(props.shots));
+const groups = computed(() => groupShotsByPreview(props.shots, props.groupPreviews));
+
+const previewById = computed(() => new Map(
+  (props.groupPreviews ?? []).map((preview) => [preview.group_id, preview]),
+));
+
+function previewFor(groupId: string): MediaGroupPreview | undefined {
+  return previewById.value.get(groupId);
+}
 
 const railAspectStyle = computed(() => {
   const w = props.outputWidth ?? 1280;

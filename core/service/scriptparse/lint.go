@@ -12,6 +12,7 @@ func LintPipeline(pipe *ScriptPipeline) []RuleFinding {
 	if pipe == nil {
 		return nil
 	}
+	previous := append([]RuleFinding{}, pipe.RuleFindings...)
 	var out []RuleFinding
 	n := 0
 	nextID := func() string {
@@ -131,6 +132,9 @@ func LintPipeline(pipe *ScriptPipeline) []RuleFinding {
 		}
 		for _, id := range sortedValueKeys(bridge.ExitState.CharacterLookIDs) {
 			lookID := bridge.ExitState.CharacterLookIDs[id]
+			if strings.TrimSpace(lookID) == "" {
+				continue
+			}
 			if !lookIDInCurrentRoster(pipe, id, lookID) {
 				out = append(out, RuleFinding{
 					FindingID: nextID(), Source: "rule", Severity: "major",
@@ -334,6 +338,8 @@ func LintPipeline(pipe *ScriptPipeline) []RuleFinding {
 		}
 		out = append(out, lintShotProduction(pipe, si, sh, nextID)...)
 	}
+	out = append(out, lintShotSeams(pipe, nextID)...)
+	out = append(out, lintEpisodePacing(pipe, nextID)...)
 	if pipe.Continuity != nil {
 		for i, state := range pipe.Continuity.SceneStates {
 			out = append(out, lintContinuityBindings(pipe, i, state, nextID)...)
@@ -357,8 +363,45 @@ func LintPipeline(pipe *ScriptPipeline) []RuleFinding {
 		}
 	}
 
-	pipe.RuleFindings = out
-	return out
+	// Keep a repair/acceptance history. A repaired finding no longer appears in
+	// the new lint output, but the review record must still show it as resolved.
+	// A confirmed finding that is still present stays accepted and suppresses
+	// the regenerated open duplicate.
+	newKeys := map[string]bool{}
+	for _, finding := range out {
+		newKeys[findingKey(finding)] = true
+	}
+	acceptedKeys := map[string]bool{}
+	preserved := []RuleFinding{}
+	seen := map[string]bool{}
+	for _, old := range previous {
+		if old.Status != "resolved" && old.Status != "accepted" {
+			continue
+		}
+		key := findingKey(old)
+		if seen[key] {
+			continue
+		}
+		if old.Status == "resolved" && newKeys[key] {
+			continue
+		}
+		preserved = append(preserved, old)
+		seen[key] = true
+		if old.Status == "accepted" {
+			acceptedKeys[key] = true
+		}
+	}
+	if len(acceptedKeys) > 0 {
+		filtered := out[:0]
+		for _, finding := range out {
+			if !acceptedKeys[findingKey(finding)] {
+				filtered = append(filtered, finding)
+			}
+		}
+		out = filtered
+	}
+	pipe.RuleFindings = append(preserved, out...)
+	return pipe.RuleFindings
 }
 
 func newQualityFinding(nextID func() string, stage, artifactID, version, sceneID, path, category, severity, problem, actual, expected string) RuleFinding {
@@ -369,6 +412,10 @@ func newQualityFinding(nextID func() string, stage, artifactID, version, sceneID
 		EvidenceQuote: actual, Actual: actual, Expected: expected, Category: category,
 		Stage: stage, RepairMode: "llm_patch", NeedsLLM: true, Status: "open",
 	}
+}
+
+func findingKey(f RuleFinding) string {
+	return f.FieldPath + "||" + f.Category + "||" + f.Problem
 }
 
 func verbatimDialogueProblem(source *SourceDocument, occurrence DialogueOccurrence) string {
@@ -711,6 +758,10 @@ func looksLikeNarrativeOrScene(s string) bool {
 	if s == "" {
 		return false
 	}
+	// Time-anchored events ("报到第三天") describe episode progress, not identity.
+	if containsOrdinalDay(s) {
+		return true
+	}
 	// Chinese: aspect markers attached to verbs indicate ongoing/completed action.
 	for _, marker := range []string{"正在", "正", "了", "着", "过"} {
 		if strings.Contains(s, marker) {
@@ -740,6 +791,36 @@ func looksLikeNarrativeOrScene(s string) bool {
 		if strings.Contains(lower, prep) {
 			return true
 		}
+	}
+	return false
+}
+
+// containsOrdinalDay detects Chinese ordinal-day phrases (第3天 / 第三天),
+// which always anchor an episode event rather than a durable identity.
+func containsOrdinalDay(s string) bool {
+	runes := []rune(s)
+	for i, r := range runes {
+		if r != '第' {
+			continue
+		}
+		j := i + 1
+		for j < len(runes) && isNumeralRune(runes[j]) {
+			j++
+		}
+		if j > i+1 && j < len(runes) && runes[j] == '天' {
+			return true
+		}
+	}
+	return false
+}
+
+func isNumeralRune(r rune) bool {
+	if r >= '0' && r <= '9' {
+		return true
+	}
+	switch r {
+	case '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '百', '千', '两':
+		return true
 	}
 	return false
 }

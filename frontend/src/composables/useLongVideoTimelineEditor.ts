@@ -30,7 +30,9 @@ export interface TimelineVersionFields {
   final_review_ref?: Record<string, unknown>;
 }
 
-export type TimelineResponse = EdlTimeline & TimelineVersionFields;
+export interface TimelineResponse extends TimelineVersionFields {
+  timeline: EdlTimeline;
+}
 
 export interface TimelineSaveResult extends TimelineVersionFields {
   timeline: EdlTimeline;
@@ -121,6 +123,7 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
   const renderStatus = ref('');
   const renderDirty = ref(true);
   const finalReviewInvalid = ref(false);
+  const finalReviewRef = ref<Record<string, unknown> | null>(null);
   const renderResult = ref<Record<string, unknown> | null>(null);
   const reviewResult = ref<unknown>(null);
   const selectedClip = ref<{ kind: EditableTimeline['tracks'][number]['kind']; clipId: string } | null>(null);
@@ -194,6 +197,7 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
     renderStatus.value = '';
     renderDirty.value = true;
     finalReviewInvalid.value = false;
+    finalReviewRef.value = null;
     renderResult.value = null;
     reviewResult.value = null;
     selectedClip.value = null;
@@ -215,19 +219,22 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
     render_status?: string;
     render_dirty?: boolean;
     final_review_invalid?: boolean;
+    final_review_ref?: Record<string, unknown> | null;
   }): void {
     if (view.timeline_ref) currentRef.value = cloneTimeline(view.timeline_ref);
-    const refHash = view.timeline_ref_hash || String(view.timeline_ref?.hash || '');
+    const refHash = view.timeline_ref_hash || String(view.timeline_hash || '');
     if (refHash) currentHash.value = refHash;
     if (view.render_status != null) renderStatus.value = view.render_status;
     if (view.render_dirty != null) renderDirty.value = view.render_dirty;
     if (view.final_review_invalid != null) finalReviewInvalid.value = view.final_review_invalid;
+    if ('final_review_ref' in view) finalReviewRef.value = cloneTimeline(view.final_review_ref ?? {});
   }
 
   function markLocalRenderStale(): void {
     if (renderStatus.value === 'rendered') renderStatus.value = 'pending';
     renderDirty.value = true;
     finalReviewInvalid.value = true;
+    finalReviewRef.value = null;
   }
 
   async function load(): Promise<EditableTimeline | null> {
@@ -248,14 +255,14 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
         return null;
       }
       let version: TimelineVersionFields = raw;
-      if (!raw.timeline_ref || !(raw.timeline_ref_hash || raw.timeline_ref.hash)) {
+      if (!raw.timeline_ref || !(raw.timeline_ref_hash || raw.timeline_hash)) {
         // Version metadata may live in a sibling status endpoint; never guess
         // a save base when neither response supplies it.
         version = await client.getEdlStatus?.(id) ?? raw;
       }
       if (request !== requestSequence || id !== episodeId.value.trim()) return null;
       clearHistory();
-      acceptServerTimeline(raw);
+      acceptServerTimeline(raw.timeline);
       loadedEpisodeId.value = id;
       updateVersion(version);
       const renderAssetID = String(version.render_asset_id || '');
@@ -350,7 +357,7 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
     if (!currentHash.value || !currentRef.value || (loadedEpisodeId.value && loadedEpisodeId.value !== id) || operation.value !== 'idle') {
       reportError('save', new Error(
         !currentHash.value || !currentRef.value
-          ? 'load the immutable timeline ref/hash before saving'
+          ? 'load the current timeline hash before saving'
           : loadedEpisodeId.value !== id
             ? 'episode changed; load its timeline before saving'
             : `cannot save while timeline operation is ${operation.value}`,
@@ -375,7 +382,7 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
       const saved = normalizeTimeline(result.timeline);
       savedTimeline.value = cloneTimeline(saved);
       currentRef.value = cloneTimeline(result.timeline_ref);
-      currentHash.value = result.timeline_ref_hash || String(result.timeline_ref.hash || '');
+      currentHash.value = result.timeline_ref_hash || String(result.timeline_hash || '');
       if (!currentHash.value) throw new Error('saved EDL is missing its immutable ref hash');
       renderStatus.value = result.render_status;
       renderDirty.value = result.render_dirty;
@@ -446,15 +453,15 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
       if (action !== actionSequence || id !== episodeId.value.trim()) return null;
       const raw = 'timeline' in result ? result.timeline : result;
       let envelope = (('timeline' in result ? result : raw) as unknown) as TimelineVersionFields;
-      if ((!envelope.timeline_ref || !(envelope.timeline_ref_hash || envelope.timeline_ref.hash))
+      if ((!envelope.timeline_ref || !(envelope.timeline_ref_hash || envelope.timeline_hash))
         && (options.client ?? productionClient()).getEdlStatus) {
         envelope = await (options.client ?? productionClient()).getEdlStatus!(id) ?? envelope;
         if (action !== actionSequence || id !== episodeId.value.trim()) return null;
       }
       acceptServerTimeline(raw);
       updateVersion(envelope);
-      if (!envelope.timeline_ref || !(envelope.timeline_ref_hash || envelope.timeline_ref.hash)) {
-        throw new Error('compiled EDL is missing its immutable version; refresh from the server');
+      if (!envelope.timeline_ref || !(envelope.timeline_ref_hash || envelope.timeline_hash)) {
+        throw new Error('compiled EDL is missing its content hash; refresh from the server');
       }
       clearHistory();
       loadedEpisodeId.value = id;
@@ -555,7 +562,19 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
       });
       if (action !== actionSequence || id !== episodeId.value.trim()) return null;
       reviewResult.value = result;
+      const snapshot = result && typeof result === 'object' ? result as Record<string, unknown> : {};
+      let ref = snapshot.final_review_ref
+        ?? (snapshot.state && typeof snapshot.state === 'object' ? (snapshot.state as Record<string, unknown>).final_review_ref : undefined);
+      if ((!ref || typeof ref !== 'object' || Array.isArray(ref)) && options.client?.getEdlStatus) {
+        const statusResult = await options.client.getEdlStatus(id);
+        if (action !== actionSequence || id !== episodeId.value.trim()) return null;
+        ref = statusResult?.final_review_ref;
+      }
+      if (!ref || typeof ref !== 'object' || Array.isArray(ref)) {
+        throw new Error('final review succeeded but no immutable final_review_ref was returned; reload before delivery');
+      }
       finalReviewInvalid.value = false;
+      finalReviewRef.value = cloneTimeline(ref as Record<string, unknown>);
       status.value = 'final_approved';
       options.onToast?.('Final review approved', 'success');
       options.onChanged?.();
@@ -590,6 +609,7 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
     renderStatus,
     renderDirty,
     finalReviewInvalid,
+    finalReviewRef,
     renderResult,
     reviewResult,
     selectedClip,

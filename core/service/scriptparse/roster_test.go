@@ -215,3 +215,42 @@ func TestEnsureSingleProtagonistDemotesExtras(t *testing.T) {
 		t.Fatalf("roles %#v", reg.Characters)
 	}
 }
+
+func TestNormalizeCharacterVoicePresets(t *testing.T) {
+	reg := &EntityRegistry{Characters: []RegistryCharacter{
+		{Name: "陆沉", Role: "protagonist", GenderPresentation: "男", VoicePresetID: "deep_calm_male"},
+		{Name: "林娜", Role: "supporting", GenderPresentation: "女", VoicePresetID: "not_a_preset"},
+		{Name: "老王", Role: "supporting", GenderPresentation: "男", VoicePresetID: "cold_sharp_male", VoiceDescription: "手工音色"},
+	}}
+	NormalizeCharacterVoicePresets(reg)
+	if reg.Characters[0].VoiceDescription == "" {
+		t.Fatalf("valid preset not normalized: %#v", reg.Characters[0])
+	}
+	if reg.Characters[1].VoicePresetID == "not_a_preset" || reg.Characters[1].VoiceDescription == "" {
+		t.Fatalf("invalid preset not recovered: %#v", reg.Characters[1])
+	}
+	if reg.Characters[2].VoiceDescription != "冷峻、锋利、吐字利落的青年男声" {
+		t.Fatalf("existing preset not preserved: %#v", reg.Characters[2])
+	}
+	prompt := voicePresetPrompt()
+	for _, preset := range VoicePresets() {
+		if !strings.Contains(prompt, preset.ID) || !strings.Contains(prompt, preset.Description) {
+			t.Fatalf("preset prompt missing %s", preset.ID)
+		}
+	}
+}
+
+func TestNormalizeVisualStyle(t *testing.T) {
+	if style, ok := NormalizeVisualStyle("ink_wash", ""); !ok || style.ID != "ink_wash" {
+		t.Fatalf("valid style not found: %#v %v", style, ok)
+	}
+	if style, ok := NormalizeVisualStyle("not_a_style", "蜡笔手绘，粗糙纸纹"); !ok || style.ID != "crayon" {
+		t.Fatalf("style inference failed: %#v %v", style, ok)
+	}
+	prompt := visualStylePrompt()
+	for _, style := range VisualStyles() {
+		if !strings.Contains(prompt, style.ID) || !strings.Contains(prompt, style.Label) {
+			t.Fatalf("visual style prompt missing %s", style.ID)
+		}
+	}
+}

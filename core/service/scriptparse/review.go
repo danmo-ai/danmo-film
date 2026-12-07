@@ -68,6 +68,8 @@ type CastIdentitySnapshot struct {
 	VisualIdentity      string   `json:"visual_identity,omitempty"`
 	VoiceManner         string   `json:"voice_manner,omitempty"`
 	VoiceID             string   `json:"voice_id,omitempty"`
+	VoicePresetID       string   `json:"voice_preset_id,omitempty"`
+	VoiceDescription    string   `json:"voice_description,omitempty"`
 }
 
 type breakdownStoryCanon struct {
@@ -151,6 +153,7 @@ func CaptureStoryInvariantSnapshot(pipe *ScriptPipeline) StoryInvariantSnapshot 
 				Basis: character.Basis, ExistingCharacterID: character.ExistingCharacterID, AgeRange: character.AgeRange,
 				GenderPresentation: character.GenderPresentation, IdentityBaseline: character.IdentityBaseline,
 				VisualIdentity: character.VisualIdentity, VoiceManner: character.VoiceManner, VoiceID: character.VoiceID,
+				VoicePresetID: character.VoicePresetID, VoiceDescription: character.VoiceDescription,
 			}
 		}
 	}
@@ -285,6 +288,25 @@ var immutableIDFields = map[string]bool{
 	"reference_asset_id": true,
 }
 
+// A shot's cast binding look_id is a selectable reference, not the identity of
+// the look artifact. Repairs may reassign a shot to another valid look.
+func isImmutableIDField(path, key string) bool {
+	if !immutableIDFields[key] {
+		return false
+	}
+	// References are rebindable; identity is not. A repair may point a shot at
+	// the correct location, look, prop, cast member or voice without changing
+	// what that entity IS. Registry identity fields stay immutable.
+	switch key {
+	case "look_id", "character_id":
+		return !(strings.Contains(path, "cast_bindings") || strings.Contains(path, "performance_plans") || strings.Contains(path, "subjects"))
+	case "location_id", "location_look_id", "voice_id", "reference_asset_id":
+		return !strings.Contains(path, "shot_list[")
+	default:
+		return true
+	}
+}
+
 func immutableIDFindings(patch ArtifactPatch, path string, before, after any) []ReviewFinding {
 	var findings []ReviewFinding
 	var walk func(string, any, any)
@@ -307,7 +329,7 @@ func immutableIDFindings(patch ArtifactPatch, path string, before, after any) []
 			for _, key := range ordered {
 				oldChild, oldOK := oldMap[key]
 				newChild, newOK := newMap[key]
-				if immutableIDFields[key] && oldOK && newOK && !reflect.DeepEqual(oldChild, newChild) {
+				if isImmutableIDField(currentPath, key) && oldOK && newOK && !reflect.DeepEqual(oldChild, newChild) {
 					identityPath := key
 					if currentPath != "" {
 						identityPath = currentPath + "." + key
@@ -332,7 +354,7 @@ func immutableIDFindings(patch ArtifactPatch, path string, before, after any) []
 		}
 	}
 	walk(path, normalizeJSONValue(before), normalizeJSONValue(after))
-	if leaf := pathLeaf(path); immutableIDFields[leaf] && !reflect.DeepEqual(before, after) {
+	if leaf := pathLeaf(path); isImmutableIDField(path, leaf) && !reflect.DeepEqual(before, after) {
 		findings = append(findings, newReviewFinding(patch, path, "immutable_id_changed", "artifact identity fields cannot be changed by a repair", before, after))
 	}
 	return findings

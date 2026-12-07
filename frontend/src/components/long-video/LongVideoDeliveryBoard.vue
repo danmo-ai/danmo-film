@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useLongVideoTimelineEditor } from '@/composables/useLongVideoTimelineEditor';
-import { toast } from '@/utils/feedback';
+import { confirm, toast } from '@/utils/feedback';
 import { api } from '@/utils/api';
 import type { AssetRow, MusicBedBinding } from '@/types';
 import {
@@ -30,6 +30,8 @@ type AudioAssetRow = AssetRow;
 type AudioTrackKind = 'dialogue' | 'voiceover' | 'ambience' | 'music';
 const props = defineProps<{
   episodeId: string;
+  /** True only while the delivery tab is visible; the board never loads or compiles in the background. */
+  active?: boolean;
   outputWidth?: number;
   outputHeight?: number;
   finalAssetId?: string;
@@ -37,27 +39,77 @@ const props = defineProps<{
   /** Direction-layer per-shot BGM suggestions (AudioPlan.music_note). */
   musicNotes?: Array<{ shot_id: string; note: string }>;
 }>();
-const emit = defineEmits<{ rendered: [result: Record<string, unknown>]; changed: []; back: [] }>();
+const emit = defineEmits<{
+  rendered: [result: Record<string, unknown>];
+  changed: [];
+  back: [];
+  'status-change': [status: {
+    timeline_hash?: string;
+    render_status?: string;
+    render_dirty: boolean;
+    final_review_invalid?: boolean;
+    final_review_ref?: Record<string, unknown> | null;
+  }];
+}>();
 const { t: $tt } = useI18n();
 const episodeId = computed(() => props.episodeId || '');
 const width = computed(() => props.outputWidth || 1920);
 const height = computed(() => props.outputHeight || 1080);
+/** Upstream "not generated yet" compile refusals, rewritten as one actionable hint. */
+function notReadyHint(raw: string): string {
+  const text = raw.toLowerCase();
+  if (text.includes('pick one before compiling the edl') || text.includes('exactly one take')) {
+    return '有镜头存在多个 Take，请先在分镜里选定一个再导入剪辑';
+  }
+  const notReady = [
+    'before compiling the edl',
+    'no accepted take',
+    'has no media',
+    'is locked',
+    'is generating',
+    'media_ready',
+    'take is missing',
+    '还没有生成',
+  ];
+  return notReady.some((pattern) => text.includes(pattern))
+    ? '本集还有分镜镜头未生成完成，全部视频就绪后才能导入剪辑'
+    : '';
+}
+function friendlyError(raw: string): string {
+  return notReadyHint(raw) || raw;
+}
 function pushToast(message: string, kind: 'success' | 'info' | 'error' = 'info'): void {
-  if (kind === 'error') toast.error(message);
+  if (kind === 'error') toast.error(friendlyError(message));
   else if (kind === 'success') toast.success(message);
   else toast.info(message);
+}
+async function requestConfirmation(message: string, title: string): Promise<boolean> {
+  try {
+    await confirm(message, title, { type: 'warning' });
+    return true;
+  } catch {
+    return false;
+  }
 }
 const editor = useLongVideoTimelineEditor(episodeId, width, height, {
   onToast: pushToast,
   onChanged: () => emit('changed'),
-  confirmCompile: () => window.confirm('重新导入会替换当前剪辑，但不会修改上游剧本、分镜和已验收素材。是否继续？'),
-  confirmFinalReview: () => window.confirm('确认当前已渲染版本为本集最终成片？后续剪辑会使本次终审失效。'),
+  confirmCompile: () => requestConfirmation(
+    '重新导入会替换当前剪辑，但不会修改上游剧本、分镜和已接受素材。是否继续？',
+    '从分镜重新导入',
+  ),
+  confirmFinalReview: () => requestConfirmation(
+    '确认当前已渲染版本为本集最终成片？后续剪辑会使本次终审失效。',
+    '确认本版成片',
+  ),
 });
 const {
   timeline, currentHash, currentRef, dirty, busy, operation, status,
-  renderStatus, renderDirty, renderResult, finalReviewInvalid, error,
+  renderStatus, renderDirty, renderResult, finalReviewInvalid, finalReviewRef, error,
   selectedClip, currentTime, canUndo, canRedo,
 } = editor;
+/** A "media not ready" notice belongs in the empty state, not as a red error banner. */
+const displayError = computed(() => (error.value && !notReadyHint(error.value) ? error.value : ''));
 
 const videoElement = ref<HTMLVideoElement | null>(null);
 const previewMode = ref<'cut' | 'final'>('cut');
@@ -137,6 +189,19 @@ const outputInfo = computed(() => {
   return output || renderResult.value || {};
 });
 const isFinalApproved = computed(() => status.value === 'final_approved' && !finalReviewInvalid.value);
+watch(
+  [timeline, renderStatus, renderDirty, finalReviewInvalid, status],
+  () => {
+    emit('status-change', {
+      timeline_hash: timeline.value ? currentHash.value : '',
+      render_status: renderStatus.value,
+      render_dirty: renderDirty.value,
+      final_review_invalid: finalReviewInvalid.value,
+      final_review_ref: isFinalApproved.value ? finalReviewRef.value : null,
+    });
+  },
+  { immediate: true, deep: true },
+);
 const canRender = computed(() => Boolean(timeline.value && !dirty.value && !busy.value));
 const canApprove = computed(() => canRender.value && renderStatus.value === 'rendered' && !renderDirty.value);
 const isReady = computed(() => Boolean(props.episodeId));
@@ -176,7 +241,7 @@ function timecode(seconds: number): string {
 function clipWidth(clip: EditableClip): number { return Math.max(8, clip.duration_sec * zoom.value); }
 function clipLeft(clip: EditableClip): number { return clip.timeline_start_sec * zoom.value; }
 function clipEnd(clip: EditableClip): number { return clip.timeline_start_sec + clip.duration_sec; }
-function trackHeight(kind: EdlTrackKind): number { return kind === 'video' ? 74 : kind === 'subtitle' ? 46 : 42; }
+function trackHeight(kind: EdlTrackKind): number { return kind === 'video' ? 78 : kind === 'subtitle' ? 50 : 54; }
 function seek(value: number): void {
   pause();
   editor.setCurrentTime(Math.max(0, Math.min(duration.value, value)));
@@ -247,7 +312,7 @@ function syncAudioClock(): void {
 }
 async function togglePlay(): Promise<void> {
   if (playing.value) { pause(); return; }
-  if (!previewUrl.value) { pushToast(previewMode.value === 'final' ? '当前版本尚无成片' : '当前时间没有已验收的视频素材', 'info'); return; }
+  if (!previewUrl.value) { pushToast(previewMode.value === 'final' ? '当前版本尚无成片' : '当前时间没有已接受的视频素材', 'info'); return; }
   playing.value = true;
   syncPreview();
   syncAudio();
@@ -278,6 +343,12 @@ function selectClip(kind: EdlTrackKind, id: string): void {
   pause();
   editor.setSelectedClip(kind, id);
   inspectorTab.value = 'clip';
+}
+function selectClipKeyboard(event: KeyboardEvent, kind: EdlTrackKind, id: string): void {
+  if (event.key !== 'Enter' && event.code !== 'Space') return;
+  event.preventDefault();
+  event.stopPropagation();
+  selectClip(kind, id);
 }
 function editClip(fn: (clip: EditableClip) => void): void {
   const clip = selected.value?.clip;
@@ -335,11 +406,14 @@ function splitSelected(): void {
     pushToast('已在播放头切分；关联音频与字幕按源血缘同步更新', 'success');
   }
 }
-function deleteSelected(): void {
+async function deleteSelected(): Promise<void> {
   const clip = selected.value?.clip;
   const track = selected.value?.track;
   if (!clip || !track) return;
-  if (track.kind === 'video' && !window.confirm('排除此片段会同时排除其源区间关联的对白、旁白和字幕。是否继续？')) return;
+  if (track.kind === 'video' && !await requestConfirmation(
+    '排除此片段会同时排除其源区间关联的对白、旁白和字幕。是否继续？',
+    '排除视频片段',
+  )) return;
   if (editor.applyEdit((current: EditableTimeline) => removeClip(current, track.kind, clip.clip_id))) {
     editor.setSelectedClip(track.kind, null);
   }
@@ -406,7 +480,10 @@ function pointerUp(): void {
 function onKeydown(event: KeyboardEvent): void {
   const element = event.target as HTMLElement | null;
   if (element?.matches('input, textarea, select, [contenteditable="true"]')) return;
-  if (event.code === 'Space') { event.preventDefault(); void togglePlay(); }
+  if (event.code === 'Space' && element?.getAttribute('role') !== 'button' && element?.tagName !== 'BUTTON') {
+    event.preventDefault();
+    void togglePlay();
+  }
   if (event.key === 'ArrowLeft') { event.preventDefault(); step(event.shiftKey ? -25 : -1); }
   if (event.key === 'ArrowRight') { event.preventDefault(); step(event.shiftKey ? 25 : 1); }
   if (event.key.toLowerCase() === 's' && !event.metaKey && !event.ctrlKey) { event.preventDefault(); splitSelected(); }
@@ -421,10 +498,8 @@ function onKeydown(event: KeyboardEvent): void {
 async function loadTimeline(): Promise<void> {
   pause();
   renderResultReset();
+  // Read-only: an EDL is imported only by the explicit "导入分镜" action below.
   await editor.load();
-  if (status.value === 'no_current_timeline' && episodeId.value && isReady.value) {
-    await editor.compile({ confirmed: true });
-  }
   await nextTick(syncPreview);
 }
 function renderResultReset(): void {
@@ -433,9 +508,15 @@ function renderResultReset(): void {
   selectedAssetId.value = '';
 }
 async function reimport(): Promise<void> {
-  if (dirty.value && !window.confirm('当前还有未保存修改。重新导入将丢弃这些本地草稿，是否继续？')) return;
+  const firstImport = !timeline.value;
+  if (!firstImport && dirty.value && !await requestConfirmation(
+    '当前还有未保存修改。重新导入将丢弃这些本地草稿，是否继续？',
+    '放弃未保存剪辑',
+  )) return;
   pause();
-  await editor.compile();
+  // A first import is already an explicit user action; only replacing a live
+  // timeline needs the extra confirmation from confirmCompile.
+  await editor.compile({ confirmed: firstImport });
   await nextTick(syncPreview);
 }
 async function save(): Promise<void> { await editor.save(); }
@@ -561,11 +642,24 @@ function selectPreview(mode: 'cut' | 'final'): void {
   nextTick(syncPreview);
 }
 
-watch(episodeId, () => { void loadTimeline(); void loadProductionState(); });
+/** Background tabs stay mounted (v-show) but must not touch the EDL until visible. */
+let surfaceLoaded = false;
+function markActiveSurface(): void {
+  if (surfaceLoaded || !props.active || !episodeId.value) return;
+  surfaceLoaded = true;
+  void loadTimeline();
+  void loadProductionState();
+}
+
+watch(episodeId, () => {
+  surfaceLoaded = false;
+  if (props.active) markActiveSurface();
+});
+watch(() => props.active, (active) => { if (active) markActiveSurface(); });
 watch(previewUrl, () => { nextTick(syncPreview); });
 watch(() => selected.value?.clip?.clip_id, (id) => { if (id && id !== lastVideoClipId.value) lastVideoClipId.value = id; });
 watch(assetSearch, () => { if (assetDialog.value) void openAssets(assetTrack.value, assetPurpose.value); });
-onMounted(() => { void loadTimeline(); void loadProductionState(); startClock(); window.addEventListener('keydown', onKeydown); });
+onMounted(() => { markActiveSurface(); startClock(); window.addEventListener('keydown', onKeydown); });
 onBeforeUnmount(() => {
   pause();
   if (playbackTimer) clearInterval(playbackTimer);
@@ -578,8 +672,10 @@ onBeforeUnmount(() => {
   <section class="final-cut" @click.self="editor.setSelectedClip('video', null)">
     <header class="cut-toolbar">
       <div class="cut-title">
-        <span class="cut-kicker">FINAL CUT / 本地六轨 EDL</span>
-        <h2>剪辑成片</h2>
+        <div>
+          <span class="cut-kicker">FINAL CUT / 本地六轨剪辑</span>
+          <h2>剪辑成片</h2>
+        </div>
         <span class="version-pill" :class="{ 'is-dirty': dirty }">{{ editorStatusLabel }}</span>
       </div>
       <div class="cut-version">
@@ -587,19 +683,57 @@ onBeforeUnmount(() => {
         <code :title="currentHash">{{ currentRef?.path || '等待服务端版本' }}</code>
         <small v-if="currentHash">hash {{ currentHash.slice(0, 12) }}</small>
       </div>
-      <div class="cut-actions">
-        <button class="cut-button" :disabled="!canUndo || busy" title="撤销 (⌘/Ctrl+Z)" @click="pause(); editor.undo()">↶ 撤销</button>
-        <button class="cut-button" :disabled="!canRedo || busy" title="重做 (⌘/Ctrl+Shift+Z)" @click="pause(); editor.redo()">↷ 重做</button>
-        <button class="cut-button" :disabled="busy" @click="reimport">从分镜重新导入</button>
-        <button class="cut-button" :disabled="!dirty || busy" @click="save">{{ operation === 'saving' ? '保存中…' : '保存剪辑' }}</button>
-        <button class="cut-button cut-button--primary" :disabled="!canRender" @click="render">{{ operation === 'rendering' ? 'ffmpeg 渲染中…' : '渲染当前版本' }}</button>
+      <div class="cut-actions" aria-label="剪辑版本操作">
+        <DqButton
+          size="sm"
+          aria-label="撤销上一步剪辑"
+          title="撤销 (⌘/Ctrl+Z)"
+          :disabled="!canUndo || busy"
+          @click="pause(); editor.undo()"
+        >↶ 撤销</DqButton>
+        <DqButton
+          size="sm"
+          aria-label="重做下一步剪辑"
+          title="重做 (⌘/Ctrl+Shift+Z)"
+          :disabled="!canRedo || busy"
+          @click="pause(); editor.redo()"
+        >↷ 重做</DqButton>
+        <DqButton
+          size="sm"
+          aria-label="从分镜重新导入剪辑"
+          title="以已接受镜头素材替换当前剪辑；会先请求确认"
+          :disabled="busy"
+          @click="reimport"
+        >从分镜重新导入</DqButton>
+        <DqButton
+          size="sm"
+          aria-label="保存当前剪辑版本"
+          title="先保存，才能渲染当前剪辑"
+          :loading="operation === 'saving'"
+          :disabled="!dirty || busy"
+          @click="save"
+        >保存剪辑</DqButton>
+        <DqButton
+          size="sm"
+          type="primary"
+          aria-label="渲染已保存的当前剪辑版本"
+          title="仅渲染已保存且未继续修改的版本"
+          :loading="operation === 'rendering'"
+          :disabled="!canRender"
+          @click="render"
+        >渲染当前版本</DqButton>
       </div>
     </header>
 
     <section class="bgm-panel">
       <div class="bgm-panel__head">
         <div><span class="cut-kicker">MUSIC BED</span><strong>{{ $tt('video.longVideoDeliveryBgmTitle') }}</strong></div>
-        <button class="cut-button" :disabled="!episodeId" @click="openAssets('music', 'bed')">{{ $tt('video.longVideoDeliveryBgmBind') }}</button>
+        <DqButton
+          size="sm"
+          aria-label="选择本集背景音乐床"
+          :disabled="!episodeId"
+          @click="openAssets('music', 'bed')"
+        >{{ $tt('video.longVideoDeliveryBgmBind') }}</DqButton>
       </div>
       <div v-if="musicBed" class="bgm-panel__current">
         <code>{{ musicBed.asset_id }}</code>
@@ -613,21 +747,42 @@ onBeforeUnmount(() => {
       </details>
     </section>
 
-    <div v-if="error" class="cut-error" role="alert">{{ error }} <button @click="loadTimeline">刷新服务端版本</button></div>
+    <div v-if="displayError" class="cut-error" role="alert">
+      <span>{{ displayError }}</span>
+      <DqButton size="sm" aria-label="刷新服务端剪辑版本" @click="loadTimeline">刷新服务端版本</DqButton>
+    </div>
     <div v-if="!timeline && !busy" class="cut-empty">
       <span class="cut-empty__icon">▦</span>
-      <h3>从已验收 Take 建立第一版剪辑</h3>
-      <p>只会读取分镜中明确选择的 Take。导入后，裁剪、音频和字幕将保存为独立版本，不反写上游锁定内容。</p>
-      <button class="cut-button cut-button--primary" :disabled="!episodeId" @click="reimport">导入分镜并建立剪辑</button>
+      <h3>从本集分镜建立第一版剪辑</h3>
+      <p>只读取已生成的镜头视频；有多个 Take 时会等待你选定。导入后，裁剪、音频和字幕保存为独立版本，不反写上游分镜。</p>
+      <DqButton
+        type="primary"
+        aria-label="导入分镜并建立第一版剪辑"
+        :disabled="!episodeId"
+        @click="reimport"
+      >导入分镜并建立剪辑</DqButton>
     </div>
 
     <template v-if="timeline">
       <div class="cut-workspace">
         <section class="cut-preview-panel">
           <div class="cut-panel-heading">
-            <div class="segmented" aria-label="预览来源">
-              <button :class="{ active: previewMode === 'cut' }" @click="selectPreview('cut')">剪辑预览</button>
-              <button :class="{ active: previewMode === 'final' }" :disabled="!finalUrl" @click="selectPreview('final')">最终成片</button>
+            <div class="segmented" role="group" aria-label="预览来源">
+              <button
+                type="button"
+                aria-label="预览当前剪辑"
+                :aria-pressed="previewMode === 'cut'"
+                :class="{ active: previewMode === 'cut' }"
+                @click="selectPreview('cut')"
+              >剪辑预览</button>
+              <button
+                type="button"
+                aria-label="预览最终渲染成片"
+                :aria-pressed="previewMode === 'final'"
+                :class="{ active: previewMode === 'final' }"
+                :disabled="!finalUrl"
+                @click="selectPreview('final')"
+              >最终成片</button>
             </div>
             <span v-if="previewMode === 'cut'" class="preview-notice">轻量预览 · 最终混音以 ffmpeg 成片为准</span>
             <span v-else class="preview-notice" :class="{ stale: renderDirty }">{{ renderDirty ? '旧成片 · 当前剪辑尚未重新渲染' : '当前渲染成片' }}</span>
@@ -641,19 +796,39 @@ onBeforeUnmount(() => {
             <span class="monitor-time">{{ timecode(currentTime) }}</span>
           </div>
           <div class="transport">
-            <button class="transport-button" title="回到开头" @click="seek(0)">|◀</button>
-            <button class="transport-button" title="上一帧" @click="step(-1)">◀|</button>
-            <button class="transport-button transport-button--play" :aria-label="playing ? '暂停' : '播放'" @click="togglePlay">{{ playing ? 'Ⅱ' : '▶' }}</button>
-            <button class="transport-button" title="下一帧" @click="step(1)">|▶</button>
+            <button type="button" class="transport-button" aria-label="回到时间线开头" title="回到开头" @click="seek(0)">|◀</button>
+            <button type="button" class="transport-button" aria-label="上一帧" title="上一帧" @click="step(-1)">◀|</button>
+            <button
+              type="button"
+              class="transport-button transport-button--play"
+              :aria-label="playing ? '暂停预览' : '播放预览'"
+              :title="playing ? '暂停（空格）' : '播放（空格）'"
+              @click="togglePlay"
+            >{{ playing ? 'Ⅱ' : '▶' }}</button>
+            <button type="button" class="transport-button" aria-label="下一帧" title="下一帧" @click="step(1)">|▶</button>
             <strong>{{ timecode(currentTime) }}</strong><span>/ {{ timecode(duration) }}</span>
             <span class="transport-hint">空格播放 · S 切分 · 方向键步进</span>
           </div>
         </section>
 
         <aside class="cut-inspector">
-          <div class="inspector-tabs">
-            <button :class="{ active: inspectorTab === 'clip' }" @click="inspectorTab = 'clip'">片段检查器</button>
-            <button :class="{ active: inspectorTab === 'output' }" @click="inspectorTab = 'output'">输出与终审</button>
+          <div class="inspector-tabs" role="tablist" aria-label="剪辑检查器">
+            <button
+              type="button"
+              role="tab"
+              aria-label="片段检查器"
+              :aria-selected="inspectorTab === 'clip'"
+              :class="{ active: inspectorTab === 'clip' }"
+              @click="inspectorTab = 'clip'"
+            >片段检查器</button>
+            <button
+              type="button"
+              role="tab"
+              aria-label="输出与最终审核"
+              :aria-selected="inspectorTab === 'output'"
+              :class="{ active: inspectorTab === 'output' }"
+              @click="inspectorTab = 'output'"
+            >输出与终审</button>
           </div>
           <div v-if="inspectorTab === 'output'" class="output-panel">
             <span class="cut-kicker">LOCAL RENDER</span><h3>输出本版成片</h3>
@@ -669,18 +844,40 @@ onBeforeUnmount(() => {
               <span v-if="finalAsset">{{ finalAsset.path || finalAsset.id }}</span>
               <span v-else>旧渲染会保留，不会被新剪辑覆盖。</span>
             </div>
-            <button class="cut-button cut-button--primary full-width" :disabled="!canRender" @click="render">{{ operation === 'rendering' ? '渲染中，请稍候…' : '保存版本后渲染' }}</button>
+            <DqButton
+              class="full-width"
+              type="primary"
+              aria-label="在输出面板渲染已保存版本"
+              title="渲染按钮仅在剪辑已保存且空闲时可用"
+              :loading="operation === 'rendering'"
+              :disabled="!canRender"
+              @click="render"
+            >保存版本后渲染</DqButton>
             <hr />
             <h3>最终确认</h3>
             <p class="muted">终审只接受当前 timeline hash 与 render manifest hash 同时匹配的成片。</p>
             <div v-if="finalReviewInvalid && renderResult" class="stale-warning">剪辑已变化，旧终审不能沿用。</div>
             <label class="field-label">审核人<input v-model="reviewer" placeholder="输入审核人" /></label>
             <label class="field-label">备注<textarea v-model="reviewNote" rows="3" placeholder="可选，记录本版确认意见" /></label>
-            <button class="cut-button cut-button--approve full-width" :disabled="!canApprove || isFinalApproved" @click="approve">{{ isFinalApproved ? '✓ 本版已终审' : '确认本版成片' }}</button>
+            <DqButton
+              class="full-width approval-button"
+              type="primary"
+              aria-label="确认当前已渲染版本为最终成片"
+              title="仅当当前剪辑已保存、已渲染且渲染未过期时可终审"
+              :loading="operation === 'reviewing'"
+              :disabled="!canApprove || isFinalApproved"
+              @click="approve"
+            >{{ isFinalApproved ? '✓ 本版已终审' : '确认本版成片' }}</DqButton>
             <p v-if="!canApprove && !isFinalApproved" class="muted small">请先保存并渲染当前剪辑。</p>
           </div>
           <div v-else-if="selected?.clip" class="clip-inspector">
-            <div class="inspector-heading"><span class="cut-kicker">{{ selected.track?.kind.toUpperCase() }}</span><button class="icon-button" title="取消选择" @click="editor.setSelectedClip(selected.track!.kind, null)">×</button></div>
+            <div class="inspector-heading"><span class="cut-kicker">{{ selected.track?.kind.toUpperCase() }}</span><button
+              type="button"
+              class="icon-button"
+              aria-label="取消选择当前片段"
+              title="取消选择"
+              @click="editor.setSelectedClip(selected.track!.kind, null)"
+            >×</button></div>
             <h3>{{ selected.clip.take_ref || selected.clip.lineage_refs?.[0] || selected.clip.clip_id }}</h3>
             <p v-if="selectedSource" class="source-lineage">{{ selectedSource }}</p>
             <code class="asset-id">{{ selected.clip.asset_ref }}</code>
@@ -697,9 +894,12 @@ onBeforeUnmount(() => {
             <label class="check-field"><input type="checkbox" :checked="selected.clip.muted" @change="editClip((clip) => { clip.muted = ($event.target as HTMLInputElement).checked })" /> 片段静音</label>
             <label v-if="selected.track?.kind === 'video'" class="check-field"><input type="checkbox" :checked="selected.clip.native_audio" @change="editClip((clip) => { clip.native_audio = ($event.target as HTMLInputElement).checked })" /> 启用 Take 原声</label>
             <div class="inspector-actions">
-              <button class="cut-button" @click="splitSelected">在播放头切分</button>
-              <template v-if="selected.track?.kind === 'video'"><button class="cut-button" @click="moveSelected(-1)">← 前移</button><button class="cut-button" @click="moveSelected(1)">后移 →</button></template>
-              <button class="cut-button danger" @click="deleteSelected">排除片段</button>
+              <DqButton size="sm" aria-label="在播放头位置切分选中片段" title="将播放头置于片段内部后切分" @click="splitSelected">在播放头切分</DqButton>
+              <template v-if="selected.track?.kind === 'video'">
+                <DqButton size="sm" aria-label="将选中视频片段前移" title="调整视频片段顺序" @click="moveSelected(-1)">← 前移</DqButton>
+                <DqButton size="sm" aria-label="将选中视频片段后移" title="调整视频片段顺序" @click="moveSelected(1)">后移 →</DqButton>
+              </template>
+              <DqButton size="sm" type="danger" aria-label="从时间线排除选中片段" @click="deleteSelected">排除片段</DqButton>
             </div>
           </div>
           <div v-else-if="selected?.cue" class="clip-inspector">
@@ -709,77 +909,219 @@ onBeforeUnmount(() => {
               <label class="field-label">开始 (秒)<input type="number" min="0" step="0.04" :value="selected.cue.start_sec" @change="editCue((cue) => { cue.start_sec = Number(($event.target as HTMLInputElement).value) })" /></label>
               <label class="field-label">结束 (秒)<input type="number" min="0" step="0.04" :value="selected.cue.end_sec" @change="editCue((cue) => { cue.end_sec = Number(($event.target as HTMLInputElement).value) })" /></label>
             </div>
-            <button class="cut-button danger full-width" @click="removeSelectedCue">删除字幕</button>
+            <DqButton class="full-width" type="danger" aria-label="删除选中字幕" @click="removeSelectedCue">删除字幕</DqButton>
           </div>
-          <div v-else class="inspector-empty"><span>⌁</span><h3>选择一个片段或字幕</h3><p>查看 ShotGroup / Shot / Take 血缘，精确调整源区间、时间线位置、音量、淡入淡出和原声。</p><button class="cut-button" @click="addSubtitle">＋ 在播放头添加字幕</button></div>
+          <div v-else class="inspector-empty"><span>⌁</span><h3>选择一个片段或字幕</h3><p>查看镜头组 / 镜头 / Take 血缘，精确调整源区间、时间线位置、音量、淡入淡出和原声。</p><DqButton size="sm" aria-label="在播放头添加字幕" @click="addSubtitle">＋ 在播放头添加字幕</DqButton></div>
         </aside>
       </div>
 
       <section class="timeline-panel">
         <div class="timeline-heading">
           <div><span class="cut-kicker">TIMELINE</span><strong>六轨剪辑</strong></div>
-          <div class="timeline-tools"><button class="cut-button" @click="splitSelected" :disabled="!selected?.clip">切分</button><button class="cut-button" @click="addSubtitle">＋ 字幕</button><span>缩放</span><input v-model.number="zoom" aria-label="时间线缩放" type="range" min="12" max="140" step="2" /><span>{{ zoom }} px/s</span></div>
+          <div class="timeline-tools">
+            <DqButton size="sm" aria-label="切分选中的时间线片段" title="在播放头切分选中片段" :disabled="!selected?.clip" @click="splitSelected">切分</DqButton>
+            <DqButton size="sm" aria-label="在播放头添加字幕" @click="addSubtitle">＋ 字幕</DqButton>
+            <label class="timeline-zoom">
+              <span>缩放</span>
+              <input v-model.number="zoom" aria-label="时间线每秒像素缩放" title="调整时间线缩放" type="range" min="12" max="140" step="2" />
+              <output>{{ zoom }} px/s</output>
+            </label>
+          </div>
         </div>
         <div ref="timelineElement" class="timeline-scroll">
-          <div class="timeline-canvas" :style="{ width: `${timelineWidth + 168}px` }">
+          <div class="timeline-canvas" :style="{ width: `calc(${timelineWidth}px + var(--track-label-width))` }">
             <div class="timeline-ruler-row"><div class="track-label ruler-label">{{ timeline.fps }} fps</div><div class="timeline-ruler" @mousedown="seekEvent"><span v-for="tick in Math.ceil(duration / 2) + 1" :key="tick" class="ruler-tick" :style="{ left: `${(tick - 1) * 2 * zoom}px` }">{{ timecode((tick - 1) * 2) }}</span></div></div>
             <div v-for="(track, trackIndex) in tracks" :key="track.kind" class="timeline-track" :style="{ height: `${trackHeight(track.kind)}px` }">
-              <div class="track-label"><strong>{{ { video: '视频', dialogue: '对白', voiceover: '旁白', ambience: '环境', music: '音乐', subtitle: '字幕' }[track.kind] }}</strong><small>{{ track.kind === 'subtitle' ? `${track.cues?.length || 0} cues` : `${track.clips?.length || 0} clips` }}</small><button v-if="track.kind !== 'video' && track.kind !== 'subtitle'" class="track-add" title="添加本地音频" @click="openAssets(track.kind)">＋</button><button v-if="track.kind !== 'subtitle'" class="track-mute" :class="{ muted: track.muted }" :title="track.muted ? '取消轨道静音' : '轨道静音（保存到服务端）'" @click="toggleTrackMute(track)">{{ track.muted ? 'M✓' : 'M' }}</button></div>
+              <div class="track-label">
+                <strong>{{ { video: '视频', dialogue: '对白', voiceover: '旁白', ambience: '环境', music: '音乐', subtitle: '字幕' }[track.kind] }}</strong>
+                <small>{{ track.kind === 'subtitle' ? `${track.cues?.length || 0} cues` : `${track.clips?.length || 0} clips` }}</small>
+                <button
+                  v-if="track.kind !== 'video' && track.kind !== 'subtitle'"
+                  type="button"
+                  class="track-add"
+                  :aria-label="`向${audioTrackLabels[track.kind]}轨添加本地音频`"
+                  title="添加本地音频"
+                  @click="openAssets(track.kind)"
+                >＋</button>
+                <button
+                  v-if="track.kind !== 'subtitle'"
+                  type="button"
+                  class="track-mute"
+                  :class="{ muted: track.muted }"
+                  :aria-label="track.muted ? '取消当前轨道静音' : '将当前轨道静音'"
+                  :aria-pressed="Boolean(track.muted)"
+                  :title="track.muted ? '取消轨道静音' : '轨道静音（保存到服务端）'"
+                  @click="toggleTrackMute(track)"
+                >{{ track.muted ? 'M✓' : 'M' }}</button>
+              </div>
               <div class="track-lane" :class="`lane--${track.kind}`" :style="{ width: `${timelineWidth}px` }" @mousedown="seekEvent">
                 <template v-if="track.kind === 'subtitle'">
-                  <button v-for="cue in track.cues" :key="cue.cue_id" class="timeline-clip cue-clip" :class="{ selected: selectedClip?.kind === track.kind && selectedClip.clipId === cue.cue_id }" :style="{ left: `${cue.start_sec * zoom}px`, width: `${Math.max(8, (cue.end_sec - cue.start_sec) * zoom)}px` }" @mousedown.stop @click="selectClip(track.kind, cue.cue_id)"><span>{{ cue.text }}</span></button>
+                  <button
+                    v-for="cue in track.cues"
+                    :key="cue.cue_id"
+                    type="button"
+                    class="timeline-clip cue-clip"
+                    :class="{ selected: selectedClip?.kind === track.kind && selectedClip.clipId === cue.cue_id }"
+                    :style="{ left: `${cue.start_sec * zoom}px`, width: `${Math.max(8, (cue.end_sec - cue.start_sec) * zoom)}px` }"
+                    :aria-label="`选择字幕：${cue.text}`"
+                    :title="`${cue.text} · ${cue.start_sec.toFixed(2)}–${cue.end_sec.toFixed(2)} 秒`"
+                    @mousedown.stop
+                    @click="selectClip(track.kind, cue.cue_id)"
+                  ><span>{{ cue.text }}</span></button>
                 </template>
-                <div v-for="clip in track.clips" v-else :key="clip.clip_id" class="timeline-clip" :class="[{ selected: selectedClip?.kind === track.kind && selectedClip.clipId === clip.clip_id, muted: clip.muted }, `clip--${track.kind}`]" :style="{ left: `${clipLeft(clip)}px`, width: `${clipWidth(clip)}px` }" @mousedown="pointerDown($event as PointerEvent, track, clip, 'move', trackIndex)" @click="selectClip(track.kind, clip.clip_id)">
-                  <button class="clip-handle clip-handle--left" aria-label="裁剪源入点" @mousedown="pointerDown($event as PointerEvent, track, clip, 'in', trackIndex)" />
-                  <div class="clip-content"><strong>{{ track.kind === 'video' ? clip.take_ref || clip.lineage_refs?.[0] || clip.clip_id : clip.asset_ref }}</strong><span>{{ clip.duration_sec.toFixed(1) }}s · in {{ clip.source_in_sec.toFixed(1) }}</span><i v-if="(clip.gain ?? 1) !== 1">{{ (clip.gain ?? 1).toFixed(2) }}×</i></div>
-                  <button class="clip-handle clip-handle--right" aria-label="裁剪源出点" @mousedown="pointerDown($event as PointerEvent, track, clip, 'out', trackIndex)" />
+                <div
+                  v-for="clip in track.clips"
+                  v-else
+                  :key="clip.clip_id"
+                  class="timeline-clip"
+                  :class="[{ selected: selectedClip?.kind === track.kind && selectedClip.clipId === clip.clip_id, muted: clip.muted }, `clip--${track.kind}`]"
+                  :style="{ left: `${clipLeft(clip)}px`, width: `${clipWidth(clip)}px` }"
+                  role="button"
+                  tabindex="0"
+                  :aria-label="`选择${audioTrackLabels[track.kind] || '视频'}片段：${clip.take_ref || clip.asset_ref || clip.clip_id}`"
+                  :aria-pressed="selectedClip?.kind === track.kind && selectedClip.clipId === clip.clip_id"
+                  title="选择片段；Enter 或空格打开检查器，数值字段可精确编辑"
+                  @mousedown="pointerDown($event as PointerEvent, track, clip, 'move', trackIndex)"
+                  @click="selectClip(track.kind, clip.clip_id)"
+                  @keydown="selectClipKeyboard($event, track.kind, clip.clip_id)"
+                >
+                  <button
+                    type="button"
+                    class="clip-handle clip-handle--left"
+                    aria-label="拖动裁剪片段源入点；也可在检查器中输入数值"
+                    title="拖动裁剪源入点；精确数值请在检查器编辑"
+                    tabindex="-1"
+                    @mousedown="pointerDown($event as PointerEvent, track, clip, 'in', trackIndex)"
+                  />
+                  <div class="clip-content">
+                    <strong>{{ track.kind === 'video' ? clip.take_ref || clip.lineage_refs?.[0] || clip.clip_id : clip.asset_ref }}</strong>
+                    <span>{{ clip.duration_sec.toFixed(1) }}s · in {{ clip.source_in_sec.toFixed(1) }}</span>
+                    <i v-if="(clip.gain ?? 1) !== 1">{{ (clip.gain ?? 1).toFixed(2) }}×</i>
+                  </div>
+                  <button
+                    type="button"
+                    class="clip-handle clip-handle--right"
+                    aria-label="拖动裁剪片段源出点；也可在检查器中输入数值"
+                    title="拖动裁剪源出点；精确数值请在检查器编辑"
+                    tabindex="-1"
+                    @mousedown="pointerDown($event as PointerEvent, track, clip, 'out', trackIndex)"
+                  />
                 </div>
               </div>
             </div>
-            <div class="timeline-playhead" :style="{ left: `${168 + currentTime * zoom}px` }"><span>{{ timecode(currentTime) }}</span></div>
+            <div class="timeline-playhead" :style="{ left: `calc(var(--track-label-width) + ${currentTime * zoom}px)` }"><span>{{ timecode(currentTime) }}</span></div>
           </div>
         </div>
         <div class="timeline-footer"><span>拖动视频片段调整顺序 · 拖动片段两侧裁剪源区间 · 播放头位置切分</span><span>{{ clips.length }} 个媒体片段 · {{ tracks.find((track) => track.kind === 'subtitle')?.cues?.length || 0 }} 条字幕</span></div>
       </section>
     </template>
 
-    <div v-if="assetDialog" class="asset-modal-backdrop" @click.self="assetDialog = false">
-      <section class="asset-modal" role="dialog" aria-modal="true" aria-label="选择本地音频资产">
-        <header><div><span class="cut-kicker">FILM ASSETS / AUDIO</span><h3>{{ assetPurpose === 'bed' ? $tt('video.longVideoDeliveryBgmDialogTitle') : `加入${audioTrackLabels[assetTrack]}轨` }}</h3></div><button class="icon-button" @click="assetDialog = false">×</button></header>
-        <div class="asset-search"><input v-model="assetSearch" placeholder="搜索本地音频资产" /><button class="cut-button" @click="uploadInput?.click()">上传本地音频</button><input ref="uploadInput" type="file" accept="audio/*" hidden @change="uploadAudio" /></div>
-        <div class="asset-picker-body">
-          <div class="asset-list"><button v-for="asset in filteredAssets" :key="String(asset.id || asset.id)" :class="{ active: selectedAssetId === String(asset.id || asset.id) }" @click="chooseAsset(asset)"><strong>{{ assetName(asset) }}</strong><span>{{ asset.id || asset.id }}</span><small>{{ Number(asset.duration_seconds || 0).toFixed(1) }}s · {{ asset.kind || 'audio' }}</small></button><p v-if="!assetLoading && !filteredAssets.length" class="muted">没有匹配的音频，请上传本地文件。</p></div>
-          <div class="asset-settings"><template v-if="selectedAsset"><strong>{{ assetName(selectedAsset) }}</strong><audio :src="assetUrl(selectedAsset)" controls preload="metadata" @loadedmetadata="onAssetMetadata" /><div class="field-grid"><template v-if="assetPurpose === 'track'"><label class="field-label">时间线位置 (秒)<input v-model.number="audioStart" type="number" min="0" step="0.1" /></label><label class="field-label">源入点 (秒)<input v-model.number="audioIn" type="number" min="0" step="0.1" /></label><label class="field-label">源出点 (秒)<input v-model.number="audioOut" type="number" min="0" :max="audioDuration || undefined" step="0.1" /></label></template><label class="field-label">{{ assetPurpose === 'bed' ? $tt('video.longVideoDeliveryBgmGain') : '音量增益' }}<input v-model.number="audioGain" type="number" min="0" max="8" step="0.05" /></label></div><p v-if="assetPurpose === 'track'" class="muted small">使用本地媒体探测时长 {{ audioDuration.toFixed(2) }}s，不猜测可裁剪范围。</p><button v-if="assetPurpose === 'bed'" class="cut-button cut-button--primary full-width" :disabled="bedBinding" @click="bindMusicBed">{{ bedBinding ? '…' : $tt('video.longVideoDeliveryBgmConfirm') }}</button><button v-else class="cut-button cut-button--primary full-width" @click="addAudio">插入时间线</button></template><p v-else class="muted">选择音频后设置源入出点和时间线位置。</p></div>
+    <DqDialog
+      v-model:open="assetDialog"
+      class="asset-modal"
+      :title="assetPurpose === 'bed' ? $tt('video.longVideoDeliveryBgmDialogTitle') : `加入${audioTrackLabels[assetTrack]}轨`"
+      width="min(880px, 96vw)"
+      variant="solid"
+      destroy-on-close
+    >
+      <div class="asset-dialog-content">
+        <span class="cut-kicker">FILM ASSETS / AUDIO · 本地资产</span>
+        <div class="asset-search">
+          <label class="sr-only" for="delivery-asset-search">搜索本地音频资产</label>
+          <input id="delivery-asset-search" v-model="assetSearch" placeholder="搜索本地音频资产" />
+          <DqButton size="sm" aria-label="上传本地音频到 Film 资产库" :loading="assetLoading" @click="uploadInput?.click()">上传本地音频</DqButton>
+          <input ref="uploadInput" type="file" accept="audio/*" hidden @change="uploadAudio" />
         </div>
-      </section>
-    </div>
+        <div class="asset-picker-body">
+          <div class="asset-list" role="listbox" aria-label="本地音频资产">
+            <button
+              v-for="asset in filteredAssets"
+              :key="String(asset.id || '')"
+              type="button"
+              role="option"
+              :aria-selected="selectedAssetId === String(asset.id || '')"
+              :class="{ active: selectedAssetId === String(asset.id || '') }"
+              :aria-label="`选择音频 ${assetName(asset)}`"
+              @click="chooseAsset(asset)"
+            >
+              <strong>{{ assetName(asset) }}</strong>
+              <span>{{ asset.id }}</span>
+              <small>{{ Number(asset.duration_seconds || 0).toFixed(1) }}s · {{ asset.kind || 'audio' }}</small>
+            </button>
+            <p v-if="!assetLoading && !filteredAssets.length" class="muted">没有匹配的音频，请上传本地文件。</p>
+          </div>
+          <div class="asset-settings">
+            <template v-if="selectedAsset">
+              <strong>{{ assetName(selectedAsset) }}</strong>
+              <audio :src="assetUrl(selectedAsset)" controls preload="metadata" @loadedmetadata="onAssetMetadata" />
+              <div class="field-grid">
+                <template v-if="assetPurpose === 'track'">
+                  <label class="field-label">时间线位置 (秒)<input v-model.number="audioStart" type="number" min="0" step="0.1" /></label>
+                  <label class="field-label">源入点 (秒)<input v-model.number="audioIn" type="number" min="0" step="0.1" /></label>
+                  <label class="field-label">源出点 (秒)<input v-model.number="audioOut" type="number" min="0" :max="audioDuration || undefined" step="0.1" /></label>
+                </template>
+                <label class="field-label">{{ assetPurpose === 'bed' ? $tt('video.longVideoDeliveryBgmGain') : '音量增益' }}<input v-model.number="audioGain" type="number" min="0" max="8" step="0.05" /></label>
+              </div>
+              <p v-if="assetPurpose === 'track'" class="muted small">使用本地媒体探测时长 {{ audioDuration.toFixed(2) }}s，不猜测可裁剪范围。</p>
+              <DqButton
+                v-if="assetPurpose === 'bed'"
+                class="full-width"
+                type="primary"
+                aria-label="绑定选中的背景音乐床"
+                :loading="bedBinding"
+                @click="bindMusicBed"
+              >{{ $tt('video.longVideoDeliveryBgmConfirm') }}</DqButton>
+              <DqButton v-else class="full-width" type="primary" aria-label="将选中音频插入时间线" @click="addAudio">插入时间线</DqButton>
+            </template>
+            <p v-else class="muted">选择音频后设置源入出点和时间线位置。</p>
+          </div>
+        </div>
+      </div>
+    </DqDialog>
   </section>
 </template>
 
 <style scoped>
-.final-cut { --cut-border: color-mix(in srgb, var(--dq-border) 70%, transparent); display: grid; gap: 12px; min-width: 0; color: var(--dq-text); }
+.final-cut {
+  --dq-text: var(--dq-label-primary);
+  --dq-text-secondary: var(--dq-label-secondary);
+  --dq-text-tertiary: var(--dq-label-tertiary);
+  --dq-surface: var(--dq-bg-base);
+  --dq-surface-hover: var(--dq-fill-control-hover);
+  --dq-bg: var(--dq-bg-base);
+  --dq-bg-inset: var(--dq-surface-inset);
+  --dq-accent-soft: var(--dq-accent-tint);
+  --dq-success-bg: var(--dq-success-surface, var(--dq-accent-tint));
+  --dq-warning-bg: var(--dq-warning-surface, var(--dq-fill-muted-control));
+  --dq-font-mono: var(--dq-font-family-mono, monospace);
+  --cut-border: var(--dq-border);
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  color: var(--dq-text);
+}
 .cut-toolbar, .cut-panel-heading, .timeline-heading, .transport, .inspector-heading, .asset-modal > header { display: flex; align-items: center; gap: 12px; }
-.cut-toolbar { flex-wrap: wrap; padding: 14px 16px; border: 1px solid var(--cut-border); border-radius: 10px; background: var(--dq-surface); }
-.cut-title { display: flex; align-items: center; gap: 10px; }.cut-title h2 { margin: 0; font-size: 20px; }.cut-kicker { display: block; color: var(--dq-text-tertiary); font: 600 10px/1.4 var(--dq-font-mono); letter-spacing: .09em; }.cut-title .cut-kicker { position: absolute; transform: translateY(-23px); }
-.cut-version { display: grid; gap: 2px; margin-right: auto; font-size: 11px; color: var(--dq-text-secondary); }.cut-version code { max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }.cut-version small { color: var(--dq-text-tertiary); }
-.cut-actions { display: flex; gap: 6px; flex-wrap: wrap; }.cut-button { min-height: 30px; padding: 5px 10px; border: 1px solid var(--dq-border); border-radius: 5px; background: var(--dq-surface); color: var(--dq-text); font-size: 12px; cursor: pointer; }.cut-button:hover:not(:disabled) { border-color: var(--dq-accent); background: var(--dq-surface-hover); }.cut-button:disabled { opacity: .4; cursor: not-allowed; }.cut-button--primary { background: var(--dq-accent); color: var(--dq-accent-contrast, #fff); border-color: var(--dq-accent); }.cut-button--approve { background: var(--dq-success, #27875c); color: white; border-color: transparent; }.cut-button.danger { color: var(--dq-danger); }.full-width { width: 100%; }.version-pill { padding: 3px 7px; border-radius: 10px; background: var(--dq-success-bg); color: var(--dq-success); font-size: 10px; }.version-pill.is-dirty { color: var(--dq-warning); background: var(--dq-warning-bg); }
-.cut-error { padding: 12px; border: 1px solid var(--dq-danger); border-radius: 8px; color: var(--dq-danger); font-size: 12px; }.cut-error button { float: right; }.cut-empty { padding: 60px 24px; text-align: center; border: 1px dashed var(--dq-border); border-radius: 10px; }.cut-empty__icon { font-size: 36px; color: var(--dq-accent); }.cut-empty h3 { margin-bottom: 8px; }.cut-empty p { max-width: 600px; margin: 0 auto 22px; color: var(--dq-text-secondary); font-size: 13px; line-height: 1.7; }
-.cut-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 12px; }.cut-preview-panel, .cut-inspector, .timeline-panel { border: 1px solid var(--cut-border); border-radius: 10px; background: var(--dq-surface); overflow: hidden; }.cut-panel-heading { justify-content: space-between; padding: 9px 12px; }.segmented { display: flex; padding: 2px; background: var(--dq-bg-inset); border-radius: 5px; }.segmented button { border: 0; border-radius: 4px; padding: 5px 10px; color: var(--dq-text-secondary); background: transparent; font-size: 11px; cursor: pointer; }.segmented button.active { background: var(--dq-surface); color: var(--dq-text); box-shadow: var(--dq-shadow-sm); }.segmented button:disabled { opacity: .35; }.preview-notice { font-size: 10px; color: var(--dq-text-tertiary); }.preview-notice.stale { color: var(--dq-warning); }
-.cut-monitor { position: relative; display: grid; place-items: center; aspect-ratio: 16/9; max-height: 460px; background: #111216; overflow: hidden; }.cut-monitor video { width: 100%; height: 100%; object-fit: contain; }.monitor-empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; color: #8a8d96; pointer-events: none; }.monitor-empty span { font-size: 26px; }.monitor-empty p { font-size: 11px; }.subtitle-overlay { position: absolute; left: 10%; right: 10%; bottom: 8%; text-align: center; pointer-events: none; }.subtitle-overlay p { display: inline-block; margin: 2px; padding: 3px 8px; border-radius: 3px; color: #fff; background: #000b; font-size: clamp(12px, 2vw, 22px); line-height: 1.5; text-shadow: 0 1px 3px #000; }.monitor-time { position: absolute; top: 10px; right: 12px; padding: 3px 6px; color: #ddd; background: #0008; font: 10px var(--dq-font-mono); }
-.transport { padding: 10px 14px; }.transport-button { width: 30px; height: 30px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--dq-text); cursor: pointer; }.transport-button:hover { background: var(--dq-surface-hover); }.transport-button--play { border-color: var(--dq-border); background: var(--dq-surface-hover); }.transport strong, .transport > span { font: 11px var(--dq-font-mono); }.transport > span { color: var(--dq-text-tertiary); }.transport .transport-hint { margin-left: auto; font-family: inherit; font-size: 10px; }
-.inspector-tabs { display: flex; border-bottom: 1px solid var(--cut-border); }.inspector-tabs button { flex: 1; border: 0; border-bottom: 2px solid transparent; padding: 11px 8px; background: transparent; color: var(--dq-text-secondary); font-size: 12px; cursor: pointer; }.inspector-tabs button.active { color: var(--dq-accent); border-bottom-color: var(--dq-accent); }.clip-inspector, .output-panel { display: grid; gap: 12px; padding: 16px; max-height: 530px; overflow: auto; }.clip-inspector h3, .output-panel h3 { margin: 0; font-size: 14px; word-break: break-word; }.source-lineage { margin: -5px 0 0; color: var(--dq-accent); font-size: 11px; }.asset-id { font-size: 10px; color: var(--dq-text-tertiary); word-break: break-all; }.field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }.field-label { display: grid; gap: 5px; color: var(--dq-text-secondary); font-size: 11px; }.field-label input, .field-label textarea, .asset-search input { width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--dq-border); border-radius: 4px; background: var(--dq-bg); color: var(--dq-text); font: 11px var(--dq-font-mono); box-sizing: border-box; }.field-label textarea { font-family: inherit; resize: vertical; }.field-label input:disabled { opacity: .6; }.check-field { display: flex; align-items: center; gap: 8px; font-size: 12px; }.inspector-actions { display: flex; flex-wrap: wrap; gap: 6px; }.inspector-empty { display: grid; place-items: center; align-content: center; min-height: 290px; padding: 26px; text-align: center; }.inspector-empty > span { font-size: 28px; color: var(--dq-text-tertiary); }.inspector-empty h3 { margin: 10px 0 0; font-size: 14px; }.inspector-empty p { color: var(--dq-text-secondary); font-size: 12px; line-height: 1.6; }.icon-button { border: 0; background: none; color: var(--dq-text-secondary); font-size: 22px; cursor: pointer; }.inspector-heading { justify-content: space-between; }.muted { color: var(--dq-text-secondary); font-size: 12px; line-height: 1.6; }.small { font-size: 10px; }.output-specs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0; }.output-specs div { display: grid; gap: 4px; padding: 8px; background: var(--dq-bg-inset); border-radius: 5px; }.output-specs dt { font-size: 10px; color: var(--dq-text-tertiary); }.output-specs dd { margin: 0; font: 12px var(--dq-font-mono); }.render-state { display: grid; gap: 5px; padding: 10px; border-left: 2px solid var(--dq-success); background: var(--dq-success-bg); font-size: 11px; }.render-state.stale { border-color: var(--dq-warning); background: var(--dq-warning-bg); }.render-state span { color: var(--dq-text-secondary); word-break: break-all; }.output-panel hr { width: 100%; border: 0; border-top: 1px solid var(--cut-border); }.stale-warning { padding: 8px; background: var(--dq-warning-bg); color: var(--dq-warning); font-size: 11px; }
-.timeline-heading { justify-content: space-between; padding: 10px 14px; }.timeline-heading > div:first-child { display: flex; gap: 10px; align-items: center; }.timeline-heading strong { font-size: 12px; }.timeline-tools { display: flex; align-items: center; gap: 8px; font-size: 10px; color: var(--dq-text-secondary); }.timeline-tools input { width: 90px; }.timeline-scroll { max-width: 100%; overflow: auto; border-top: 1px solid var(--cut-border); border-bottom: 1px solid var(--cut-border); background: var(--dq-bg-inset); }.timeline-canvas { position: relative; min-width: 100%; padding-bottom: 8px; }.timeline-ruler-row, .timeline-track { display: flex; }.track-label { position: sticky; left: 0; z-index: 4; flex: 0 0 168px; width: 168px; box-sizing: border-box; padding: 7px 10px; border-right: 1px solid var(--cut-border); border-bottom: 1px solid var(--cut-border); background: var(--dq-surface); }.track-label strong { display: block; font-size: 11px; }.track-label small { color: var(--dq-text-tertiary); font-size: 9px; }.ruler-label { height: 28px; padding-top: 8px; color: var(--dq-text-tertiary); font: 9px var(--dq-font-mono); }.timeline-ruler { position: relative; height: 28px; border-bottom: 1px solid var(--cut-border); cursor: crosshair; }.ruler-tick { position: absolute; top: 0; bottom: 0; padding: 5px 0 0 5px; border-left: 1px solid var(--dq-border); color: var(--dq-text-tertiary); font: 9px var(--dq-font-mono); }.track-lane { position: relative; flex: 0 0 auto; border-bottom: 1px solid var(--cut-border); background-image: repeating-linear-gradient(90deg, transparent, transparent calc(v-bind(zoom) * 1px - 1px), color-mix(in srgb, var(--dq-border) 45%, transparent) calc(v-bind(zoom) * 1px)); }.track-add, .track-mute { position: absolute; right: 8px; top: 5px; width: 19px; height: 18px; padding: 0; border: 1px solid var(--dq-border); border-radius: 3px; background: var(--dq-bg); color: var(--dq-text-secondary); font-size: 10px; cursor: pointer; }.track-mute { top: 25px; }.track-mute.muted { color: var(--dq-danger); border-color: var(--dq-danger); }.timeline-clip { position: absolute; top: 5px; bottom: 5px; min-width: 8px; display: flex; padding: 0; border: 1px solid color-mix(in srgb, var(--dq-accent) 65%, var(--dq-border)); border-radius: 4px; background: color-mix(in srgb, var(--dq-accent) 17%, var(--dq-surface)); color: var(--dq-text); overflow: hidden; cursor: grab; text-align: left; }.timeline-clip.selected { border-color: var(--dq-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--dq-accent) 35%, transparent); z-index: 2; }.timeline-clip.muted { opacity: .5; }.clip--video { top: 5px; background: color-mix(in srgb, #577ba7 27%, var(--dq-surface)); }.clip--dialogue { background: color-mix(in srgb, #779b76 25%, var(--dq-surface)); }.clip--voiceover { background: color-mix(in srgb, #9d7d54 25%, var(--dq-surface)); }.clip--ambience { background: color-mix(in srgb, #588f91 22%, var(--dq-surface)); }.clip--music { background: color-mix(in srgb, #8b709d 23%, var(--dq-surface)); }.clip-content { display: grid; align-content: center; gap: 3px; min-width: 0; padding: 4px 9px; pointer-events: none; }.clip-content strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }.clip-content span, .clip-content i { color: var(--dq-text-secondary); font: 9px var(--dq-font-mono); white-space: nowrap; }.clip-handle { flex: 0 0 5px; align-self: stretch; padding: 0; border: 0; background: color-mix(in srgb, var(--dq-accent) 50%, transparent); cursor: ew-resize; opacity: .35; }.timeline-clip:hover .clip-handle, .timeline-clip.selected .clip-handle { opacity: 1; }.cue-clip { display: block; padding: 5px 8px; border-color: #a38c50; background: color-mix(in srgb, #c5a75a 22%, var(--dq-surface)); cursor: pointer; }.cue-clip span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }.timeline-playhead { position: absolute; z-index: 5; top: 0; bottom: 0; width: 1px; background: var(--dq-danger); pointer-events: none; }.timeline-playhead > span { position: absolute; top: 2px; left: -25px; width: 54px; padding: 2px; text-align: center; background: var(--dq-danger); color: white; font: 8px var(--dq-font-mono); }.timeline-footer { display: flex; justify-content: space-between; padding: 8px 12px; color: var(--dq-text-tertiary); font-size: 10px; }
-.asset-modal-backdrop { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; padding: 24px; background: #0008; }.asset-modal { width: min(850px, 100%); max-height: 90vh; overflow: auto; border: 1px solid var(--dq-border); border-radius: 12px; background: var(--dq-surface); box-shadow: var(--dq-shadow-lg); }.asset-modal > header { justify-content: space-between; padding: 18px; border-bottom: 1px solid var(--cut-border); }.asset-modal h3 { margin: 4px 0 0; }.asset-search { display: flex; gap: 10px; padding: 12px 18px; }.asset-search input { flex: 1; }.asset-picker-body { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; padding: 0 18px 18px; }.asset-list { display: grid; gap: 5px; max-height: 400px; overflow: auto; }.asset-list button { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--cut-border); border-radius: 5px; background: transparent; color: var(--dq-text); text-align: left; cursor: pointer; }.asset-list button.active { border-color: var(--dq-accent); background: var(--dq-accent-soft); }.asset-list strong { font-size: 12px; }.asset-list span, .asset-list small { color: var(--dq-text-tertiary); font-size: 10px; word-break: break-all; }.asset-settings { display: grid; align-content: start; gap: 14px; padding: 14px; background: var(--dq-bg-inset); border-radius: 6px; }.asset-settings audio { width: 100%; }
-.bgm-panel { display: grid; gap: 8px; padding: 12px 16px; border: 1px solid var(--cut-border); border-radius: 10px; background: var(--dq-surface); }
+.cut-toolbar { flex-wrap: wrap; padding: 14px 16px; border: 1px solid var(--cut-border); border-radius: var(--film-radius-sm); background: var(--dq-surface); }
+.cut-title { display: flex; align-items: center; gap: 10px; }.cut-title h2 { margin: 0; font-size: var(--film-text-xl); }.cut-kicker { display: block; color: var(--dq-text-tertiary); font: 600 var(--film-text-2xs)/1.4 var(--dq-font-mono); letter-spacing: .09em; }.cut-title .cut-kicker { position: absolute; transform: translateY(-23px); }
+.cut-version { display: grid; gap: 2px; margin-right: auto; font-size: var(--film-text-sm); color: var(--dq-text-secondary); }.cut-version code { max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--film-text-sm); }.cut-version small { color: var(--dq-text-tertiary); }
+.cut-actions { display: flex; gap: 6px; flex-wrap: wrap; }.full-width { width: 100%; }.version-pill { padding: 3px 7px; border-radius: var(--film-radius-sm); background: var(--dq-success-bg); color: var(--dq-success); font-size: var(--film-text-sm); }.version-pill.is-dirty { color: var(--dq-warning); background: var(--dq-warning-bg); }
+.cut-error { padding: 12px; border: 1px solid var(--dq-danger); border-radius: var(--film-radius-sm); color: var(--dq-danger); font-size: var(--film-text-sm); }.cut-error button { float: right; }.cut-empty { padding: 60px 24px; text-align: center; border: 1px dashed var(--dq-border); border-radius: var(--film-radius-sm); }.cut-empty__icon { font-size: var(--film-text-display); color: var(--dq-accent); }.cut-empty h3 { margin-bottom: 8px; }.cut-empty p { max-width: 600px; margin: 0 auto 22px; color: var(--dq-text-secondary); font-size: var(--film-text-sm); line-height: 1.7; }
+.cut-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 12px; }.cut-preview-panel, .cut-inspector, .timeline-panel { border: 1px solid var(--cut-border); border-radius: var(--film-radius-sm); background: var(--dq-surface); overflow: hidden; }.cut-panel-heading { justify-content: space-between; padding: 9px 12px; }.segmented { display: flex; padding: 2px; background: var(--dq-bg-inset); border-radius: var(--film-radius-xs); }.segmented button { border: 0; border-radius: var(--film-radius-xs); padding: 5px 10px; color: var(--dq-text-secondary); background: transparent; font-size: var(--film-text-sm); cursor: pointer; }.segmented button.active { background: var(--dq-surface); color: var(--dq-text); box-shadow: var(--dq-shadow-sm); }.segmented button:disabled { opacity: .35; }.preview-notice { font-size: var(--film-text-sm); color: var(--dq-text-tertiary); }.preview-notice.stale { color: var(--dq-warning); }
+.cut-monitor { position: relative; display: grid; place-items: center; aspect-ratio: 16/9; max-height: 460px; background: #111216; overflow: hidden; }.cut-monitor video { width: 100%; height: 100%; object-fit: contain; }.monitor-empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; color: #8a8d96; pointer-events: none; }.monitor-empty span { font-size: var(--film-text-2xl); }.monitor-empty p { font-size: var(--film-text-sm); }.subtitle-overlay { position: absolute; left: 10%; right: 10%; bottom: 8%; text-align: center; pointer-events: none; }.subtitle-overlay p { display: inline-block; margin: 2px; padding: 3px 8px; border-radius: var(--film-radius-xs); color: var(--film-on-accent); background: #000b; font-size: clamp(12px, 2vw, 22px); line-height: 1.5; text-shadow: 0 1px 3px #000; }.monitor-time { position: absolute; top: 10px; right: 12px; padding: 3px 6px; color: #ddd; background: #0008; font: var(--film-text-xs) var(--dq-font-mono); }
+.transport { padding: 10px 14px; }.transport-button { width: 30px; height: 30px; border: 1px solid transparent; border-radius: var(--film-radius-xs); background: transparent; color: var(--dq-text); cursor: pointer; }.transport-button:hover { background: var(--dq-surface-hover); }.transport-button--play { border-color: var(--dq-border); background: var(--dq-surface-hover); }.transport strong, .transport > span { font: var(--film-text-xs) var(--dq-font-mono); }.transport > span { color: var(--dq-text-tertiary); }.transport .transport-hint { margin-left: auto; font-family: inherit; font-size: var(--film-text-sm); }
+.inspector-tabs { display: flex; border-bottom: 1px solid var(--cut-border); }.inspector-tabs button { flex: 1; border: 0; border-bottom: 2px solid transparent; padding: 11px 8px; background: transparent; color: var(--dq-text-secondary); font-size: var(--film-text-sm); cursor: pointer; }.inspector-tabs button.active { color: var(--dq-accent); border-bottom-color: var(--dq-accent); }.clip-inspector, .output-panel { display: grid; gap: 12px; padding: 16px; max-height: 530px; overflow: auto; }.clip-inspector h3, .output-panel h3 { margin: 0; font-size: var(--film-text); word-break: break-word; }.source-lineage { margin: -5px 0 0; color: var(--dq-accent); font-size: var(--film-text-sm); }.asset-id { font-size: var(--film-text-sm); color: var(--dq-text-tertiary); word-break: break-all; }.field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }.field-label { display: grid; gap: 5px; color: var(--dq-text-secondary); font-size: var(--film-text-sm); }.field-label input, .field-label textarea, .asset-search input { width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--dq-border); border-radius: var(--film-radius-xs); background: var(--dq-bg); color: var(--dq-text); font: var(--film-text-xs) var(--dq-font-mono); box-sizing: border-box; }.field-label textarea { font-family: inherit; resize: vertical; }.field-label input:disabled { opacity: .6; }.check-field { display: flex; align-items: center; gap: 8px; font-size: var(--film-text-sm); }.inspector-actions { display: flex; flex-wrap: wrap; gap: 6px; }.inspector-empty { display: grid; place-items: center; align-content: center; min-height: 290px; padding: 26px; text-align: center; }.inspector-empty > span { font-size: var(--film-text-3xl); color: var(--dq-text-tertiary); }.inspector-empty h3 { margin: 10px 0 0; font-size: var(--film-text); }.inspector-empty p { color: var(--dq-text-secondary); font-size: var(--film-text-sm); line-height: 1.6; }.icon-button { border: 0; background: none; color: var(--dq-text-secondary); font-size: var(--film-text-xl); cursor: pointer; }.inspector-heading { justify-content: space-between; }.muted { color: var(--dq-text-secondary); font-size: var(--film-text-sm); line-height: 1.6; }.small { font-size: var(--film-text-sm); }.output-specs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0; }.output-specs div { display: grid; gap: 4px; padding: 8px; background: var(--dq-bg-inset); border-radius: var(--film-radius-xs); }.output-specs dt { font-size: var(--film-text-sm); color: var(--dq-text-tertiary); }.output-specs dd { margin: 0; font: var(--film-text-xs) var(--dq-font-mono); }.render-state { display: grid; gap: 5px; padding: 10px; border-left: 2px solid var(--dq-success); background: var(--dq-success-bg); font-size: var(--film-text-sm); }.render-state.stale { border-color: var(--dq-warning); background: var(--dq-warning-bg); }.render-state span { color: var(--dq-text-secondary); word-break: break-all; }.output-panel hr { width: 100%; border: 0; border-top: 1px solid var(--cut-border); }.stale-warning { padding: 8px; background: var(--dq-warning-bg); color: var(--dq-warning); font-size: var(--film-text-sm); }
+.timeline-heading { justify-content: space-between; padding: 10px 14px; }.timeline-heading > div:first-child { display: flex; gap: 10px; align-items: center; }.timeline-heading strong { font-size: var(--film-text-sm); }.timeline-tools { display: flex; align-items: center; gap: 8px; font-size: var(--film-text-sm); color: var(--dq-text-secondary); }.timeline-tools input { width: 90px; }.timeline-scroll { max-width: 100%; overflow: auto; border-top: 1px solid var(--cut-border); border-bottom: 1px solid var(--cut-border); background: var(--dq-bg-inset); }.timeline-canvas { position: relative; min-width: 100%; padding-bottom: 8px; }.timeline-ruler-row, .timeline-track { display: flex; }.track-label { position: sticky; left: 0; z-index: 4; flex: 0 0 168px; width: 168px; box-sizing: border-box; padding: 7px 10px; border-right: 1px solid var(--cut-border); border-bottom: 1px solid var(--cut-border); background: var(--dq-surface); }.track-label strong { display: block; font-size: var(--film-text-sm); }.track-label small { color: var(--dq-text-tertiary); font-size: var(--film-text-sm); }.ruler-label { height: 28px; padding-top: 8px; color: var(--dq-text-tertiary); font: var(--film-text-xs) var(--dq-font-mono); }.timeline-ruler { position: relative; height: 28px; border-bottom: 1px solid var(--cut-border); cursor: crosshair; }.ruler-tick { position: absolute; top: 0; bottom: 0; padding: 5px 0 0 5px; border-left: 1px solid var(--dq-border); color: var(--dq-text-tertiary); font: var(--film-text-xs) var(--dq-font-mono); }.track-lane { position: relative; flex: 0 0 auto; border-bottom: 1px solid var(--cut-border); background-image: repeating-linear-gradient(90deg, transparent, transparent calc(v-bind(zoom) * 1px - 1px), color-mix(in srgb, var(--dq-border) 45%, transparent) calc(v-bind(zoom) * 1px)); }.track-add, .track-mute { position: absolute; right: 8px; top: 5px; width: 19px; height: 18px; padding: 0; border: 1px solid var(--dq-border); border-radius: var(--film-radius-xs); background: var(--dq-bg); color: var(--dq-text-secondary); font-size: var(--film-text-sm); cursor: pointer; }.track-mute { top: 25px; }.track-mute.muted { color: var(--dq-danger); border-color: var(--dq-danger); }.timeline-clip { position: absolute; top: 5px; bottom: 5px; min-width: 8px; display: flex; padding: 0; border: 1px solid color-mix(in srgb, var(--dq-accent) 65%, var(--dq-border)); border-radius: var(--film-radius-xs); background: color-mix(in srgb, var(--dq-accent) 17%, var(--dq-surface)); color: var(--dq-text); overflow: hidden; cursor: grab; text-align: left; }.timeline-clip.selected { border-color: var(--dq-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--dq-accent) 35%, transparent); z-index: 2; }.timeline-clip.muted { opacity: .5; }.clip--video { top: 5px; background: color-mix(in srgb, #577ba7 27%, var(--dq-surface)); }.clip--dialogue { background: color-mix(in srgb, #779b76 25%, var(--dq-surface)); }.clip--voiceover { background: color-mix(in srgb, #9d7d54 25%, var(--dq-surface)); }.clip--ambience { background: color-mix(in srgb, #588f91 22%, var(--dq-surface)); }.clip--music { background: color-mix(in srgb, #8b709d 23%, var(--dq-surface)); }.clip-content { display: grid; align-content: center; gap: 3px; min-width: 0; padding: 4px 9px; pointer-events: none; }.clip-content strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--film-text-sm); }.clip-content span, .clip-content i { color: var(--dq-text-secondary); font: var(--film-text-xs) var(--dq-font-mono); white-space: nowrap; }.clip-handle { flex: 0 0 5px; align-self: stretch; padding: 0; border: 0; background: color-mix(in srgb, var(--dq-accent) 50%, transparent); cursor: ew-resize; opacity: .35; }.timeline-clip:hover .clip-handle, .timeline-clip.selected .clip-handle { opacity: 1; }.cue-clip { display: block; padding: 5px 8px; border-color: #a38c50; background: color-mix(in srgb, #c5a75a 22%, var(--dq-surface)); cursor: pointer; }.cue-clip span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--film-text-sm); }.timeline-playhead { position: absolute; z-index: 5; top: 0; bottom: 0; width: 1px; background: var(--dq-danger); pointer-events: none; }.timeline-playhead > span { position: absolute; top: 2px; left: -25px; width: 54px; padding: 2px; text-align: center; background: var(--dq-danger); color: var(--film-on-accent); font: var(--film-text-xs) var(--dq-font-mono); }.timeline-footer { display: flex; justify-content: space-between; padding: 8px 12px; color: var(--dq-text-tertiary); font-size: var(--film-text-sm); }
+.asset-modal-backdrop { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; padding: 24px; background: #0008; }.asset-modal { width: min(850px, 100%); max-height: 90vh; overflow: auto; border: 1px solid var(--dq-border); border-radius: var(--film-radius-md); background: var(--dq-surface); box-shadow: var(--dq-shadow-lg); }.asset-modal > header { justify-content: space-between; padding: 18px; border-bottom: 1px solid var(--cut-border); }.asset-modal h3 { margin: 4px 0 0; }.asset-search { display: flex; gap: 10px; padding: 12px 18px; }.asset-search input { flex: 1; }.asset-picker-body { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; padding: 0 18px 18px; }.asset-list { display: grid; gap: 5px; max-height: 400px; overflow: auto; }.asset-list button { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--cut-border); border-radius: var(--film-radius-xs); background: transparent; color: var(--dq-text); text-align: left; cursor: pointer; }.asset-list button.active { border-color: var(--dq-accent); background: var(--dq-accent-soft); }.asset-list strong { font-size: var(--film-text-sm); }.asset-list span, .asset-list small { color: var(--dq-text-tertiary); font-size: var(--film-text-sm); word-break: break-all; }.asset-settings { display: grid; align-content: start; gap: 14px; padding: 14px; background: var(--dq-bg-inset); border-radius: var(--film-radius-xs); }.asset-settings audio { width: 100%; }
+.bgm-panel { display: grid; gap: 8px; padding: 12px 16px; border: 1px solid var(--cut-border); border-radius: var(--film-radius-sm); background: var(--dq-surface); }
 .bgm-panel__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.bgm-panel__head strong { font-size: 13px; }
-.bgm-panel__current { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 11px; color: var(--dq-text-secondary); }
-.bgm-panel__current code { font-size: 10px; word-break: break-all; }
+.bgm-panel__head strong { font-size: var(--film-text-sm); }
+.bgm-panel__current { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: var(--film-text-sm); color: var(--dq-text-secondary); }
+.bgm-panel__current code { font-size: var(--film-text-sm); word-break: break-all; }
 .bgm-panel__current audio { height: 32px; max-width: 320px; }
-.bgm-panel__notes summary { cursor: pointer; font-size: 11px; color: var(--dq-text-secondary); }
-.bgm-panel__notes p { margin: 6px 0 0; font-size: 11px; line-height: 1.6; color: var(--dq-text-secondary); }
+.bgm-panel__notes summary { cursor: pointer; font-size: var(--film-text-sm); color: var(--dq-text-secondary); }
+.bgm-panel__notes p { margin: 6px 0 0; font-size: var(--film-text-sm); line-height: 1.6; color: var(--dq-text-secondary); }
 .bgm-panel__notes strong { margin-right: 6px; color: var(--dq-text); }
 @media (max-width: 1050px) { .cut-workspace { grid-template-columns: minmax(0, 1fr) 280px; }.cut-version { display: none; }.transport-hint { display: none; } }
-@media (max-width: 760px) { .cut-workspace { grid-template-columns: 1fr; }.cut-inspector { max-height: none; }.clip-inspector, .output-panel { max-height: none; }.cut-toolbar { align-items: flex-start; }.cut-title .cut-kicker { position: static; transform: none; }.cut-title { flex-wrap: wrap; }.cut-actions { width: 100%; }.cut-actions .cut-button { flex: 1; }.timeline-heading { align-items: flex-start; flex-direction: column; }.timeline-tools { flex-wrap: wrap; }.asset-picker-body { grid-template-columns: 1fr; }.timeline-footer { gap: 8px; flex-direction: column; }.track-label { flex-basis: 112px; width: 112px; }.timeline-playhead { margin-left: -56px; }.preview-notice { display: none; } }
+@media (max-width: 760px) { .cut-workspace { grid-template-columns: 1fr; }.cut-inspector { max-height: none; }.clip-inspector, .output-panel { max-height: none; }.cut-toolbar { align-items: flex-start; }.cut-title .cut-kicker { position: static; transform: none; }.cut-title { flex-wrap: wrap; }.cut-actions { width: 100%; }.cut-actions :deep(.dq-btn) { flex: 1; }.timeline-heading { align-items: flex-start; flex-direction: column; }.timeline-tools { flex-wrap: wrap; }.asset-picker-body { grid-template-columns: 1fr; }.timeline-footer { gap: 8px; flex-direction: column; }.track-label { flex-basis: 112px; width: 112px; }.timeline-playhead { margin-left: -56px; }.preview-notice { display: none; } }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
 </style>

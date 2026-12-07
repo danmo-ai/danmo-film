@@ -44,12 +44,12 @@ func groupForShot(groups []scriptparse.MediaGroupView, shotID string) *scriptpar
 }
 
 func TestKeyframedShotRoutesPerGroupAndFailsLoudOnExclusivity(t *testing.T) {
-	svc, _, episodeID, _ := v4EpisodeFixture(t)
+	svc, _, episodeID, _ := episodeFixture(t)
 	runApprovedBlueprint(t, svc, episodeID)
 	svc.Assets = edlFixtureAssets{}
 	// A bound look master gives the group an ordinary reference image, which
 	// Wan3-style exclusivity must reject alongside a temporal frame.
-	if _, err := svc.BindReferenceAsset(episodeID, "character", "char_linwan", "fas_test_look", "image", "look", ""); err != nil {
+	if _, err := svc.BindReferenceAsset(episodeID, "character", "char_linwan", "fas_test_look", "image", "look", "char_linwan_default"); err != nil {
 		t.Fatal(err)
 	}
 	start := "fas_test_start_frame"
@@ -102,7 +102,7 @@ func TestKeyframedShotRoutesPerGroupAndFailsLoudOnExclusivity(t *testing.T) {
 }
 
 func TestVideoExtendRoutesSourceVideoBinding(t *testing.T) {
-	svc, _, episodeID, _ := v4EpisodeFixture(t)
+	svc, _, episodeID, _ := episodeFixture(t)
 	runApprovedBlueprint(t, svc, episodeID)
 	svc.Assets = edlFixtureAssets{}
 	source := "fas_test_source_video"

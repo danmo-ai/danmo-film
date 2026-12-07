@@ -6,8 +6,8 @@ import (
 )
 
 // KnownImageVendors are Image Provider presets (adapter kinds).
-// Images only create versioned entity reference assets; legacy volcengine removed.
-var KnownImageVendors = []string{"danmo-make", "dashscope", "minimax", "openai"}
+// Images only create versioned entity reference assets.
+var KnownImageVendors = []string{"danmo-make", "dashscope", "minimax", "openai", "volcengine"}
 
 // ImageProfile is one image provider instance (same shape as GenProfile / LLM).
 type ImageProfile = GenProfile
@@ -23,6 +23,8 @@ func ImageVendorLabel(id string) string {
 		return "Danmo Make"
 	case "openai":
 		return "OpenAI"
+	case "volcengine":
+		return "火山引擎"
 	default:
 		return id
 	}
@@ -39,6 +41,8 @@ func ImageVendorDefaultBaseURL(vendor string) string {
 		return "https://api.minimax.chat"
 	case "openai":
 		return "https://api.openai.com/v1"
+	case "volcengine":
+		return "https://ark.cn-beijing.volces.com"
 	default:
 		return ""
 	}
@@ -66,6 +70,8 @@ func NormalizeImageVendorID(raw string) string {
 		return "danmo-make"
 	case "openai":
 		return "openai"
+	case "volcengine":
+		return "volcengine"
 	default:
 		return ""
 	}
@@ -221,5 +227,5 @@ func FindImageVendorForModel(s Settings, ref string) (GenVendor, string, error) 
 
 // ImageProfilesToAny serializes image profiles for settings JSON.
 func ImageProfilesToAny(profiles []ImageProfile) []any {
-	return GenProfilesToAny(profiles)
+	return genProfilesToAny(profiles, NormalizeImageVendorID)
 }

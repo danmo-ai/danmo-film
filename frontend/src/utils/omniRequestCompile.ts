@@ -1,5 +1,5 @@
 /**
- * v4 omni request contracts — TypeScript mirror of core/port/omni.go.
+ * Omni request contracts — TypeScript mirror of core/port/omni.go.
  * ShotGroup is the only video generation unit. The server recompiles and
  * verifies every request from the locked package; this module exists for
  * preview, cost audit and fail-loud client-side validation only.
@@ -36,6 +36,7 @@ export interface OmniCapability {
   min_group_duration?: number;
   max_references: number;
   supported_resolutions?: string[];
+  resolution_presets?: Array<{ tier: string; landscape: string; portrait: string }>;
   fps?: number[];
 }
 
@@ -47,11 +48,16 @@ export interface OmniReference {
   kind: OmniReferenceKind;
   role: OmniReferenceRole;
   prompt_alias?: string;
+  entity_id?: string;
+  entity_name?: string;
+  look_id?: string;
+  look_label?: string;
 }
 
 export interface OmniDialogue {
   occurrence_id?: string;
   speaker_ref?: string;
+  speaker_name?: string;
   text: string;
   start_sec?: number;
   end_sec?: number;
@@ -66,6 +72,14 @@ export interface OmniShotSpec {
   action?: string;
   dialogue?: OmniDialogue[];
   camera?: string;
+  composition?: string;
+  /** Server-compiled, viewer-relative spatial constraints sent to the video model. */
+  blocking?: string;
+  lighting?: string;
+  performance?: string;
+  entry_state?: string;
+  exit_state?: string;
+  continuity?: string;
 }
 
 export interface OmniAudioTrack {
@@ -84,6 +98,7 @@ export interface OmniVideoRequest {
   generate_audio: boolean;
   duration_sec: number;
   resolution?: string;
+  aspect_ratio?: string;
   fps?: number;
   model_profile: string; // profile_id/model_id
   capability_snapshot: OmniCapability;
@@ -101,7 +116,7 @@ export function capabilitySupports(c: OmniCapability, semantic: OmniGenerationSe
 export function validateOmniCapability(c: OmniCapability | null | undefined): string | null {
   if (!c || !String(c.model_id ?? '').trim()) return 'capability requires model_id';
   if (!c.omni_multishot && !c.reference_group && !c.audio_driven && !c.keyframed_shot && !c.video_extend) {
-    return `model ${c.model_id} declares no v4 generation semantic`;
+    return `model ${c.model_id} declares no generation semantic`;
   }
   if (!(c.max_group_duration > 0) || !Number.isFinite(c.max_group_duration)) {
     return `model ${c.model_id} requires a positive max_group_duration`;
@@ -142,8 +157,8 @@ export function validateOmniRequest(r: OmniVideoRequest): string | null {
   if ((r.capability_snapshot.min_group_duration ?? 0) > 0 && r.duration_sec < (r.capability_snapshot.min_group_duration ?? 0)) {
     return `group duration ${r.duration_sec}s is below model min ${r.capability_snapshot.min_group_duration}s`;
   }
-  if ((r.shot_specs ?? []).length > 1 && !['omni_multishot', 'audio_driven'].includes(semantic)) {
-    return `${semantic} does not promise native multishot; keep one shot per group`;
+  if ((r.shot_specs ?? []).length !== 1) {
+    return 'every generation group must contain exactly one continuous editorial shot';
   }
   if (['keyframed_shot', 'video_extend'].includes(semantic) && (r.shot_specs ?? []).length !== 1) {
     return `${semantic} requires exactly one shot per ShotGroup`;
@@ -169,7 +184,7 @@ export function validateOmniRequest(r: OmniVideoRequest): string | null {
   for (const ref of r.references ?? []) {
     if (!String(ref.asset_ref ?? '').trim()) return 'reference requires asset_ref';
     if (!REF_KINDS.has(ref.kind)) return `reference kind "${ref.kind}" must be image, video or audio`;
-    if (!REF_ROLES.has(ref.role)) return `reference role "${ref.role}" is not a v4 role`;
+    if (!REF_ROLES.has(ref.role)) return `reference role "${ref.role}" is is not a reference role`;
     if (ref.kind === 'image' && !r.capability_snapshot.reference_image) {
       return `model ${r.capability_snapshot.model_id} does not accept reference images`;
     }
@@ -218,6 +233,13 @@ export interface OmniShotInput {
   continuity_key: string;
   needs_audio_track?: boolean;
   control_semantic?: OmniGenerationSemantic;
+  control_mode?: 'reference' | 'keyframe' | 'continue_tail' | 'extend_tail';
+  /** Structured seam with the previous shot; mirrors the backend contract. */
+  transition_in?: { kind?: string; continuity?: string; group_merge?: string };
+  /** Editorial metadata only; every shot is always its own generation unit. */
+  has_dialogue?: boolean;
+  /** Resolved speakers; a speaker hand-off is the real cut-point barrier. */
+  speaker_refs?: string[];
   start_frame_asset_ref?: string;
   end_frame_asset_ref?: string;
   source_video_asset_ref?: string;
@@ -231,64 +253,44 @@ export interface OmniGroupPlan {
   duration_sec: number;
   reference_asset_refs: string[];
   needs_audio_track: boolean;
+  control_mode?: 'reference' | 'keyframe' | 'continue_tail' | 'extend_tail';
   control_semantic?: OmniGenerationSemantic;
 }
 
 export function buildOmniGroupPlans(shots: OmniShotInput[], capability: OmniCapability): OmniGroupPlan[] {
   const capErr = validateOmniCapability(capability);
   if (capErr) throw new Error(capErr);
-  const maxShots = capability.omni_multishot || capability.audio_driven ? shots.length : 1;
-  const groups: OmniGroupPlan[] = [];
   const ordinalByScene = new Map<string, number>();
-  let current: OmniGroupPlan | null = null;
-  let currentKey = '';
-  const flush = () => {
-    if (current) groups.push(current);
-    current = null;
-    currentKey = '';
-  };
-  for (const sh of shots) {
+  return shots.map((sh) => {
     if (!(sh.duration_sec > 0)) throw new Error(`shot ${sh.shot_ref} has no positive duration; confirm the production blueprint first`);
     if (sh.duration_sec > capability.max_group_duration) {
       throw new Error(`shot ${sh.shot_ref} duration ${sh.duration_sec}s exceeds model max group duration ${capability.max_group_duration}s`);
     }
-    const refs = sh.reference_asset_refs ?? [];
-    const needsAudio = Boolean(sh.needs_audio_track);
-    const control = sh.source_video_asset_ref ? 'video_extend' : (sh.start_frame_asset_ref || sh.end_frame_asset_ref) ? 'keyframed_shot' : sh.control_semantic;
-    const mergedRefs = current ? Array.from(new Set([...current.reference_asset_refs, ...refs])) : refs;
-    const startNew = !current
-      || Boolean(control) && current.shot_ids.length > 0
-      || current.control_semantic !== control
-      || current.scene_id !== sh.scene_ref
-      || currentKey !== sh.continuity_key
-      || current.shot_ids.length >= maxShots
-      || current.duration_sec + sh.duration_sec > capability.max_group_duration
-      || mergedRefs.length > capability.max_references
-      || current.needs_audio_track !== needsAudio;
-    if (startNew) {
-      flush();
-      const ordinal = (ordinalByScene.get(sh.scene_ref) ?? 0) + 1;
-      ordinalByScene.set(sh.scene_ref, ordinal);
-      current = {
-        group_id: `SG_${sh.scene_ref}_${String(ordinal).padStart(2, '0')}`,
-        scene_id: sh.scene_ref,
-        shot_ids: [],
-        duration_sec: 0,
-        reference_asset_refs: [],
-        needs_audio_track: needsAudio,
-        control_semantic: control,
-      };
-      currentKey = sh.continuity_key;
+    const semantic = sh.source_video_asset_ref || sh.control_mode === 'extend_tail'
+      ? 'video_extend'
+      : (sh.start_frame_asset_ref || sh.end_frame_asset_ref || sh.control_mode === 'keyframe' || sh.control_mode === 'continue_tail')
+        ? 'keyframed_shot'
+        : sh.control_semantic;
+    if (semantic && !capabilitySupports(capability, semantic)) {
+      throw new Error(`shot ${sh.shot_ref} requires ${semantic}, which model ${capability.model_id} does not support`);
     }
-    current!.shot_ids.push(sh.shot_ref);
-    current!.duration_sec += sh.duration_sec;
-    current!.needs_audio_track = current!.needs_audio_track || needsAudio;
-    current!.reference_asset_refs = mergedRefs;
-  }
-  flush();
-  return groups;
+    const ordinal = (ordinalByScene.get(sh.scene_ref) ?? 0) + 1;
+    ordinalByScene.set(sh.scene_ref, ordinal);
+    // One group = one continuous editorial camera take, regardless of a model's
+    // advertised multi-shot capability. Cost is controlled by scheduling and
+    // reuse, never by hiding editorial cuts inside a generated clip.
+    return {
+      group_id: `SG_${sh.scene_ref}_${String(ordinal).padStart(2, '0')}`,
+      scene_id: sh.scene_ref,
+      shot_ids: [sh.shot_ref],
+      duration_sec: sh.duration_sec,
+      reference_asset_refs: Array.from(new Set(sh.reference_asset_refs ?? [])),
+      needs_audio_track: Boolean(sh.needs_audio_track),
+      control_mode: sh.control_mode ?? 'reference',
+      control_semantic: semantic,
+    };
+  });
 }
-
 /** Six-track EDL projection types (server-authoritative; read-only in the UI). */
 export type EdlTrackKind = 'video' | 'dialogue' | 'voiceover' | 'ambience' | 'music' | 'subtitle';
 
@@ -342,7 +344,11 @@ export interface MediaGroupView {
   shot_ids: string[];
   duration_sec: number;
   generation_semantic: OmniGenerationSemantic;
+  control_mode?: 'reference' | 'keyframe' | 'continue_tail' | 'extend_tail';
   request_hash: string;
+  pending_reason?: string;
+  continuation_frame_asset_ref?: string;
+  continuation_video_asset_ref?: string;
   group_ref?: Record<string, unknown>;
   package_ref?: Record<string, unknown>;
   status: string;
@@ -380,11 +386,21 @@ export interface MediaGroupPreview {
   shot_ids: string[];
   duration_sec: number;
   generation_semantic: OmniGenerationSemantic;
+  control_mode?: 'reference' | 'keyframe' | 'continue_tail' | 'extend_tail';
+  status?: string;
   scene_prompt: string;
   generate_audio: boolean;
   needs_audio_track: boolean;
   shot_specs: OmniShotSpec[];
   references?: OmniReference[];
+  pending_reason?: string;
+  continuation_frame_asset_ref?: string;
+  continuation_video_asset_ref?: string;
+  depends_on_group_id?: string;
+  guide_video_asset_ref?: string;
+  spatial_floor_plan_asset_ref?: string;
+  spatial_reference_asset_refs?: string[];
+  spatial_control_level?: 'L0' | 'L1' | 'L2' | 'L3';
   warnings?: string[];
 }
 

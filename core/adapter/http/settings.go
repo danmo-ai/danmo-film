@@ -246,12 +246,17 @@ func providerCatalog() []map[string]any {
 		{"id": "dashscope", "kind": "generation", "label": "阿里云 · Wan 3.0", "needs_api_key": true},
 		{"id": "minimax", "kind": "generation", "label": "MiniMax · H3", "needs_api_key": true},
 		{"id": "ltx", "kind": "generation", "label": "LTX · 2.5", "needs_api_key": true},
+		{"id": "volcengine", "kind": "generation", "label": "火山引擎 · Seedance", "needs_api_key": true},
 		{"id": "danmo-make", "kind": "image", "label": "Danmo Make", "needs_api_key": false},
 		{"id": "dashscope", "kind": "image", "label": "阿里云", "needs_api_key": true},
 		{"id": "minimax", "kind": "image", "label": "MiniMax", "needs_api_key": true},
 		{"id": "openai", "kind": "image", "label": "OpenAI", "needs_api_key": true},
+		{"id": "volcengine", "kind": "image", "label": "火山引擎 · Seedream", "needs_api_key": true},
 		{"id": "danmo-make", "kind": "audio", "label": "Danmo Make", "needs_api_key": false},
 		{"id": "minimax", "kind": "audio", "label": "MiniMax", "needs_api_key": true},
+		{"id": "dashscope", "kind": "audio", "label": "阿里云 · Qwen TTS", "needs_api_key": true},
+		{"id": "dashscope-token-plan", "kind": "audio", "label": "千问 Token Plan", "needs_api_key": true},
+		{"id": "volcengine", "kind": "audio", "label": "火山引擎 · SeedAudio", "needs_api_key": true},
 	}
 	for _, p := range config.LLMProviderPresets() {
 		out = append(out, map[string]any{

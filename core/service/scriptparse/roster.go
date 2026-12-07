@@ -9,18 +9,25 @@ func NormalizeEntityRegistry(reg *EntityRegistry, locale string) {
 	if reg == nil {
 		return
 	}
+	assign := !reg.IDsAssigned
 	for i := range reg.Characters {
 		c := &reg.Characters[i]
-		c.CharacterID = resolveCharacterID(*c, c.Name)
+		if assign {
+			c.CharacterID = resolveCharacterID(*c, c.Name)
+		}
 		c.Role = sanitizeCastRole(c.Role)
-		normalizeCharacterLooks(c, locale)
+		normalizeCharacterLooks(c, locale, assign)
 	}
 	for i := range reg.Locations {
 		loc := &reg.Locations[i]
-		loc.LocationID = resolveLocationID(*loc, loc.Name)
-		normalizeLocationLooks(loc, locale)
+		if assign {
+			loc.LocationID = resolveLocationID(*loc, loc.Name)
+		}
+		normalizeLocationLooks(loc, locale, assign)
 	}
+	reg.IDsAssigned = true
 	ensureSingleProtagonist(reg)
+	NormalizeCharacterVoicePresets(reg)
 }
 
 // ensureSingleProtagonist keeps the registry at exactly one protagonist. Models
@@ -140,13 +147,47 @@ func primaryLocationBody(loc RegistryLocation) string {
 	return strings.TrimSpace(loc.Body)
 }
 
+// defaultLookID returns the entity's first real look. An entity without looks
+// has no valid look reference; inventing "<id>_default" created continuity
+// bindings that no character actually owned and made the blueprint unapprovable.
 func defaultLookID(entityID string, looks []RegistryLook) string {
-	if len(looks) > 0 {
-		if id := strings.TrimSpace(looks[0].LookID); id != "" {
+	for _, look := range looks {
+		if id := strings.TrimSpace(look.LookID); id != "" {
 			return id
 		}
 	}
-	return entityID + "_default"
+	return ""
+}
+
+// normalizeRegistryIdentityText trims sentence-final punctuation from identity
+// fields. A repair often returns the right short label with a full stop, which
+// the narrative-sentence lint rule then reports again and keeps the draft stuck
+// in needs_human. Punctuation is not part of an identity fact.
+func normalizeRegistryIdentityText(pipe *ScriptPipeline) {
+	if pipe == nil || pipe.EntityRegistry == nil {
+		return
+	}
+	for i := range pipe.EntityRegistry.Characters {
+		c := &pipe.EntityRegistry.Characters[i]
+		c.IdentityBaseline = trimIdentityPunctuation(c.IdentityBaseline)
+		c.VisualIdentity = trimIdentityPunctuation(c.VisualIdentity)
+	}
+}
+
+func trimIdentityPunctuation(value string) string {
+	return strings.TrimRight(strings.TrimSpace(value), "。．.！!？?；;，,")
+}
+
+// syncStoryMapRegistry keeps StoryMap.Characters/Locations a projection of the
+// authoritative entity registry. A repair rewrites EntityRegistry directly; the
+// story map must not keep the pre-repair copy, or prompts and the UI show stale
+// identity text after a successful fix.
+func syncStoryMapRegistry(pipe *ScriptPipeline) {
+	if pipe == nil || pipe.StoryMap == nil || pipe.EntityRegistry == nil {
+		return
+	}
+	pipe.StoryMap.Characters = append([]RegistryCharacter{}, pipe.EntityRegistry.Characters...)
+	pipe.StoryMap.Locations = append([]RegistryLocation{}, pipe.EntityRegistry.Locations...)
 }
 
 func parseRegistryLooks(raw []map[string]any, lookBodyFallback, defaultLabel, idPrefix string) []RegistryLook {
@@ -192,6 +233,22 @@ func parseRegistryLooks(raw []map[string]any, lookBodyFallback, defaultLabel, id
 	return out
 }
 
+// reusableRegistryText returns the part of a stored identity field that is safe
+// to present as reusable canon. A value that leaked episode action or scene
+// context is not canon: omit it so the new draft regenerates the field from the
+// script instead of copying the defect forward on every reparse.
+func reusableRegistryText(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	probe := strings.TrimRight(value, "。.")
+	if probe == "" || looksLikeNarrativeOrScene(probe) {
+		return ""
+	}
+	return value
+}
+
 func formatExistingRosterBlock(roster *ExistingRoster) string {
 	if roster == nil {
 		return ""
@@ -199,15 +256,15 @@ func formatExistingRosterBlock(roster *ExistingRoster) string {
 	var blocks []string
 	if len(roster.Characters) > 0 {
 		var lines []string
-		lines = append(lines, "Series / 项目级角色与装扮（脚本提到同一人/同一套装扮时必须 reuse 下列 id）：")
+		lines = append(lines, "Series / 剧级共享角色与装扮（脚本提到同一人/同一套装扮时必须 reuse 下列 id）：")
 		for _, ch := range roster.Characters {
 			id := strings.TrimSpace(ch.ID)
 			name := strings.TrimSpace(ch.Name)
 			if id == "" && name == "" {
 				continue
 			}
-			desc := strings.TrimSpace(ch.VisualIdentity)
-			if base := strings.TrimSpace(ch.IdentityBaseline); base != "" {
+			desc := reusableRegistryText(ch.VisualIdentity)
+			if base := reusableRegistryText(ch.IdentityBaseline); base != "" {
 				if desc != "" {
 					desc = base + "；" + desc
 				} else {
@@ -236,7 +293,7 @@ func formatExistingRosterBlock(roster *ExistingRoster) string {
 	}
 	if len(roster.Scenes) > 0 {
 		var lines []string
-		lines = append(lines, "Series / 项目级场景与变体（脚本提到同一地点时必须 reuse 下列 id）：")
+		lines = append(lines, "Series / 剧级共享场景与变体（脚本提到同一场景时必须 reuse 下列 id）：")
 		for _, sc := range roster.Scenes {
 			id := strings.TrimSpace(sc.ID)
 			name := strings.TrimSpace(sc.Name)
@@ -256,6 +313,24 @@ func formatExistingRosterBlock(roster *ExistingRoster) string {
 		}
 		blocks = append(blocks, strings.Join(lines, "\n"))
 	}
+	if len(roster.Props) > 0 {
+		var lines []string
+		lines = append(lines, "Series / 剧级共享道具（脚本提到同一道具时必须 reuse 下列 id）：")
+		for _, p := range roster.Props {
+			if strings.TrimSpace(p.ID) == "" && strings.TrimSpace(p.Name) == "" {
+				continue
+			}
+			line := fmt.Sprintf("- prop_id=%s name=%s", p.ID, p.Name)
+			if p.Category != "" {
+				line += " category=" + p.Category
+			}
+			if p.Description != "" {
+				line += " description=" + p.Description
+			}
+			lines = append(lines, line)
+		}
+		blocks = append(blocks, strings.Join(lines, "\n"))
+	}
 	return strings.Join(blocks, "\n\n")
 }
 
@@ -263,23 +338,23 @@ func resolveCharacterID(c RegistryCharacter, name string) string {
 	if c.Decision == DecisionReuse && strings.TrimSpace(c.ExistingCharacterID) != "" {
 		return strings.TrimSpace(c.ExistingCharacterID)
 	}
-	if id := strings.TrimSpace(c.CharacterID); id != "" {
+	if id := strings.TrimSpace(c.CharacterID); id != "" && id != "char_xxx" {
 		return id
 	}
-	return stableID("char_", name)
+	return newEntityID("chr_")
 }
 
 func resolveLocationID(loc RegistryLocation, name string) string {
 	if loc.Decision == DecisionReuse && strings.TrimSpace(loc.ExistingLocationID) != "" {
 		return strings.TrimSpace(loc.ExistingLocationID)
 	}
-	if id := strings.TrimSpace(loc.LocationID); id != "" {
+	if id := strings.TrimSpace(loc.LocationID); id != "" && id != "loc_xxx" {
 		return id
 	}
-	return stableID("loc_", name)
+	return newEntityID("loc_")
 }
 
-func normalizeCharacterLooks(c *RegistryCharacter, locale string) {
+func normalizeCharacterLooks(c *RegistryCharacter, locale string, assign bool) {
 	label := defaultLookLabel(locale)
 	for i := range c.Looks {
 		lk := &c.Looks[i]
@@ -290,7 +365,11 @@ func normalizeCharacterLooks(c *RegistryCharacter, locale string) {
 				lk.Decision = DecisionCreate
 			}
 		}
-		lk.Scope = sanitizeScope(lk.Scope, lk.Decision)
+		if strings.TrimSpace(lk.Scope) == "" {
+			lk.Scope = firstNonEmpty(c.Scope, ScopeEpisode)
+		} else {
+			lk.Scope = sanitizeScope(lk.Scope, lk.Decision)
+		}
 		if lk.Label == "" {
 			lk.Label = label
 		}
@@ -308,7 +387,7 @@ func normalizeCharacterLooks(c *RegistryCharacter, locale string) {
 	}
 }
 
-func normalizeLocationLooks(loc *RegistryLocation, locale string) {
+func normalizeLocationLooks(loc *RegistryLocation, locale string, assign bool) {
 	label := defaultLookLabel(locale)
 	if len(loc.Looks) == 0 && strings.TrimSpace(loc.Body) != "" {
 		loc.Looks = []RegistryLook{{
@@ -328,7 +407,11 @@ func normalizeLocationLooks(loc *RegistryLocation, locale string) {
 				lk.Decision = DecisionCreate
 			}
 		}
-		lk.Scope = sanitizeScope(lk.Scope, lk.Decision)
+		if strings.TrimSpace(lk.Scope) == "" {
+			lk.Scope = firstNonEmpty(loc.Scope, ScopeEpisode)
+		} else {
+			lk.Scope = sanitizeScope(lk.Scope, lk.Decision)
+		}
 		if lk.Label == "" {
 			lk.Label = label
 		}
@@ -398,6 +481,19 @@ func uniqueRosterCharacter(roster *ExistingRoster, name string, aliases []string
 			}
 		}
 	}
+	// Duplicate catalog entries from earlier naming drift must not disable reuse:
+	// prefer the canonical series-library entry over an episode-scoped copy.
+	if len(hits) > 1 {
+		var series []ExistingCharacter
+		for _, hit := range hits {
+			if hit.Scope == ScopeSeries {
+				series = append(series, hit)
+			}
+		}
+		if len(series) == 1 {
+			hits = series
+		}
+	}
 	if len(hits) != 1 {
 		return nil
 	}
@@ -416,6 +512,17 @@ func uniqueRosterScene(roster *ExistingRoster, name string) *ExistingScene {
 	for _, sc := range roster.Scenes {
 		if rosterNameKey(sc.Name) == want {
 			hits = append(hits, sc)
+		}
+	}
+	if len(hits) > 1 {
+		var series []ExistingScene
+		for _, hit := range hits {
+			if hit.Scope == ScopeSeries {
+				series = append(series, hit)
+			}
+		}
+		if len(series) == 1 {
+			hits = series
 		}
 	}
 	if len(hits) != 1 {
@@ -445,17 +552,17 @@ func rematchLookToCatalog(lk *RegistryLook, catalog []ExistingLook) {
 		lk.Decision = DecisionReuse
 		lk.ExistingLookID = strings.TrimSpace(hits[0].ID)
 		lk.LookID = lk.ExistingLookID
-		lk.Scope = ScopeSeries
+		lk.Scope = firstNonEmpty(hits[0].Scope, ScopeEpisode)
 	}
 }
 
 // RematchRegistryToExistingRoster upgrades create→reuse when a registry entity
-// uniquely matches the project-level catalog by name/alias (and looks by label).
+// uniquely matches the episode-level catalog by name/alias (and looks by label).
 func RematchRegistryToExistingRoster(pipe *ScriptPipeline, roster *ExistingRoster) {
 	if pipe == nil || pipe.EntityRegistry == nil || roster == nil {
 		return
 	}
-	if len(roster.Characters) == 0 && len(roster.Scenes) == 0 {
+	if len(roster.Characters) == 0 && len(roster.Scenes) == 0 && len(roster.Props) == 0 {
 		return
 	}
 	for i := range pipe.EntityRegistry.Characters {
@@ -475,7 +582,9 @@ func RematchRegistryToExistingRoster(pipe *ScriptPipeline, roster *ExistingRoste
 		c.Decision = DecisionReuse
 		c.ExistingCharacterID = strings.TrimSpace(hit.ID)
 		c.CharacterID = c.ExistingCharacterID
-		c.Scope = ScopeSeries
+		// Reuse inherits the catalog entry's scope: reusing an episode-scoped
+		// entity is a reference, never an automatic promotion to the series.
+		c.Scope = firstNonEmpty(hit.Scope, ScopeEpisode)
 		for j := range c.Looks {
 			rematchLookToCatalog(&c.Looks[j], hit.Looks)
 		}
@@ -497,11 +606,29 @@ func RematchRegistryToExistingRoster(pipe *ScriptPipeline, roster *ExistingRoste
 		loc.Decision = DecisionReuse
 		loc.ExistingLocationID = strings.TrimSpace(hit.ID)
 		loc.LocationID = loc.ExistingLocationID
-		loc.Scope = ScopeSeries
+		loc.Scope = firstNonEmpty(hit.Scope, ScopeEpisode)
 		for j := range loc.Looks {
 			rematchLookToCatalog(&loc.Looks[j], hit.Looks)
 		}
 	}
+	// Props are matched too: without this, every scene breakdown re-created the
+	// same prop under a new scene-scoped id on every parse.
+	for i := range pipe.EntityRegistry.Props {
+		prop := &pipe.EntityRegistry.Props[i]
+		if prop.Decision == DecisionReuse && strings.TrimSpace(prop.ExistingElementID) != "" {
+			continue
+		}
+		hit := uniqueRosterProp(roster, prop.Name)
+		if hit == nil {
+			continue
+		}
+		prop.Decision = DecisionReuse
+		prop.ExistingElementID = strings.TrimSpace(hit.ID)
+		prop.ElementID = prop.ExistingElementID
+		prop.Scope = firstNonEmpty(hit.Scope, ScopeEpisode)
+	}
+	// Series scope is a human decision made in the library, never an LLM choice.
+	forceEpisodeScopeForNewEntities(pipe.EntityRegistry)
 	if pipe.StoryMap != nil {
 		pipe.StoryMap.Characters = append([]RegistryCharacter{}, pipe.EntityRegistry.Characters...)
 		pipe.StoryMap.Locations = append([]RegistryLocation{}, pipe.EntityRegistry.Locations...)
@@ -532,4 +659,76 @@ func findRosterSceneByID(roster *ExistingRoster, id string) *ExistingScene {
 		}
 	}
 	return nil
+}
+
+// uniqueRosterProp matches a prop by name, preferring the series-library entry
+// when an episode-scoped duplicate exists.
+func uniqueRosterProp(roster *ExistingRoster, name string) *ExistingProp {
+	if roster == nil {
+		return nil
+	}
+	want := rosterNameKey(name)
+	if want == "" {
+		return nil
+	}
+	var hits []ExistingProp
+	for _, prop := range roster.Props {
+		if rosterNameKey(prop.Name) == want {
+			hits = append(hits, prop)
+		}
+	}
+	if len(hits) > 1 {
+		var series []ExistingProp
+		for _, hit := range hits {
+			if hit.Scope == ScopeSeries {
+				series = append(series, hit)
+			}
+		}
+		if len(series) == 1 {
+			hits = series
+		}
+	}
+	if len(hits) != 1 {
+		return nil
+	}
+	return &hits[0]
+}
+
+// forceEpisodeScopeForNewEntities enforces the product rule that series scope is
+// a human decision made in the library, never an LLM suggestion. Only a reuse of
+// an already series-scoped catalog entry may carry series scope.
+func forceEpisodeScopeForNewEntities(reg *EntityRegistry) {
+	if reg == nil {
+		return
+	}
+	isNew := func(decision, existingID string) bool {
+		return decision != DecisionReuse || strings.TrimSpace(existingID) == ""
+	}
+	for i := range reg.Characters {
+		c := &reg.Characters[i]
+		if isNew(c.Decision, c.ExistingCharacterID) {
+			c.Scope = ScopeEpisode
+		}
+		for j := range c.Looks {
+			if isNew(c.Looks[j].Decision, c.Looks[j].ExistingLookID) {
+				c.Looks[j].Scope = ScopeEpisode
+			}
+		}
+	}
+	for i := range reg.Locations {
+		l := &reg.Locations[i]
+		if isNew(l.Decision, l.ExistingLocationID) {
+			l.Scope = ScopeEpisode
+		}
+		for j := range l.Looks {
+			if isNew(l.Looks[j].Decision, l.Looks[j].ExistingLookID) {
+				l.Looks[j].Scope = ScopeEpisode
+			}
+		}
+	}
+	for i := range reg.Props {
+		if isNew(reg.Props[i].Decision, reg.Props[i].ExistingElementID) {
+			reg.Props[i].Scope = ScopeEpisode
+		}
+	}
 }

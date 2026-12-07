@@ -4,7 +4,7 @@ import "testing"
 
 // Gate 2 approval must persist the projected storyboard without dropping media
 // fields the client already attached to a shot with the same stable ID.
-func TestMergeProjectShotsKeepsMediaAndLocksFacts(t *testing.T) {
+func TestMergeEpisodeShotsKeepsMediaAndLocksFacts(t *testing.T) {
 	existing := []any{
 		map[string]any{
 			"id": "S001_SH01", "duration_sec": float64(4), "status": "generated",
@@ -16,7 +16,7 @@ func TestMergeProjectShotsKeepsMediaAndLocksFacts(t *testing.T) {
 		{"id": "S001_SH01", "duration_sec": float64(8), "visual_prompt": "locked prompt"},
 		{"id": "S001_SH02", "duration_sec": float64(6), "visual_prompt": "second"},
 	}
-	merged := mergeProjectShots(existing, projected)
+	merged := mergeEpisodeShots(existing, projected)
 	if len(merged) != 2 {
 		t.Fatalf("expected the locked 2-shot cut, got %d: %#v", len(merged), merged)
 	}

@@ -1,6 +1,7 @@
 package scriptparse
 
 import (
+	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
 	"strings"
@@ -9,6 +10,14 @@ import (
 func stableID(prefix, key string) string {
 	h := sha1.Sum([]byte(key))
 	return prefix + "_" + hex.EncodeToString(h[:])[:10]
+}
+
+func newEntityID(prefix string) string {
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		return stableID(prefix, hex.EncodeToString([]byte(prefix)))
+	}
+	return prefix + "_" + hex.EncodeToString(buf)
 }
 
 // sanitizeCastRole normalizes story-map character roles (not segment roles).

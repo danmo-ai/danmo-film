@@ -1,4 +1,4 @@
-// Package noveladapt implements the v4 novel-to-script adaptation pipeline:
+// Package noveladapt implements the novel-to-script adaptation pipeline:
 // 0A source bible, 0B human-approved outline, 0C candidates with audit/repair,
 // selection, locking and per-season episode writes. It only produces text
 // artifacts and LLM costs; media generation belongs to scriptparse/production.
@@ -6,7 +6,6 @@ package noveladapt
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 	"time"
 
@@ -18,65 +17,32 @@ var jsonMarshal = json.Marshal
 var jsonUnmarshal = json.Unmarshal
 
 // Service wires the immutable file authority, the SQLite index authority and
-// the LLM port. All content bodies live in artifacts/v4 files.
+// the LLM port. All content bodies live in artifacts/production files.
 type Service struct {
 	Workspace string
 	Files     *artifacts.Store
 	Runs      *artifacts.RunRecorder
-	V4        port.V4Store
-	Projects  port.ProjectStore
+	Records   port.ProductionStore
+	Episodes  port.EpisodeStore
 	Series    port.SeriesStore
 	LLM       port.LLMProvider
 	Calls     port.ModelCallStore
 }
 
-func New(workspace string, v4 port.V4Store, projects port.ProjectStore, series port.SeriesStore, llm port.LLMProvider, calls port.ModelCallStore) *Service {
+func New(workspace string, records port.ProductionStore, episodes port.EpisodeStore, series port.SeriesStore, llm port.LLMProvider, calls port.ModelCallStore) *Service {
 	return &Service{
 		Workspace: workspace,
 		Files:     artifacts.NewStore(workspace),
 		Runs:      artifacts.NewRunRecorder(workspace),
-		V4:        v4, Projects: projects, Series: series, LLM: llm, Calls: calls,
+		Records:   records, Episodes: episodes, Series: series, LLM: llm, Calls: calls,
 	}
 }
 
 func nowUTC() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
-// publishArtifact implements the required order: immutable file → committed
-// SQLite manifest → atomic current pointer.
+// publishArtifact overwrites the current artifact file.
 func (s *Service) publishArtifact(seriesID string, e *artifacts.Envelope) (artifacts.Ref, error) {
-	manifest, err := s.Files.Write(seriesID, e)
-	if err != nil {
-		return artifacts.Ref{}, err
-	}
-	ref := e.Ref(seriesID)
-	if err := s.V4.IndexArtifact(port.V4ArtifactIndex{
-		SeriesID: seriesID, Kind: ref.Kind, ArtifactID: ref.ArtifactID, Version: ref.Version,
-		Hash: ref.Hash, RelativePath: manifest.RelativePath, CreatedAt: manifest.CreatedAt,
-	}); err != nil {
-		return artifacts.Ref{}, err
-	}
-	previous := ""
-	if cur, err := s.V4.ArtifactCurrent(seriesID, ref.Kind, ref.ArtifactID); err != nil {
-		return artifacts.Ref{}, err
-	} else if cur != nil {
-		previous = cur.Hash
-	}
-	if err := s.V4.SetArtifactCurrent(seriesID, ref.Kind, ref.ArtifactID, ref.Version, ref.Hash, previous); err != nil {
-		return artifacts.Ref{}, err
-	}
-	if err := s.Files.PublishVerified(ref, previous); err != nil {
-		return artifacts.Ref{}, err
-	}
-	return ref, nil
-}
-
-// nextVersion computes vNNN from the committed index (never from files alone).
-func (s *Service) nextVersion(seriesID, kind, artifactID string) (string, error) {
-	versions, err := s.V4.ListArtifactVersions(seriesID, kind, artifactID)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("v%03d", len(versions)+1), nil
+	return s.Files.Write(seriesID, e)
 }
 
 // loadBody reads a hash-verified artifact body as a generic map.
@@ -110,7 +76,6 @@ func refFromMap(m map[string]any) (artifacts.Ref, error) {
 func refMap(ref artifacts.Ref) map[string]any {
 	return map[string]any{
 		"kind": ref.Kind, "series_id": ref.SeriesID, "artifact_id": ref.ArtifactID,
-		"version": ref.Version, "hash": ref.Hash,
 	}
 }
 

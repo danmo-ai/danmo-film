@@ -32,7 +32,7 @@ type LLMProfile struct {
 // EnabledLLMModel is a flattened picker row for the creation UI.
 // Ref is the create-page value: provider_id/model_id.
 type EnabledLLMModel struct {
-	Ref              string  `json:"ref"` // provider_id/model_id — picker / project field
+	Ref              string  `json:"ref"` // provider_id/model_id — picker / episode field
 	ID               string  `json:"id"`  // bare model id (upstream + llm_model_params key)
 	Label            string  `json:"label"`
 	ProviderID       string  `json:"provider_id"`

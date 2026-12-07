@@ -1,21 +1,21 @@
 import {
-  applyShotsApprovalToProject,
+  applyShotsApprovalToEpisode,
   buildFilmTaskItems,
   filmTaskSections,
   filmTaskReviewCounts,
   filmTaskReviewFindings,
   filmTaskShotReviewRows,
-  projectTaskOwnerId,
 } from './longVideoTaskCenter';
-import { defaultLongVideoProject } from './longVideoProject';
+import { buildConfirmationItems, confirmationKind } from './longVideoConfirmations';
+import { defaultLongVideoEpisode } from './longVideoEpisode';
 import type { ScriptParsePipelineResult } from './api';
-import type { ScriptPipeline, LongVideoShotState } from '@/types';
+import type { Job, ScriptPipeline, LongVideoShotState } from '@/types';
 
 function assert(condition: unknown, message: string) {
   if (!condition) throw new Error(message);
 }
 
-const project = defaultLongVideoProject({ title: '第一集', chapter_analysis: { synopsis: '', scene_beats: [] } });
+const episode = defaultLongVideoEpisode({ title: '第一集', chapter_analysis: { synopsis: '', scene_beats: [] } });
 const pipeline: ScriptPipeline = {
   schema_version: '1.0',
   script_id: 'script_1',
@@ -30,71 +30,68 @@ const shot: LongVideoShotState = {
   segment_role: 'keyframe', start_frame_mode: 'keyframe',
 };
 const exit = { ending_summary: '行者留在竹林' };
-const shots = applyShotsApprovalToProject(project, {
+const shots = applyShotsApprovalToEpisode(episode, {
   script_pipeline: { ...pipeline, episode_exit: exit },
   shots: [shot],
 });
 assert(shots.shots.length === 1 && shots.shots[0].id === 'sh1', 'shots merged');
 assert(shots.episode_exit?.ending_summary === '行者留在竹林', 'episode exit persisted');
-assert(projectTaskOwnerId({ params: { metadata: { long_video_project_id: 'lvp_1' } } }) === 'lvp_1', 'project metadata owner');
-assert(projectTaskOwnerId({ params: { metadata: { owner_id: 'lvs_1' } } }) === 'lvs_1', 'series metadata owner');
-const cleared = applyShotsApprovalToProject(project, {
+const cleared = applyShotsApprovalToEpisode(episode, {
   script_pipeline: { ...pipeline, shot_list: [] },
   shots: [],
 });
 assert(cleared.shots.length === 0, 'authoritative empty shot projection clears a rejected storyboard');
 
+const jobs: Job[] = [
+  {
+    id: 'job_1', kind: 'image', phase: 'keyframe', status: 'running', progress: 0.2, attempt: 1,
+    episode_id: 'ep1', request: { prompt: '行者入林' }, target: { long_video_shot_id: 'sh1' },
+    created_at: '2026-01-02T00:00:00Z', updated_at: '2026-01-02T00:00:00Z',
+  },
+  {
+    id: 'job_2', kind: 'video_group', phase: 'segment', status: 'completed', attempt: 1,
+    episode_id: 'ep1', group_id: 'grp_1', target: { group_id: 'grp_1' },
+    created_at: '2026-01-01T00:00:00Z', finished_at: '2026-01-01T00:05:00Z', updated_at: '2026-01-01T00:05:00Z',
+  },
+];
+
+const items = buildFilmTaskItems({ jobs, episodeTitle: () => '第一集' });
+const sections = filmTaskSections(items);
+assert(sections.running.length === 1 && sections.running[0].id === 'job:job_1', 'live job in running');
+assert(sections.running[0].title === '行者入林', 'prompt becomes the job title');
+assert(sections.closed.length === 1 && sections.closed[0].id === 'job:job_2', 'terminal job in closed');
+
+// Human decisions are confirmations, not jobs.
 const labels = {
-  parseKind: '剧本解析',
   blueprintReview: '制作蓝图确认',
   needBlueprint: '请先确认制作蓝图',
-  reviewDone: '已完成',
+  reviewFailed: '解析失败',
 };
-
-const items = buildFilmTaskItems({
-  generationTasks: [{
-    id: 't1', kind: 'video.create', status: 'running', progress: 0.2,
-    params: { title: '镜头 1', model: 'demo', metadata: { long_video_project_id: 'ep1' } },
-    created_at: '2026-01-02T00:00:00Z',
-  }],
-  activities: {
-    ep1: [{
-      id: 'a1', project_id: 'ep1', category: 'parse', event_type: 'parse_progress', summary: 'story_scenes',
-      created_at: '2026-01-01T00:00:00Z', parse_run_id: 'prun_1',
-    }],
+const confirmations = buildConfirmationItems({
+  episodeStates: {
+    ep1: { ...defaultLongVideoEpisode({ title: '第一集' }), script_pipeline: pipeline },
   },
-  projectStates: {
-    ep1: { ...defaultLongVideoProject({ title: '第一集' }), script_pipeline: pipeline },
-  },
-  projectTitle: () => '第一集',
+  episodeTitle: () => '第一集',
   labels,
 });
-const sections = filmTaskSections(items);
 assert(
-  sections.needsAction.some((i) => i.kind === 'review' && i.title === '制作蓝图确认' && i.id === 'review:ep1:blueprint'),
-  'awaiting blueprint is the single needsAction review',
+  confirmations.some((i) => i.kind === 'review' && i.title === '制作蓝图确认' && i.id === 'confirmation:ep1:blueprint'),
+  'awaiting blueprint is a confirmation',
 );
-assert(sections.running.some((i) => i.kind === 'generation' || i.kind === 'parse'), 'live work in running');
-assert(sections.needsAction[0]?.section === 'needsAction', 'needsAction section tag');
+assert(confirmations[0]?.section === 'needsAction', 'confirmations render in needsAction');
 
-// Approved blueprint (backend completes the workflow) → closed review.
+// A completed workflow is no longer a confirmation.
 const approvedPipe: ScriptPipeline = {
   ...pipeline,
   workflow: { stage: 'completed', status: 'completed', facts_approved: true, shots_approved: true, awaiting_review: '' },
-  shot_list: [{ shot_id: 'sh1', scene_id: 'S01', duration_sec: 5 } as never],
 };
-const approvedItems = buildFilmTaskItems({
-  generationTasks: [],
-  activities: {},
-  projectStates: {
-    ep1: { ...defaultLongVideoProject({ title: '第一集' }), script_pipeline: approvedPipe },
-  },
-  projectTitle: () => '第一集',
-  labels,
-});
 assert(
-  approvedItems.some((i) => i.kind === 'review' && i.section === 'closed' && i.status === 'completed'),
-  'completed workflow closes the blueprint review',
+  buildConfirmationItems({
+    episodeStates: { ep1: { ...defaultLongVideoEpisode({ title: '第一集' }), script_pipeline: approvedPipe } },
+    episodeTitle: () => '第一集',
+    labels,
+  }).length === 0,
+  'completed workflow needs no human action',
 );
 
 // A failed run stays needsAction so the author can resume.
@@ -102,18 +99,14 @@ const failedPipe: ScriptPipeline = {
   ...pipeline,
   workflow: { stage: 'story_review', status: 'failed', facts_approved: false, shots_approved: false, awaiting_review: '', error: 'boom' },
 };
-const failedItems = buildFilmTaskItems({
-  generationTasks: [],
-  activities: {},
-  projectStates: {
-    ep1: { ...defaultLongVideoProject({ title: '第一集' }), script_pipeline: failedPipe },
-  },
-  projectTitle: () => '第一集',
+const failedConfirmations = buildConfirmationItems({
+  episodeStates: { ep1: { ...defaultLongVideoEpisode({ title: '第一集' }), script_pipeline: failedPipe } },
+  episodeTitle: () => '第一集',
   labels,
 });
 assert(
-  failedItems.some((i) => i.kind === 'review' && i.section === 'needsAction' && i.error === 'boom'),
-  'failed blueprint run stays needsAction with its error',
+  failedConfirmations.some((i) => i.section === 'needsAction' && i.error === 'boom' && confirmationKind(i) === 'parse_failed'),
+  'failed parse stays needsAction with its error',
 );
 
 const reviewPipe: ScriptPipeline = {

@@ -73,6 +73,7 @@ func approveDirectionTechnical(pipe *ScriptPipeline) error {
 		return err
 	}
 	pipe.EpisodeExit = exit
+	AcceptRemainingFindings(pipe)
 	pipe.Workflow.ShotsApproved, pipe.Workflow.AwaitingReview = true, ""
 	pipe.Workflow.Status, pipe.Workflow.Stage, pipe.Workflow.Error = "completed", StageDone, ""
 	for i := range pipe.ShotList {

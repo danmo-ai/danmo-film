@@ -20,13 +20,13 @@ const route = useRoute();
 const router = useRouter();
 
 const CREATE_SECTION = new Set([
-  'long_video_projects',
+  'long_video_home',
   'long_video_series',
   'long_video_create',
 ]);
 
 function navActiveForRoute(name: unknown): string {
-  const n = String(name || 'long_video_projects');
+  const n = String(name || 'long_video_home');
   if (CREATE_SECTION.has(n)) return 'long_video_create';
   return n;
 }
@@ -42,7 +42,7 @@ watch(
 
 function onNavigate(name: string) {
   if (name === 'long_video_create') {
-    void router.push({ name: 'long_video_projects' });
+    void router.push({ name: 'long_video_home' });
     return;
   }
   void router.push({ name });

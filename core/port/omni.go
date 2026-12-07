@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 )
 
-// v4 omni generation contracts. ShotGroup is the only video execution unit;
+// Omni generation contracts. ShotGroup is the only video execution unit;
 // Shot keeps narrative, cut points, lineage and EDL positioning. Controlled
 // frame/extension semantics use explicit versioned references, not legacy
 // inferred per-shot slots or untyped keyframe chains.
@@ -37,7 +38,7 @@ func ParseGenerationSemantic(raw string) (GenerationSemantic, error) {
 	case SemanticVideoExtend:
 		return SemanticVideoExtend, nil
 	default:
-		return "", fmt.Errorf("unknown generation semantic %q; v4 accepts omni_multishot, reference_group, audio_driven, keyframed_shot, video_extend only", raw)
+		return "", fmt.Errorf("unsupported generation semantic %q; expected one of omni_multishot, reference_group, audio_driven, keyframed_shot, video_extend", raw)
 	}
 }
 
@@ -45,26 +46,116 @@ func ParseGenerationSemantic(raw string) (GenerationSemantic, error) {
 // must carry a verified configuration row; capabilities are never guessed from
 // model names.
 type OmniCapability struct {
-	ModelID              string    `json:"model_id"`
-	OmniMultishot        bool      `json:"omni_multishot"`
-	ReferenceGroup       bool      `json:"reference_group"`
-	AudioDriven          bool      `json:"audio_driven"`
-	NativeAudio          bool      `json:"native_audio"`
-	ReferenceImage       bool      `json:"reference_image"`
-	ReferenceVideo       bool      `json:"reference_video"`
-	ReferenceAudio       bool      `json:"reference_audio"`
-	KeyframedShot        bool      `json:"keyframed_shot"`
-	FirstFrame           bool      `json:"first_frame"`
-	LastFrame            bool      `json:"last_frame"`
-	VideoExtend          bool      `json:"video_extend"`
+	ModelID          string `json:"model_id"`
+	OmniMultishot    bool   `json:"omni_multishot"`
+	ReferenceGroup   bool   `json:"reference_group"`
+	AudioDriven      bool   `json:"audio_driven"`
+	NativeAudio      bool   `json:"native_audio"`
+	ReferenceImage   bool   `json:"reference_image"`
+	ReferenceVideo   bool   `json:"reference_video"`
+	ReferenceAudio   bool   `json:"reference_audio"`
+	KeyframedShot    bool   `json:"keyframed_shot"`
+	FirstFrame       bool   `json:"first_frame"`
+	LastFrame        bool   `json:"last_frame"`
+	VideoExtend      bool   `json:"video_extend"`
+	Native3D         bool   `json:"native_3d,omitempty"`
+	CameraTrajectory bool   `json:"camera_trajectory,omitempty"`
 	// FramesExcludeReferences marks vendors (e.g. Wan 3.0) whose temporal
 	// first/last frame inputs cannot be combined with reference_* media.
-	FramesExcludeReferences bool      `json:"frames_exclude_references,omitempty"`
-	MaxGroupDuration        float64   `json:"max_group_duration"`
-	MinGroupDuration        float64   `json:"min_group_duration,omitempty"`
-	MaxReferences           int       `json:"max_references"`
-	SupportedResolutions    []string  `json:"supported_resolutions,omitempty"`
-	FPS                     []float64 `json:"fps,omitempty"`
+	FramesExcludeReferences bool     `json:"frames_exclude_references,omitempty"`
+	MaxGroupDuration        float64  `json:"max_group_duration"`
+	MinGroupDuration        float64  `json:"min_group_duration,omitempty"`
+	MaxReferences           int      `json:"max_references"`
+	SupportedResolutions    []string `json:"supported_resolutions,omitempty"`
+	// ResolutionPresets maps each vendor-priced tier to the exact horizontal
+	// (16:9) and vertical (9:16) pixel size. Providers that take a pixel size
+	// (LTX / Make) read it here; label vendors keep SupportedResolutions.
+	ResolutionPresets []OmniResolutionPreset `json:"resolution_presets,omitempty"`
+	FPS               []float64              `json:"fps,omitempty"`
+}
+
+// OmniResolutionPreset is one vendor price tier with its landscape and
+// portrait output sizes.
+type OmniResolutionPreset struct {
+	Tier      string `json:"tier"`
+	Landscape string `json:"landscape"`
+	Portrait  string `json:"portrait"`
+}
+
+// NormalizeAspectRatio returns a canonical aspect label or "" when unsupported.
+func NormalizeAspectRatio(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "16:9", "9:16", "4:3", "3:4", "1:1", "21:9", "adaptive":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+// ResolutionForPixels maps a resolved output size back to the vendor-priced
+// tier and orientation. The frontend stores/renders one WxH snapshot; this is
+// the server-side normalization point before any provider call.
+func (c OmniCapability) ResolutionForPixels(size string) (string, string, error) {
+	raw := strings.TrimSpace(size)
+	if raw == "" {
+		return "", "", nil
+	}
+	parsed := strings.SplitN(strings.ToLower(raw), "x", 2)
+	if len(parsed) != 2 {
+		return "", "", fmt.Errorf("output_size %q must be WxH", size)
+	}
+	w, errW := strconv.Atoi(strings.TrimSpace(parsed[0]))
+	h, errH := strconv.Atoi(strings.TrimSpace(parsed[1]))
+	if errW != nil || errH != nil || w <= 0 || h <= 0 {
+		return "", "", fmt.Errorf("output_size %q must be positive WxH", size)
+	}
+	canonical := fmt.Sprintf("%dx%d", w, h)
+	for _, preset := range c.ResolutionPresets {
+		if strings.EqualFold(strings.TrimSpace(preset.Landscape), canonical) {
+			return preset.Tier, "16:9", nil
+		}
+		if strings.EqualFold(strings.TrimSpace(preset.Portrait), canonical) {
+			return preset.Tier, "9:16", nil
+		}
+	}
+	for _, supported := range c.SupportedResolutions {
+		if strings.EqualFold(strings.TrimSpace(supported), canonical) {
+			return canonical, "", nil
+		}
+	}
+	return "", "", fmt.Errorf("output_size %s is not a supported resolution for model %s", size, c.ModelID)
+}
+
+// ResolveResolutionPixels resolves a tier label + aspect into a concrete WxH
+// size from the verified presets. A legacy explicit WxH resolution passes
+// through unchanged.
+func (c OmniCapability) ResolveResolutionPixels(resolution, aspect string) (string, error) {
+	res := strings.TrimSpace(resolution)
+	if strings.Contains(strings.ToLower(res), "x") {
+		parts := strings.SplitN(strings.ToLower(res), "x", 2)
+		if len(parts) == 2 {
+			w, errW := strconv.Atoi(strings.TrimSpace(parts[0]))
+			h, errH := strconv.Atoi(strings.TrimSpace(parts[1]))
+			if errW == nil && errH == nil && w > 0 && h > 0 {
+				return fmt.Sprintf("%dx%d", w, h), nil
+			}
+		}
+		return "", fmt.Errorf("resolution %q is not a valid WxH size", resolution)
+	}
+	for _, preset := range c.ResolutionPresets {
+		if !strings.EqualFold(strings.TrimSpace(preset.Tier), res) {
+			continue
+		}
+		switch NormalizeAspectRatio(aspect) {
+		case "", "16:9":
+			return preset.Landscape, nil
+		case "9:16":
+			return preset.Portrait, nil
+		default:
+			return "", fmt.Errorf("model %s resolution tier %s only declares 16:9 / 9:16 (got %q)", c.ModelID, preset.Tier, aspect)
+		}
+	}
+	return "", fmt.Errorf("model %s has no resolution preset for %q", c.ModelID, resolution)
 }
 
 // Supports reports whether the verified capability covers one semantic.
@@ -91,7 +182,7 @@ func (c OmniCapability) Validate() error {
 		return fmt.Errorf("capability requires model_id")
 	}
 	if !c.OmniMultishot && !c.ReferenceGroup && !c.AudioDriven && !c.KeyframedShot && !c.VideoExtend {
-		return fmt.Errorf("model %s declares no v4 generation semantic", c.ModelID)
+		return fmt.Errorf("model %s declares no generation semantic", c.ModelID)
 	}
 	if c.KeyframedShot != c.FirstFrame {
 		return fmt.Errorf("model %s keyframed_shot and first_frame capabilities must be declared together", c.ModelID)
@@ -106,16 +197,36 @@ func (c OmniCapability) Validate() error {
 }
 
 // SnapshotHash binds the exact capability values into the request manifest.
+// SpatialControlLevel makes the strength of spatial conditioning explicit.
+// Reference video is guidance, never the same promise as native 3D/camera input.
+func (c OmniCapability) SpatialControlLevel() string {
+	if c.Native3D || c.CameraTrajectory {
+		return "L3"
+	}
+	if c.ReferenceVideo {
+		return "L2"
+	}
+	if c.ReferenceImage || c.KeyframedShot || c.FirstFrame || c.LastFrame {
+		return "L1"
+	}
+	return "L0"
+}
+
 func (c OmniCapability) SnapshotHash() string {
 	res := append([]string(nil), c.SupportedResolutions...)
 	sort.Strings(res)
 	fps := append([]float64(nil), c.FPS...)
 	sort.Float64s(fps)
-	return hashOmniText(fmt.Sprintf("%s|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%g|%g|%d|%s|%v",
+	presets := make([]string, 0, len(c.ResolutionPresets))
+	for _, p := range c.ResolutionPresets {
+		presets = append(presets, strings.Join([]string{p.Tier, p.Landscape, p.Portrait}, "="))
+	}
+	sort.Strings(presets)
+	return hashOmniText(fmt.Sprintf("%s|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%t|%g|%g|%d|%s|%v|%s",
 		c.ModelID, c.OmniMultishot, c.ReferenceGroup, c.AudioDriven, c.NativeAudio,
 		c.ReferenceImage, c.ReferenceVideo, c.ReferenceAudio,
-		c.KeyframedShot, c.FirstFrame, c.LastFrame, c.VideoExtend, c.FramesExcludeReferences,
-		c.MaxGroupDuration, c.MinGroupDuration, c.MaxReferences, strings.Join(res, ","), fps))
+		c.KeyframedShot, c.FirstFrame, c.LastFrame, c.VideoExtend, c.FramesExcludeReferences, c.Native3D, c.CameraTrajectory,
+		c.MaxGroupDuration, c.MinGroupDuration, c.MaxReferences, strings.Join(res, ","), fps, strings.Join(presets, ",")))
 }
 
 // OmniReference is one versioned reference binding. AssetRef is a Film fas_*
@@ -126,6 +237,10 @@ type OmniReference struct {
 	Kind        string `json:"kind"` // image | video | audio
 	Role        string `json:"role"` // entity | look | location | motion | voice | style | start_frame | end_frame | source_video
 	PromptAlias string `json:"prompt_alias,omitempty"`
+	EntityID    string `json:"entity_id,omitempty"`
+	EntityName  string `json:"entity_name,omitempty"`
+	LookID      string `json:"look_id,omitempty"`
+	LookLabel   string `json:"look_label,omitempty"`
 }
 
 var omniReferenceKinds = map[string]bool{"image": true, "video": true, "audio": true}
@@ -158,6 +273,7 @@ func (r OmniReference) Validate() error {
 type OmniDialogue struct {
 	OccurrenceID string  `json:"occurrence_id,omitempty"`
 	SpeakerRef   string  `json:"speaker_ref,omitempty"`
+	SpeakerName  string  `json:"speaker_name,omitempty"`
 	Text         string  `json:"text"`
 	StartSec     float64 `json:"start_sec,omitempty"`
 	EndSec       float64 `json:"end_sec,omitempty"`
@@ -167,13 +283,20 @@ type OmniDialogue struct {
 // OmniShotSpec is one logical shot inside a group: narrative time range plus
 // framing/action/dialogue/camera. It carries no provider-specific parameters.
 type OmniShotSpec struct {
-	ShotRef  string         `json:"shot_ref"`
-	StartSec float64        `json:"start_sec"`
-	EndSec   float64        `json:"end_sec"`
-	Framing  string         `json:"framing,omitempty"`
-	Action   string         `json:"action,omitempty"`
-	Dialogue []OmniDialogue `json:"dialogue,omitempty"`
-	Camera   string         `json:"camera,omitempty"`
+	ShotRef     string         `json:"shot_ref"`
+	StartSec    float64        `json:"start_sec"`
+	EndSec      float64        `json:"end_sec"`
+	Framing     string         `json:"framing,omitempty"`
+	Action      string         `json:"action,omitempty"`
+	Dialogue    []OmniDialogue `json:"dialogue,omitempty"`
+	Camera      string         `json:"camera,omitempty"`
+	Composition string         `json:"composition,omitempty"`
+	Blocking    string         `json:"blocking,omitempty"`
+	Lighting    string         `json:"lighting,omitempty"`
+	Performance string         `json:"performance,omitempty"`
+	EntryState  string         `json:"entry_state,omitempty"`
+	ExitState   string         `json:"exit_state,omitempty"`
+	Continuity  string         `json:"continuity,omitempty"`
 }
 
 // OmniAudioTrack is the deterministic audio input for audio_driven groups.
@@ -195,13 +318,16 @@ type OmniVideoRequest struct {
 	GenerateAudio      bool               `json:"generate_audio"`
 	DurationSec        float64            `json:"duration_sec"`
 	Resolution         string             `json:"resolution,omitempty"`
-	FPS                float64            `json:"fps,omitempty"`
-	ModelProfile       string             `json:"model_profile"` // profile_id/model_id
-	CapabilitySnapshot OmniCapability     `json:"capability_snapshot"`
-	EditIntent         string             `json:"edit_intent,omitempty"` // legacy refine|extend; new extension requests use SemanticVideoExtend
+	// AspectRatio is the selected orientation (16:9 / 9:16 / 1:1 ...). It is
+	// production intent; adapters normalize it to vendor ratio syntax.
+	AspectRatio        string         `json:"aspect_ratio,omitempty"`
+	FPS                float64        `json:"fps,omitempty"`
+	ModelProfile       string         `json:"model_profile"` // profile_id/model_id
+	CapabilitySnapshot OmniCapability `json:"capability_snapshot"`
+	EditIntent         string         `json:"edit_intent,omitempty"` // legacy refine|extend; new extension requests use SemanticVideoExtend
 }
 
-// Validate enforces the v4 execution contract before any provider call.
+// Validate enforces the execution contract before any provider call.
 func (r OmniVideoRequest) Validate() error {
 	if strings.TrimSpace(r.GroupManifest) == "" {
 		return fmt.Errorf("omni request requires group_manifest (locked ShotGroup input manifest hash)")
@@ -230,11 +356,8 @@ func (r OmniVideoRequest) Validate() error {
 	if r.CapabilitySnapshot.MinGroupDuration > 0 && r.DurationSec < r.CapabilitySnapshot.MinGroupDuration {
 		return fmt.Errorf("group duration %gs is below model %s min %gs", r.DurationSec, r.CapabilitySnapshot.ModelID, r.CapabilitySnapshot.MinGroupDuration)
 	}
-	if (r.GenerationSemantic == SemanticKeyframedShot || r.GenerationSemantic == SemanticVideoExtend) && len(r.ShotSpecs) != 1 {
-		return fmt.Errorf("semantic %s requires exactly one shot per ShotGroup (got %d)", r.GenerationSemantic, len(r.ShotSpecs))
-	}
-	if len(r.ShotSpecs) > 1 && r.GenerationSemantic != SemanticOmniMultishot && r.GenerationSemantic != SemanticAudioDriven {
-		return fmt.Errorf("semantic %s does not promise native multishot; keep one shot per group", r.GenerationSemantic)
+	if len(r.ShotSpecs) != 1 {
+		return fmt.Errorf("every generation group must contain exactly one continuous editorial shot, got %d", len(r.ShotSpecs))
 	}
 	seen := map[string]bool{}
 	var cursor float64
@@ -344,16 +467,32 @@ func (r OmniVideoRequest) Validate() error {
 			return fmt.Errorf("reference_group %s requires an explicit role=source_video binding", r.EditIntent)
 		}
 	}
-	if r.Resolution != "" && len(r.CapabilitySnapshot.SupportedResolutions) > 0 {
+	if r.AspectRatio != "" && NormalizeAspectRatio(r.AspectRatio) == "" {
+		return fmt.Errorf("aspect_ratio %q is not a supported ratio", r.AspectRatio)
+	}
+	if r.Resolution != "" {
 		ok := false
 		for _, res := range r.CapabilitySnapshot.SupportedResolutions {
-			if strings.EqualFold(res, r.Resolution) {
+			if strings.EqualFold(strings.TrimSpace(res), strings.TrimSpace(r.Resolution)) {
 				ok = true
 				break
 			}
 		}
 		if !ok {
+			for _, preset := range r.CapabilitySnapshot.ResolutionPresets {
+				if strings.EqualFold(strings.TrimSpace(preset.Tier), strings.TrimSpace(r.Resolution)) {
+					ok = true
+					break
+				}
+			}
+		}
+		if !ok {
 			return fmt.Errorf("resolution %s is not supported by model %s", r.Resolution, r.CapabilitySnapshot.ModelID)
+		}
+		if len(r.CapabilitySnapshot.ResolutionPresets) > 0 && !strings.Contains(strings.ToLower(r.Resolution), "x") {
+			if _, err := r.CapabilitySnapshot.ResolveResolutionPixels(r.Resolution, r.AspectRatio); err != nil {
+				return err
+			}
 		}
 	}
 	if r.FPS > 0 && len(r.CapabilitySnapshot.FPS) > 0 {
@@ -383,7 +522,7 @@ type OmniTask struct {
 	Raw              map[string]any `json:"-"`
 }
 
-// OmniVideoProvider is the typed video task face every v4 video adapter implements.
+// OmniVideoProvider is the typed video task face every video adapter implements.
 // Image creation stays on the map-based entity-asset port (GenerationProvider).
 type OmniVideoProvider interface {
 	CreateOmniVideo(ctx context.Context, req OmniVideoRequest) (*OmniTask, error)

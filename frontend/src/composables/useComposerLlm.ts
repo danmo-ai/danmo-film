@@ -87,7 +87,7 @@ export function useComposerLlm() {
       title?: string;
       locale?: string;
       model?: string;
-      long_video_project_id?: string;
+      long_video_episode_id?: string;
       existing_pipeline?: import('@/types').ScriptPipeline;
       existing_roster?: import('@/utils/longVideoParseRoster').ExistingParseRoster;
       continuity_bridge?: import('@/types').EpisodeContinuityBridge;

@@ -2,6 +2,54 @@ package ingest
 
 import "testing"
 
+func TestTaskMediaKindInfersFromNeutralTaskSignals(t *testing.T) {
+	tests := []struct {
+		name     string
+		task     map[string]any
+		fallback string
+		want     string
+	}{
+		{
+			name: "explicit media wins",
+			task: map[string]any{"media": "image", "action": "video.create"},
+			want: "image",
+		},
+		{
+			name: "sse result action image create",
+			task: map[string]any{"action": "image.create", "asset_ids": []any{"ast_1"}},
+			want: "image",
+		},
+		{
+			name: "task kind image generation",
+			task: map[string]any{"kind": "image.generation"},
+			want: "image",
+		},
+		{
+			name: "audio task kind",
+			task: map[string]any{"kind": "audio.generation"},
+			want: "audio",
+		},
+		{
+			name: "output extension evidence",
+			task: map[string]any{"output_paths": []any{"/tmp/a.png"}},
+			want: "image",
+		},
+		{
+			name:     "unknown keeps caller fallback",
+			task:     map[string]any{"status": "completed"},
+			fallback: "video",
+			want:     "video",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := TaskMediaKind(test.task, test.fallback); got != test.want {
+				t.Fatalf("kind=%q want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestLineageMetadataFromTask(t *testing.T) {
 	task := map[string]any{
 		"id":    "task_1",

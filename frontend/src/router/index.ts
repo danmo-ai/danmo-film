@@ -9,11 +9,11 @@ const routes: RouteRecordRaw[] = [
     children: [
       {
         path: '',
-        name: 'long_video_projects',
+        name: 'long_video_home',
         component: () => import('@/views/LongVideoWorkspaceHome.vue'),
       },
       {
-        path: 'project/:seriesId',
+        path: 'series/:seriesId',
         name: 'long_video_series',
         component: () => import('@/views/LongVideoSeriesView.vue'),
       },
@@ -23,7 +23,7 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/LongVideoNovelAdaptationView.vue'),
       },
       {
-        path: 'episode/:projectId',
+        path: 'episode/:episodeId',
         name: 'long_video_create',
         component: () => import('@/views/LongVideoCreateView.vue'),
       },
@@ -33,6 +33,11 @@ const routes: RouteRecordRaw[] = [
     path: '/model-logs',
     name: 'model_logs',
     component: () => import('@/views/ModelLogsView.vue'),
+  },
+  {
+    path: '/task-logs',
+    name: 'task_logs',
+    component: () => import('@/views/TaskLogsView.vue'),
   },
   {
     path: '/settings',

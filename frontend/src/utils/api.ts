@@ -7,9 +7,9 @@ import type {
   GalleryGroup,
   GalleryItem,
   ModelConfig,
-  LongVideoProjectDetail,
-  LongVideoProjectState,
-  LongVideoProjectSummary,
+  LongVideoEpisodeDetail,
+  LongVideoEpisodeState,
+  LongVideoEpisodeSummary,
   LongVideoSeriesDetail,
   LongVideoSeriesEpisodeSummary,
   LongVideoSeriesState,
@@ -26,7 +26,9 @@ import type {
   NovelSelectionEntry,
   NovelWriteEpisode,
   ProductionRunOptions,
+  ProductionJobStart,
   ProductionSnapshot,
+  ProductionEntityInput,
   ProductionReferenceBinding,
   ShotProductionEditPayload,
   ArtifactRef,
@@ -36,9 +38,11 @@ import type {
   ImpactReport,
   MediaReviewResult,
   VoiceItem,
-  V4Aggregate,
+  VoicePreset,
+  VisualStyle,
+  ProductionRecord,
   ScriptDialogueLine,
-  QueueState,
+  Job,
   RegistryData,
   SettingsData,
   ScriptPipeline,
@@ -49,6 +53,15 @@ import { ScriptParseError, type ScriptParseQualityIssue } from '@/utils/scriptPa
 import type { MediaGroupView, MediaGroupPreview, GroupMediaBoard, EdlTimeline, OmniGenerationSemantic } from '@/utils/omniRequestCompile';
 
 export type { ProductionRunOptions, ArtifactInventoryInput, ProductionReviewPacket } from '@/types';
+
+/** Terminal payload emitted by a job stream. */
+export interface JobDonePayload {
+  job_id: string;
+  status: string;
+  error?: string;
+  asset_ids: string[];
+  result?: Record<string, unknown>;
+}
 
 export type FilmGenModel = {
   id: string;
@@ -87,7 +100,7 @@ export type FilmLlmModelParams = {
 };
 
 /** Per-model video capability (providers.video_model_params), keyed by bare model id. */
-/** Verified v4 omni capability catalog entry (providers.video_model_params).
+/** Verified omni capability catalog entry (providers.video_model_params).
  * Mirrors Go config.OmniCapabilityRow — capabilities are config-owned facts. */
 export type FilmVideoModelParams = {
   omni_multishot?: boolean;
@@ -105,6 +118,8 @@ export type FilmVideoModelParams = {
   min_group_duration?: number;
   max_references?: number;
   supported_resolutions?: string[];
+  /** Vendor price tiers expanded to landscape (16:9) and portrait (9:16) sizes. */
+  resolution_presets?: Array<{ tier: string; landscape: string; portrait: string }>;
   fps?: number[];
 };
 
@@ -183,6 +198,8 @@ export type FilmSettingsPayload = {
     generation_default_model?: string;
     /** Audio (TTS) provider instances — same shape as generation_profiles. */
     audio_profiles?: FilmGenProfile[];
+    /** Audio create default: profile_id/model_id */
+    audio_default_model?: string;
     /** Image provider instances (multi-profile, same shape as generation_profiles). */
     image_profiles?: FilmGenProfile[];
     /** Keyframe / image create default: profile_id/model_id */
@@ -199,7 +216,9 @@ const API_BASE = '';
 /** Default REST timeout; generation/training use task SSE — not this client. */
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 /** Dataset auto-caption (vision LLM per image) and bulk uploads can run many minutes. */
-const LONG_REQUEST_TIMEOUT_MS = 600_000;
+// Matches the backend's productionRunTimeout: a full blueprint run with the
+// auto-repair loop can legitimately take many minutes on a real provider.
+const LONG_REQUEST_TIMEOUT_MS = 1_200_000;
 /** Single-round local LLM (prompt enhance, lyrics, vision caption) — includes cold model load. */
 const LLM_REQUEST_TIMEOUT_MS = 180_000;
 /** Multi-round LLM (Plan → Expand batches → Continuity), e.g. long-video storyboard. */
@@ -248,6 +267,8 @@ export type ScriptParsePipelineCharacter = {
   age_range?: string;
   gender_presentation?: string;
   voice_manner?: string;
+  voice_preset_id?: string;
+  voice_description?: string;
   performance_notes?: string;
 };
 
@@ -280,14 +301,14 @@ export type ScriptParsePipelineResult = {
   style_anchor?: string;
   llm_calls?: number;
   parse_run_id?: string;
-  project_id?: string;
+  episode_id?: string;
   /** Server-persisted episode state; use it instead of a racing client merge. */
-  project_state?: LongVideoProjectState;
+  episode_state?: LongVideoEpisodeState;
 };
 
-export type LongVideoProjectActivityItem = {
+export type LongVideoEpisodeActivityItem = {
   id: string;
-  project_id: string;
+  episode_id: string;
   category: string;
   event_type: string;
   phase?: string;
@@ -302,14 +323,14 @@ export type LongVideoProjectActivityItem = {
 
 export type LongVideoParseRunDetail = {
   parse_run_id: string;
-  project_id: string;
+  episode_id: string;
   status: string;
   started_at?: string;
   completed_at?: string;
   summary?: string;
   detail?: Record<string, unknown>;
   phases?: Array<{ phase?: string; message?: string; at?: string }>;
-  events?: LongVideoProjectActivityItem[];
+  events?: LongVideoEpisodeActivityItem[];
 };
 
 export type ModelCallLog = {
@@ -318,18 +339,61 @@ export type ModelCallLog = {
   operation: string;
   provider: string;
   model: string;
-  project_id?: string;
-  project_title?: string;
+  series_id?: string;
+  episode_id?: string;
+  episode_title?: string;
+  series_title?: string;
   task_id?: string;
+  job_id?: string;
+  run_id?: string;
+  step?: string;
+  attempt?: number;
   status: string;
   duration_ms: number;
   input_tokens?: number;
   output_tokens?: number;
+  cache_read_tokens?: number;
+  cache_creation_tokens?: number;
   error?: string;
   request?: Record<string, unknown>;
   response?: Record<string, unknown>;
   created_at: string;
   updated_at: string;
+};
+
+/** One pipeline execution (a script parse) seen through its internal calls. */
+export type ModelCallRunStep = {
+  name: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens?: number;
+  duration_ms: number;
+  status: string;
+  error?: string;
+};
+
+export type ModelCallRun = {
+  id: string;
+  inferred: boolean;
+  operation: string;
+  episode_id?: string;
+  episode_title?: string;
+  series_id?: string;
+  series_title?: string;
+  models: string[];
+  status: string;
+  started_at: string;
+  finished_at: string;
+  duration_ms: number;
+  call_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+  error?: string;
+  steps: ModelCallRunStep[];
+  calls: ModelCallLog[];
 };
 
 const client = axios.create({
@@ -348,12 +412,6 @@ const client = axios.create({
     return searchParams.toString();
   },
 });
-
-/** Optimistic revision mismatch (HTTP 409 from Film API). */
-export function isRevisionConflictError(e: unknown): boolean {
-  if (!axios.isAxiosError(e)) return false;
-  return e.response?.status === 409;
-}
 
 /**
  * Film / cloud providers may return `models` as an array
@@ -432,10 +490,24 @@ export function withAccessApiKey(url: string): string {
   return `${url}${sep}api_key=${encodeURIComponent(apiKey)}`;
 }
 
-/** Task id from media submit body. Prefer profile-prefixed ids (`profile:native`). */
+/**
+ * Async handle from a media submit body. Film always returns `job_id`; the
+ * provider task id is kept as a fallback for older responses and direct
+ * provider calls. Poll/wait through `api.jobs.*` when a job id is present.
+ */
+export function jobIdFromSubmitResponse(res: unknown): string {
+  if (res == null || typeof res !== 'object') return '';
+  const id = (res as Record<string, unknown>).job_id;
+  if (id == null) return '';
+  const text = String(id).trim();
+  return text === '<nil>' ? '' : text;
+}
+
 export function taskIdFromSubmitResponse(res: unknown): string {
   if (res == null || typeof res !== 'object') return '';
   const top = res as Record<string, unknown>;
+  const jobId = jobIdFromSubmitResponse(res);
+  if (jobId) return jobId;
   const candidates: string[] = [];
   const direct = top.id;
   if (direct != null && String(direct).trim() !== '' && String(direct) !== '<nil>') {
@@ -775,31 +847,81 @@ export const api = {
     },
   },
 
-  tasks: {
-    logStreamUrl(taskId: string): string {
-      return withAccessApiKey(
-        `${API_BASE}/api/tasks/${encodeURIComponent(taskId)}/stream`,
-      );
+  /**
+   * Film async jobs — the single source of truth for what is running and what
+   * happened. Model calls are audit rows attached to a job, never the task list.
+   */
+  jobs: {
+    logStreamUrl(jobId: string): string {
+      return withAccessApiKey(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/stream`);
     },
 
-    /** Denoise step preview (work_dir PNG); polled by create view — not SSE. */
-    previewUrl(taskId: string): string {
-      return withAccessApiKey(
-        `${API_BASE}/api/tasks/${encodeURIComponent(taskId)}/preview`,
-      );
-    },
-
-    async fetchGraph(taskId: string): Promise<Record<string, unknown>> {
-      const response = await client.get(`/api/tasks/${encodeURIComponent(taskId)}/graph`);
+    async list(params: {
+      series_id?: string;
+      episode_id?: string;
+      kind?: string;
+      status?: string;
+      phase?: string;
+      shot_id?: string;
+      /** Exact job target matches, e.g. { cast_character_id: 'chr_hero' }. */
+      target?: Record<string, string>;
+      limit?: number;
+      offset?: number;
+    } = {}): Promise<{ jobs: Job[] }> {
+      const query = new URLSearchParams();
+      Object.entries(params).forEach(([key, value]) => {
+        if (key === 'target' || value == null || value === '') return;
+        query.set(key, String(value));
+      });
+      Object.entries(params.target ?? {}).forEach(([key, value]) => {
+        if (key && value) query.set(`target.${key}`, String(value));
+      });
+      const suffix = query.toString() ? `?${query.toString()}` : '';
+      const response = await client.get(`/api/jobs${suffix}`);
       return response.data;
     },
 
-    async diagnose(taskId: string, body?: { locale?: string }): Promise<{ summary: string }> {
-      const response = await client.post(
-        `/api/tasks/${encodeURIComponent(taskId)}/diagnose`,
-        body ?? {},
-      );
+    async get(jobId: string): Promise<Job> {
+      const response = await client.get(`/api/jobs/${encodeURIComponent(jobId)}`);
       return response.data;
+    },
+
+    async cancel(jobId: string): Promise<{ ok?: boolean; status?: string }> {
+      const response = await client.delete(`/api/jobs/${encodeURIComponent(jobId)}`);
+      return response.data;
+    },
+
+    async retry(jobId: string): Promise<unknown> {
+      const response = await client.post(`/api/jobs/${encodeURIComponent(jobId)}/retry`);
+      return response.data;
+    },
+
+    /** Wait on a job. `done` only fires after the server reconciler终态. */
+    stream(
+      jobId: string,
+      callbacks: {
+        onStatus?: (job: Job) => void;
+        onProgress?: (job: Job) => void;
+        onDone?: (done: JobDonePayload) => void;
+        onError?: (event: Event) => void;
+      },
+    ): EventSource {
+      const eventSource = new EventSource(api.jobs.logStreamUrl(jobId));
+      eventSource.addEventListener('status', (event) => {
+        callbacks.onStatus?.(JSON.parse(event.data) as Job);
+      });
+      eventSource.addEventListener('progress', (event) => {
+        callbacks.onProgress?.(JSON.parse(event.data) as Job);
+      });
+      eventSource.addEventListener('done', (event) => {
+        callbacks.onDone?.(JSON.parse(event.data) as JobDonePayload);
+        eventSource.close();
+      });
+      eventSource.addEventListener('error', (event) => {
+        callbacks.onError?.(event);
+        eventSource.close();
+      });
+      return eventSource;
     },
   },
 
@@ -1066,6 +1188,17 @@ export const api = {
       return response.data as AssetRow;
     },
 
+    async cropAsset(
+      assetId: string,
+      rect: { x: number; y: number; width: number; height: number },
+    ): Promise<AssetRow> {
+      const response = await client.post(
+        `/api/assets/${encodeURIComponent(assetId)}/crop`,
+        rect,
+      );
+      return response.data as AssetRow;
+    },
+
     async createImageGeneration(body: Record<string, unknown>): Promise<unknown> {
       const response = await client.post('/api/images/generations', body);
       return response.data;
@@ -1104,128 +1237,6 @@ export const api = {
     async createVideoUpscale(body: Record<string, unknown>): Promise<unknown> {
       const response = await client.post('/api/videos/upscales', body);
       return response.data;
-    },
-
-    async getMediaTask(taskId: string): Promise<unknown> {
-      const response = await client.get(`/api/tasks/${taskId}`);
-      return response.data;
-    },
-
-    async listMediaTasks({
-      limit = 100,
-      offset = 0,
-      kind,
-      status,
-      since,
-    }: {
-      limit?: number;
-      offset?: number;
-      kind?: string;
-      status?: string;
-      since?: string;
-    } = {}): Promise<unknown> {
-      const params = new URLSearchParams();
-      params.set('limit', String(limit));
-      params.set('offset', String(offset));
-      if (kind != null && kind !== '') params.set('kind', kind);
-      if (status != null && status !== '') params.set('status', status);
-      if (since != null && since !== '') params.set('since', since);
-      const response = await client.get(`/api/tasks?${params.toString()}`);
-      return response.data;
-    },
-
-    async getMediaTaskLogs(
-      taskId: string,
-      { offset = 0, limit = 500 }: { offset?: number; limit?: number } = {}
-    ): Promise<unknown> {
-      const params = new URLSearchParams();
-      params.set('offset', String(offset));
-      params.set('limit', String(limit));
-      const response = await client.get(
-        `/api/tasks/${encodeURIComponent(taskId)}/logs?${params.toString()}`
-      );
-      return response.data;
-    },
-
-    async patchMediaTaskPriority(taskId: string, body: { priority: string }): Promise<unknown> {
-      const response = await client.patch(
-        `/api/tasks/${encodeURIComponent(taskId)}`,
-        body
-      );
-      return response.data;
-    },
-
-    async cancelMediaTask(taskId: string): Promise<{ ok?: boolean }> {
-      const response = await client.delete(`/api/tasks/${encodeURIComponent(taskId)}`);
-      return response.data;
-    },
-
-    async getQueue(): Promise<QueueState> {
-      const response = await client.get('/api/queue');
-      return response.data;
-    },
-
-    streamMediaTask(
-      taskId: string,
-      callbacks: {
-        onLog?: (data: unknown) => void;
-        onStatus?: (data: unknown) => void;
-        onDone?: (data: unknown) => void;
-        onError?: (event: Event) => void;
-        onProgress?: (data: unknown) => void;
-        onResult?: (data: unknown) => void;
-        onTrace?: (data: unknown) => void;
-      }
-    ): EventSource {
-      const url = api.tasks.logStreamUrl(taskId);
-      const eventSource = new EventSource(url);
-
-      eventSource.addEventListener('log', (event) => {
-        const data = JSON.parse(event.data);
-        callbacks.onLog?.(data);
-      });
-
-      eventSource.addEventListener('trace', (event) => {
-        const data = JSON.parse(event.data);
-        callbacks.onTrace?.(data);
-      });
-
-      eventSource.addEventListener('progress', (event) => {
-        const data = JSON.parse(event.data);
-        callbacks.onProgress?.(data);
-        if (!callbacks.onProgress && callbacks.onStatus) {
-          callbacks.onStatus?.({
-            status: 'running',
-            progress: data.progress,
-            step: data.step,
-            total: data.total,
-            eta_seconds: data.eta_seconds,
-          });
-        }
-      });
-
-      eventSource.addEventListener('status', (event) => {
-        const data = JSON.parse(event.data);
-        callbacks.onStatus?.(data);
-      });
-
-      eventSource.addEventListener('result', (event) => {
-        const data = JSON.parse(event.data);
-        callbacks.onResult?.(data);
-      });
-
-      eventSource.addEventListener('done', (event) => {
-        const data = JSON.parse(event.data);
-        callbacks.onDone?.(data);
-        eventSource.close();
-      });
-
-      eventSource.addEventListener('error', (event) => {
-        callbacks.onError?.(event);
-        eventSource.close();
-      });
-
-      return eventSource;
     },
 
     async enhancePrompt(body: {
@@ -1281,13 +1292,30 @@ export const api = {
       return res.data as import('@/types').ScriptRunPreview;
     },
 
+    /** Existing-script normalization: scene splitting by reference or an instructed rewrite. */
+    async scriptParseNormalize(body: {
+      script_text: string;
+      title?: string;
+      instruction?: string;
+      locale?: string;
+      model?: string;
+    }): Promise<import('@/types').ScriptNormalizeResult> {
+      const res = await client.post('/api/script-parse/normalize', body);
+      return res.data as import('@/types').ScriptNormalizeResult;
+    },
+
+    async scriptParseDirectorProfiles(): Promise<{ profiles: import('@/types').DirectorProfile[] }> {
+      const res = await client.get('/api/script-parse/director-profiles');
+      return res.data as { profiles: import('@/types').DirectorProfile[] };
+    },
+
     async scriptParseProcessStream(
       body: {
         script_text: string;
         title?: string;
         locale?: string;
         model?: string;
-        long_video_project_id?: string;
+        long_video_episode_id?: string;
         existing_pipeline?: ScriptPipeline;
         existing_roster?: import('@/utils/longVideoParseRoster').ExistingParseRoster;
         continuity_bridge?: import('@/types').EpisodeContinuityBridge;
@@ -1311,7 +1339,7 @@ export const api = {
     },
 
     async scriptParseRepairRequestPreview(body: {
-      project_id: string;
+      episode_id: string;
       finding_ids: string[];
       user_note?: string;
     }): Promise<import('@/types').ScriptRunPreview> {
@@ -1319,13 +1347,13 @@ export const api = {
       return res.data as import('@/types').ScriptRunPreview;
     },
 
-    async scriptParseGetPipeline(project_id: string): Promise<ScriptParsePipelineResult> {
-      const res = await client.get('/api/script-parse/pipeline', { params: { project_id } });
+    async scriptParseGetPipeline(episode_id: string): Promise<ScriptParsePipelineResult> {
+      const res = await client.get('/api/script-parse/pipeline', { params: { episode_id } });
       return res.data as ScriptParsePipelineResult;
     },
 
     async scriptParseRepairPreview(body: {
-      project_id: string;
+      episode_id: string;
       finding_ids: string[];
       user_note?: string;
       model?: string;
@@ -1337,13 +1365,13 @@ export const api = {
       };
     },
 
-    async scriptParseApplyPatches(project_id: string, repair_run_id: string): Promise<ScriptParsePipelineResult> {
-      const res = await client.post('/api/script-parse/apply-patches', { project_id, repair_run_id });
+    async scriptParseApplyPatches(episode_id: string, repair_run_id: string): Promise<ScriptParsePipelineResult> {
+      const res = await client.post('/api/script-parse/apply-patches', { episode_id, repair_run_id });
       return res.data as ScriptParsePipelineResult;
     },
 
-    async scriptParseEditShot(project_id: string, shot_id: string, edit: import('@/types').ShotProductionEditPayload): Promise<ScriptParsePipelineResult> {
-      const res = await client.post(`/api/script-parse/shots/${encodeURIComponent(shot_id)}/edit`, { project_id, edit });
+    async scriptParseEditShot(episode_id: string, shot_id: string, edit: import('@/types').ShotProductionEditPayload): Promise<ScriptParsePipelineResult> {
+      const res = await client.post(`/api/script-parse/shots/${encodeURIComponent(shot_id)}/edit`, { episode_id, edit });
       return res.data as ScriptParsePipelineResult;
     },
 
@@ -1353,7 +1381,7 @@ export const api = {
         continuity_bridge?: import('@/types').EpisodeContinuityBridge;
         model?: string;
         locale?: string;
-        long_video_project_id?: string;
+        long_video_episode_id?: string;
         only_scene_ids?: string[];
         only_shot_ids?: string[];
         target_duration_sec?: number;
@@ -1502,37 +1530,37 @@ export const api = {
       });
       return response.data;
     },
-    async listProjects(limit = 100): Promise<LongVideoProjectSummary[]> {
-      const response = await client.get('/api/long-video/projects', { params: { limit } });
-      return (response.data?.items || []) as LongVideoProjectSummary[];
+    async listEpisodes(limit = 100): Promise<LongVideoEpisodeSummary[]> {
+      const response = await client.get('/api/long-video/episodes', { params: { limit } });
+      return (response.data?.items || []) as LongVideoEpisodeSummary[];
     },
 
-    async getProject(projectId: string): Promise<LongVideoProjectDetail> {
-      const response = await client.get(`/api/long-video/projects/${encodeURIComponent(projectId)}`);
-      return response.data as LongVideoProjectDetail;
+    async getEpisode(episodeId: string): Promise<LongVideoEpisodeDetail> {
+      const response = await client.get(`/api/long-video/episodes/${encodeURIComponent(episodeId)}`);
+      return response.data as LongVideoEpisodeDetail;
     },
 
-    async createProject(body: {
+    async createEpisode(body: {
       title?: string;
-      state?: Partial<LongVideoProjectState>;
-    }): Promise<LongVideoProjectDetail> {
-      const response = await client.post('/api/long-video/projects', body);
-      return response.data as LongVideoProjectDetail;
+      state?: Partial<LongVideoEpisodeState>;
+    }): Promise<LongVideoEpisodeDetail> {
+      const response = await client.post('/api/long-video/episodes', body);
+      return response.data as LongVideoEpisodeDetail;
     },
 
-    async updateProject(
-      projectId: string,
-      body: { title?: string; state?: Partial<LongVideoProjectState> },
-    ): Promise<LongVideoProjectDetail> {
+    async updateEpisode(
+      episodeId: string,
+      body: { title?: string; state?: Partial<LongVideoEpisodeState> },
+    ): Promise<LongVideoEpisodeDetail> {
       const response = await client.put(
-        `/api/long-video/projects/${encodeURIComponent(projectId)}`,
+        `/api/long-video/episodes/${encodeURIComponent(episodeId)}`,
         body,
       );
-      return response.data as LongVideoProjectDetail;
+      return response.data as LongVideoEpisodeDetail;
     },
 
-    async deleteProject(projectId: string): Promise<void> {
-      await client.delete(`/api/long-video/projects/${encodeURIComponent(projectId)}`);
+    async deleteEpisode(episodeId: string): Promise<void> {
+      await client.delete(`/api/long-video/episodes/${encodeURIComponent(episodeId)}`);
     },
 
     async listSeries(limit = 100): Promise<LongVideoSeriesSummary[]> {
@@ -1573,6 +1601,17 @@ export const api = {
       await client.delete(`/api/long-video/series/${encodeURIComponent(seriesId)}`);
     },
 
+    async deleteSeriesEntity(
+      seriesId: string,
+      body: { kind: 'character' | 'scene' | 'prop'; id: string; confirm_name: string },
+    ): Promise<{ ok: boolean; backup: string }> {
+      const response = await client.post(
+        `/api/long-video/series/${encodeURIComponent(seriesId)}/entities/delete`,
+        body,
+      );
+      return response.data as { ok: boolean; backup: string };
+    },
+
     async listSeriesEpisodes(seriesId: string): Promise<LongVideoSeriesEpisodeSummary[]> {
       const response = await client.get(
         `/api/long-video/series/${encodeURIComponent(seriesId)}/episodes`,
@@ -1586,11 +1625,11 @@ export const api = {
         title?: string;
         season_number?: number;
         episode_number?: number;
-        state?: Partial<LongVideoProjectState>;
+        state?: Partial<LongVideoEpisodeState>;
       },
     ): Promise<{
-      episode: LongVideoSeriesEpisodeSummary;
-      project: LongVideoProjectDetail;
+      membership: LongVideoSeriesEpisodeSummary;
+      episode: LongVideoEpisodeDetail;
     }> {
       const response = await client.post(
         `/api/long-video/series/${encodeURIComponent(seriesId)}/episodes`,
@@ -1599,23 +1638,35 @@ export const api = {
       return response.data;
     },
 
-    async convertProjectToSeries(
-      projectId: string,
+    async updateSeriesEpisode(
+      seriesId: string,
+      episodeId: string,
+      body: { title?: string; episode_number?: number },
+    ): Promise<LongVideoSeriesEpisodeSummary> {
+      const response = await client.put(
+        `/api/long-video/series/${encodeURIComponent(seriesId)}/episodes/${encodeURIComponent(episodeId)}`,
+        body,
+      );
+      return response.data as LongVideoSeriesEpisodeSummary;
+    },
+
+    async convertEpisodeToSeries(
+      episodeId: string,
       body?: { title?: string },
     ): Promise<{
       series: LongVideoSeriesDetail;
-      episode: LongVideoSeriesEpisodeSummary;
-      project: LongVideoProjectDetail;
+      membership: LongVideoSeriesEpisodeSummary;
+      episode: LongVideoEpisodeDetail;
     }> {
       const response = await client.post(
-        `/api/long-video/series/from-project/${encodeURIComponent(projectId)}`,
+        `/api/long-video/series/from-episode/${encodeURIComponent(episodeId)}`,
         body ?? {},
       );
       return response.data;
     },
 
-    async listProjectActivity(
-      projectId: string,
+    async listEpisodeActivity(
+      episodeId: string,
       params?: {
         limit?: number;
         offset?: number;
@@ -1626,20 +1677,20 @@ export const api = {
         task_id?: string;
         shot_id?: string;
       },
-    ): Promise<{ items: LongVideoProjectActivityItem[]; total: number }> {
+    ): Promise<{ items: LongVideoEpisodeActivityItem[]; total: number }> {
       const response = await client.get(
-        `/api/long-video/projects/${encodeURIComponent(projectId)}/activity`,
+        `/api/long-video/episodes/${encodeURIComponent(episodeId)}/activity`,
         { params },
       );
-      return response.data as { items: LongVideoProjectActivityItem[]; total: number };
+      return response.data as { items: LongVideoEpisodeActivityItem[]; total: number };
     },
 
     async getParseRun(
-      projectId: string,
+      episodeId: string,
       parseRunId: string,
     ): Promise<LongVideoParseRunDetail> {
       const response = await client.get(
-        `/api/long-video/projects/${encodeURIComponent(projectId)}/activity/parse-runs/${encodeURIComponent(parseRunId)}`,
+        `/api/long-video/episodes/${encodeURIComponent(episodeId)}/activity/parse-runs/${encodeURIComponent(parseRunId)}`,
       );
       return response.data as LongVideoParseRunDetail;
     },
@@ -1655,13 +1706,18 @@ export const api = {
   },
 
   modelLogs: {
-    async list(params?: { limit?: number; kind?: string; model?: string; status?: string }): Promise<ModelCallLog[]> {
+    async list(params?: { limit?: number; kind?: string; model?: string; status?: string; job_id?: string }): Promise<ModelCallLog[]> {
       const response = await client.get('/api/model-logs', { params: { limit: 300, ...params } });
       return (response.data?.items ?? []) as ModelCallLog[];
     },
     async get(id: string): Promise<ModelCallLog> {
       const response = await client.get(`/api/model-logs/${encodeURIComponent(id)}`);
       return response.data as ModelCallLog;
+    },
+    /** LLM runs: one row per pipeline execution, with its internal calls. */
+    async runs(params?: { limit?: number; job_id?: string }): Promise<ModelCallRun[]> {
+      const response = await client.get('/api/model-logs/runs', { params: { limit: 300, ...params } });
+      return (response.data?.runs ?? []) as ModelCallRun[];
     },
   },
 
@@ -1901,11 +1957,11 @@ export const api = {
       return response.data as NovelImportResult;
     },
 
-    async listSources(seriesId: string): Promise<V4Aggregate[]> {
+    async listSources(seriesId: string): Promise<ProductionRecord[]> {
       const response = await client.get(
         `/api/novel-adaptations/series/${encodeURIComponent(seriesId)}/sources`,
       );
-      return (response.data?.items || []) as V4Aggregate[];
+      return (response.data?.items || []) as ProductionRecord[];
     },
 
     async extractBible(body: {
@@ -1930,8 +1986,6 @@ export const api = {
     async approvePlan(body: {
       series_id: string;
       plan_id: string;
-      version?: string;
-      hash?: string;
       approved_by?: string;
       note?: string;
     }): Promise<unknown> {
@@ -1979,7 +2033,6 @@ export const api = {
       series_id: string;
       candidate_id: string;
       model?: string;
-      base_revision: number;
       audit_run_id: string;
       finding_ids?: string[];
       user_note?: string;
@@ -2012,12 +2065,12 @@ export const api = {
       seriesId: string,
       kind: string,
       episodeId?: string,
-    ): Promise<V4Aggregate[]> {
+    ): Promise<ProductionRecord[]> {
       const response = await client.get(
         `/api/novel-adaptations/series/${encodeURIComponent(seriesId)}/aggregates/${encodeURIComponent(kind)}`,
         { params: episodeId ? { episode_id: episodeId } : {} },
       );
-      return (response.data?.items || []) as V4Aggregate[];
+      return (response.data?.items || []) as ProductionRecord[];
     },
   },
 
@@ -2034,9 +2087,58 @@ export const api = {
       return response.data as ProductionSnapshot;
     },
 
-    async runBlueprint(episodeId: string, options: ProductionRunOptions = {}): Promise<ProductionSnapshot> {
+    async reparse(episodeId: string, body: {
+      preserve_script: boolean;
+      preserve_characters: boolean;
+      preserve_scenes: boolean;
+      preserve_props: boolean;
+      script_text?: string;
+      model?: string;
+      locale?: string;
+      target_duration_sec?: number;
+      preferred_shot_sec?: number;
+      max_shot_sec?: number;
+    }): Promise<import('@/types').ProductionJobStart> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/reparse`,
+        body,
+        { timeout: LONG_REQUEST_TIMEOUT_MS },
+      );
+      return response.data as ProductionJobStart;
+    },
+
+    async runBlueprint(episodeId: string, options: ProductionRunOptions = {}): Promise<ProductionJobStart> {
       const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/blueprint/run`, options);
-      return response.data as ProductionSnapshot;
+      return response.data as ProductionJobStart;
+    },
+
+    async listSceneSpaces(episodeId: string): Promise<{ spaces: import('@/types').SceneSpace[]; schema_version: string }> {
+      const response = await client.get(`/api/productions/episode/${encodeURIComponent(episodeId)}/spaces`);
+      return response.data;
+    },
+
+    async saveSceneSpace(episodeId: string, locationId: string, space: import('@/types').SceneSpace): Promise<unknown> {
+      const response = await client.put(`/api/productions/episode/${encodeURIComponent(episodeId)}/spaces/${encodeURIComponent(locationId)}`, space);
+      return response.data;
+    },
+
+    async exportPrevizManifest(episodeId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/previz/manifest`, body);
+      return response.data;
+    },
+
+    async renderPreviz(episodeId: string, body: Record<string, unknown>): Promise<{ job_id: string; status: string }> {
+      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/previz/render`, body);
+      return response.data;
+    },
+
+    /** Bind an uploaded video asset as the group's motion/layout guide. */
+    async bindGroupGuideVideo(episodeId: string, groupId: string, assetId: string): Promise<unknown> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/media/groups/${encodeURIComponent(groupId)}/guide-video`,
+        { asset_id: assetId },
+      );
+      return response.data;
     },
 
     async blueprintReview(episodeId: string): Promise<ProductionReviewPacket> {
@@ -2044,7 +2146,7 @@ export const api = {
       return response.data as ProductionReviewPacket;
     },
 
-    async approveBlueprint(episodeId: string, body: { version?: string; hash?: string; approved_by?: string; note?: string } = {}): Promise<ProductionSnapshot> {
+    async approveBlueprint(episodeId: string, body: { approved_by?: string; note?: string } = {}): Promise<ProductionSnapshot> {
       const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/blueprint/approve`, body);
       return response.data as ProductionSnapshot;
     },
@@ -2080,6 +2182,14 @@ export const api = {
       return response.data as { reference: ArtifactRef };
     },
 
+    async bindEntityInput(episodeId: string, input: ProductionEntityInput): Promise<{ binding: ArtifactRef }> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/entity-inputs`,
+        input,
+      );
+      return response.data as { binding: ArtifactRef };
+    },
+
     async artifactInventory(episodeId: string): Promise<ArtifactInventoryInput> {
       const response = await client.get(`/api/productions/episode/${encodeURIComponent(episodeId)}/artifact-inventory`);
       return response.data as ArtifactInventoryInput;
@@ -2091,8 +2201,6 @@ export const api = {
           kind: ref.kind,
           series_id: ref.series_id,
           artifact_id: ref.artifact_id,
-          version: ref.version,
-          hash: ref.hash,
         },
       });
       return response.data as Record<string, unknown>;
@@ -2105,11 +2213,15 @@ export const api = {
       return response.data as { impact_ref?: ArtifactRef; impact: ImpactReport };
     },
 
-    // ---- v4 media phase: ShotGroup compile → submit → ingest → accept → EDL → render ----
+    // ---- media phase: ShotGroup compile → submit → ingest → accept → EDL → render ----
 
     async mediaCompile(episodeId: string, body: {
       model_profile: string;
       generation_semantic?: OmniGenerationSemantic | '';
+      style_anchor?: string;
+      resolution?: string;
+      aspect_ratio?: string;
+      output_size?: string;
       audio_tracks?: Record<string, { asset_ref: string; duration_sec: number }>;
     }): Promise<{ groups: MediaGroupView[] }> {
       const response = await client.post(
@@ -2122,6 +2234,10 @@ export const api = {
     async mediaPreview(episodeId: string, body: {
       model_profile: string;
       generation_semantic?: OmniGenerationSemantic | '';
+      style_anchor?: string;
+      resolution?: string;
+      aspect_ratio?: string;
+      output_size?: string;
       audio_tracks?: Record<string, { asset_ref: string; duration_sec: number }>;
     }): Promise<{ groups: MediaGroupPreview[] }> {
       const response = await client.post(
@@ -2134,6 +2250,10 @@ export const api = {
     async mediaSubmitGroup(episodeId: string, groupId: string, body: {
       model_profile: string;
       generation_semantic?: OmniGenerationSemantic | '';
+      style_anchor?: string;
+      resolution?: string;
+      aspect_ratio?: string;
+      output_size?: string;
       audio_tracks?: Record<string, { asset_ref: string; duration_sec: number }>;
     }): Promise<{ id?: string; status?: string; error?: string }> {
       const response = await client.post(
@@ -2170,6 +2290,9 @@ export const api = {
     async mediaReviewGroup(episodeId: string, groupId: string, body: {
       model_profile: string;
       generation_semantic?: OmniGenerationSemantic | '';
+      resolution?: string;
+      aspect_ratio?: string;
+      output_size?: string;
       audio_tracks?: Record<string, { asset_ref: string; duration_sec: number }>;
       review_model?: string;
     }): Promise<MediaReviewResult> {
@@ -2184,6 +2307,16 @@ export const api = {
     // ---- Voice / music production path ----
 
     /** Live vendor voice catalog of one audio profile (no local curated list). */
+    async listVisualStyles(): Promise<{ items: VisualStyle[] }> {
+      const response = await client.get('/api/productions/visual-styles');
+      return response.data as { items: VisualStyle[] };
+    },
+
+    async listVoicePresets(): Promise<{ items: VoicePreset[] }> {
+      const response = await client.get('/api/productions/voice-presets');
+      return response.data as { items: VoicePreset[] };
+    },
+
     async listVoices(profileId: string): Promise<{ items: VoiceItem[] }> {
       const response = await client.get('/api/productions/voices', {
         params: { profile_id: profileId },
@@ -2236,10 +2369,10 @@ export const api = {
       return response.data as EdlTimeline;
     },
 
-    async getEdl(episodeId: string): Promise<(EdlTimeline & Record<string, unknown>) | null> {
+    async getEdl(episodeId: string): Promise<(import('@/composables/useLongVideoTimelineEditor').TimelineResponse & Record<string, unknown>) | null> {
       try {
         const response = await client.get(`/api/productions/episode/${encodeURIComponent(episodeId)}/edl`);
-        return response.data as EdlTimeline & Record<string, unknown>;
+        return response.data as import('@/composables/useLongVideoTimelineEditor').TimelineResponse & Record<string, unknown>;
       } catch (error: unknown) {
         if (axios.isAxiosError(error) && error.response?.status === 404) return null;
         throw error;

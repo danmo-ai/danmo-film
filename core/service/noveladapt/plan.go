@@ -83,7 +83,7 @@ func (s *Service) BuildPlan(ctx context.Context, seriesID, bibleID, model string
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	bibleAgg, err := s.V4.GetAggregate(port.AggSourceBible, bibleID)
+	bibleAgg, err := s.Records.GetAggregate(port.AggSourceBible, bibleID)
 	if err != nil || bibleAgg == nil {
 		return nil, fmt.Errorf("bible %s not found", bibleID)
 	}
@@ -210,19 +210,11 @@ func (s *Service) BuildPlan(ctx context.Context, seriesID, bibleID, model string
 		}
 	}
 	// Persist outline episodes as independent files, then the plan.
-	planID := stableID("nplan_", bibleRef.Hash+mustJSONString(cfg))
-	planVersion, err := s.nextVersion(seriesID, "novel.plan", planID)
-	if err != nil {
-		return nil, err
-	}
+	planID := stableID("nplan_", bibleRef.ArtifactID+mustJSONString(cfg))
 	var outlineRefs []artifacts.Ref
 	for _, ep := range episodes {
 		num := asInt(ep["episode_number"])
 		olID := fmt.Sprintf("%s_ep%02d", planID, num)
-		olVersion, err := s.nextVersion(seriesID, "novel.outline_episode", olID)
-		if err != nil {
-			return nil, err
-		}
 		body := map[string]any{
 			"episode_number": num, "title": orDefault(asString(ep["title"]), fmt.Sprintf("第 %d 集", num)),
 			"logline": asString(ep["logline"]), "conflict": asString(ep["conflict"]), "hook": asString(ep["hook"]),
@@ -233,7 +225,7 @@ func (s *Service) BuildPlan(ctx context.Context, seriesID, bibleID, model string
 		if body["logline"] == "" {
 			return nil, fmt.Errorf("outline episode %d missing logline", num)
 		}
-		e, err := artifacts.NewEnvelope("novel.outline_episode", olID, olVersion, body, nil, []artifacts.Ref{bibleRef}, producer)
+		e, err := artifacts.NewEnvelope("novel.outline_episode", olID, body, nil, []artifacts.Ref{bibleRef}, producer)
 		if err != nil {
 			return nil, err
 		}
@@ -242,21 +234,19 @@ func (s *Service) BuildPlan(ctx context.Context, seriesID, bibleID, model string
 			return nil, err
 		}
 		outlineRefs = append(outlineRefs, ref)
-		if existingOl, _ := s.V4.GetAggregate(port.AggEpisodeOutline, olID); existingOl != nil {
-			if _, err := s.V4.UpdateAggregate(port.AggEpisodeOutline, olID, existingOl.Revision, "draft",
-				map[string]any{"outline_ref": refMap(ref), "plan_id": planID, "episode_number": num}, ref.Version, ref.Hash); err != nil {
+		if existingOl, _ := s.Records.GetAggregate(port.AggEpisodeOutline, olID); existingOl != nil {
+			if _, err := s.Records.UpdateAggregate(port.AggEpisodeOutline, olID, "draft", map[string]any{"outline_ref": refMap(ref), "plan_id": planID, "episode_number": num}); err != nil {
 				return nil, err
 			}
-		} else if _, err := s.V4.CreateAggregate(port.V4Aggregate{
+		} else if _, err := s.Records.CreateAggregate(port.ProductionRecord{
 			Kind: port.AggEpisodeOutline, ID: olID, SeriesID: seriesID, Status: "draft",
-			ActiveVersion: ref.Version, ActiveHash: ref.Hash,
 			State: map[string]any{"outline_ref": refMap(ref), "plan_id": planID, "episode_number": num},
 		}); err != nil {
 			return nil, err
 		}
 	}
 	outlineRefMaps := make([]any, 0, len(outlineRefs))
-	var edges []port.V4LineageEdge
+	var edges []port.LineageEdge
 	for _, r := range outlineRefs {
 		outlineRefMaps = append(outlineRefMaps, refMap(r))
 	}
@@ -269,17 +259,13 @@ func (s *Service) BuildPlan(ctx context.Context, seriesID, bibleID, model string
 		for _, ep := range episodes {
 			num := asInt(ep["episode_number"])
 			olID := fmt.Sprintf("%s_ep%02d", planID, num)
-			olHash := outlineHash(outlineRefs, olID)
-			if olHash == "" {
-				continue
-			}
 			for _, alloc := range asMaps(ep["event_allocations"]) {
 				if asString(alloc["event_id"]) != evRef.ArtifactID {
 					continue
 				}
-				edges = append(edges, port.V4LineageEdge{
-					SeriesID: seriesID, FromKind: evRef.Kind, FromID: evRef.ArtifactID, FromVer: evRef.Version, FromHash: evRef.Hash,
-					ToKind: "novel.outline_episode", ToID: olID, ToVer: "v001", ToHash: olHash,
+				edges = append(edges, port.LineageEdge{
+					SeriesID: seriesID, FromKind: evRef.Kind, FromID: evRef.ArtifactID,
+					ToKind: "novel.outline_episode", ToID: olID,
 					Relation: "allocated:" + asString(alloc["op"]),
 				})
 			}
@@ -294,7 +280,7 @@ func (s *Service) BuildPlan(ctx context.Context, seriesID, bibleID, model string
 		"allocations": map[string]any{"excluded": allocations}, "outline_refs": outlineRefMaps,
 		"budget": parsed["budget"], "review_notes": findings,
 	}
-	pe, err := artifacts.NewEnvelope("novel.plan", planID, planVersion, planBody, nil, []artifacts.Ref{bibleRef}, producer)
+	pe, err := artifacts.NewEnvelope("novel.plan", planID, planBody, nil, []artifacts.Ref{bibleRef}, producer)
 	if err != nil {
 		return nil, err
 	}
@@ -302,18 +288,15 @@ func (s *Service) BuildPlan(ctx context.Context, seriesID, bibleID, model string
 	if err != nil {
 		return nil, err
 	}
-	if err := s.V4.AppendLineage(edges); err != nil {
+	if err := s.Records.AppendLineage(edges); err != nil {
 		return nil, err
 	}
-	if existing, _ := s.V4.GetAggregate(port.AggAdaptationPlan, planID); existing != nil {
-		if _, err := s.V4.UpdateAggregate(port.AggAdaptationPlan, planID, existing.Revision, "draft",
-			map[string]any{"plan_ref": refMap(planRef), "bible_id": bibleID, "blockers": blockers, "episode_count": len(episodes)},
-			planRef.Version, planRef.Hash); err != nil {
+	if existing, _ := s.Records.GetAggregate(port.AggAdaptationPlan, planID); existing != nil {
+		if _, err := s.Records.UpdateAggregate(port.AggAdaptationPlan, planID, "draft", map[string]any{"plan_ref": refMap(planRef), "bible_id": bibleID, "blockers": blockers, "episode_count": len(episodes)}); err != nil {
 			return nil, err
 		}
-	} else if _, err := s.V4.CreateAggregate(port.V4Aggregate{
+	} else if _, err := s.Records.CreateAggregate(port.ProductionRecord{
 		Kind: port.AggAdaptationPlan, ID: planID, SeriesID: seriesID, Status: "draft",
-		ActiveVersion: planRef.Version, ActiveHash: planRef.Hash,
 		State: map[string]any{"plan_ref": refMap(planRef), "bible_id": bibleID, "blockers": blockers, "episode_count": len(episodes)},
 	}); err != nil {
 		return nil, err
@@ -324,41 +307,25 @@ func (s *Service) BuildPlan(ctx context.Context, seriesID, bibleID, model string
 	return &PlanResult{PlanID: planID, PlanRef: planRef, OutlineRefs: outlineRefs, Findings: findings, Blockers: blockers}, nil
 }
 
-func outlineHash(refs []artifacts.Ref, id string) string {
-	for _, r := range refs {
-		if r.ArtifactID == id {
-			return r.Hash
-		}
-	}
-	return ""
-}
-
 // ApprovePlan is the mandatory human 0B acceptance. Candidates cannot be
 // generated before this approval exists for the exact plan version+hash.
-func (s *Service) ApprovePlan(seriesID, planID, version, hash, approvedBy, note string) (*port.V4Approval, error) {
-	agg, err := s.V4.GetAggregate(port.AggAdaptationPlan, planID)
+func (s *Service) ApprovePlan(seriesID, planID, approvedBy, note string) (*port.Approval, error) {
+	agg, err := s.Records.GetAggregate(port.AggAdaptationPlan, planID)
 	if err != nil || agg == nil {
 		return nil, fmt.Errorf("plan %s not found", planID)
-	}
-	if version == "" {
-		version, hash = agg.ActiveVersion, agg.ActiveHash
-	}
-	if version != agg.ActiveVersion || hash != agg.ActiveHash {
-		return nil, fmt.Errorf("plan approval must target the active version %s", agg.ActiveVersion)
 	}
 	if blockers := asInt(agg.State["blockers"]); blockers > 0 {
 		return nil, fmt.Errorf("plan has %d unresolved blocker(s); repair before approval", blockers)
 	}
-	approval, err := s.V4.AppendApproval(port.V4Approval{
+	approval, err := s.Records.AppendApproval(port.Approval{
 		Kind: port.ApprovalOutlineAcceptance, SeriesID: seriesID,
 		AggregateKind: port.AggAdaptationPlan, AggregateID: planID,
-		Version: version, Hash: hash, Decision: "approved", ApprovedBy: orDefault(approvedBy, "user"), Note: note,
+		Decision: "approved", ApprovedBy: orDefault(approvedBy, "user"), Note: note,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.V4.UpdateAggregate(port.AggAdaptationPlan, planID, agg.Revision, "approved",
-		map[string]any{"plan_ref": agg.State["plan_ref"], "bible_id": agg.State["bible_id"], "blockers": 0, "episode_count": agg.State["episode_count"], "approval_ref": approval.ID}, "", ""); err != nil {
+	if _, err := s.Records.UpdateAggregate(port.AggAdaptationPlan, planID, "approved", map[string]any{"plan_ref": agg.State["plan_ref"], "bible_id": agg.State["bible_id"], "blockers": 0, "episode_count": agg.State["episode_count"], "approval_ref": approval.ID}); err != nil {
 		return nil, err
 	}
 	return approval, nil

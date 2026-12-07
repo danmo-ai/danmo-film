@@ -2,14 +2,16 @@ import { createI18n } from 'vue-i18n';
 import type { I18nOptions } from 'vue-i18n';
 import zhMessages from '@/locales/zh.json';
 import enMessages from '@/locales/en.json';
+import { DQ_STORAGE, getItem } from '@/utils/storage';
 
 const messages = {
   zh: zhMessages,
   en: enMessages,
 } as const;
 
+const savedLocale = getItem(DQ_STORAGE.LANG);
 const options: I18nOptions = {
-  locale: 'zh',
+  locale: savedLocale === 'en' ? 'en' : 'zh',
   fallbackLocale: 'en',
   messages: messages as unknown as I18nOptions['messages'],
   legacy: false,

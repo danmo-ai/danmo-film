@@ -7,51 +7,26 @@
       :aria-label="$tt('video.longVideoEditorTabsAria')"
       @keydown="onKeydown"
     >
-      <template v-for="(tab, index) in tabs" :key="tab.id">
-        <span v-if="index > 0 && variant !== 'rail'" class="lv-editor-tabs__connector" aria-hidden="true" />
-
-        <button
-          type="button"
-          role="tab"
-          class="lv-editor-tabs__tab"
-          :class="{
-            'lv-editor-tabs__tab--active': modelValue === tab.id,
-            'lv-editor-tabs__tab--disabled': tab.disabled,
-            'lv-editor-tabs__tab--done': tab.done && modelValue !== tab.id,
-            'lv-editor-tabs__tab--running': tab.status === 'running',
-            'lv-editor-tabs__tab--review': tab.status === 'awaiting_review',
-            'lv-editor-tabs__tab--attention': tab.status === 'needs_attention' || tab.status === 'blocked',
-          }"
-          :aria-selected="modelValue === tab.id"
-          :aria-disabled="tab.disabled || undefined"
-          :disabled="tab.disabled"
-          :title="tab.disabled ? tab.disabledReason || undefined : `${tab.desc} · ${statusLabel(tab.status)}`"
-          @click="onTabClick(tab)"
-        >
-          <span
-            class="lv-editor-tabs__icon"
-            :class="[
-              `lv-editor-tabs__icon--${tab.id}`,
-              { 'lv-editor-tabs__icon--done': tab.done },
-              { 'lv-editor-tabs__icon--active': modelValue === tab.id },
-            ]"
-            aria-hidden="true"
-          >
-            <span v-if="tab.status === 'running'" class="lv-editor-tabs__icon-mark lv-editor-tabs__icon-pulse">●</span>
-            <span v-else-if="tab.status === 'needs_attention' || tab.status === 'blocked'" class="lv-editor-tabs__icon-mark">!</span>
-            <span v-else-if="tab.status === 'awaiting_review'" class="lv-editor-tabs__icon-mark">●</span>
-            <span v-else-if="tab.done" class="lv-editor-tabs__icon-mark">✓</span>
-            <span v-else class="lv-editor-tabs__icon-mark">{{ index + 1 }}</span>
-          </span>
-          <span class="lv-editor-tabs__text">
-            <span class="lv-editor-tabs__label">{{ tab.label }}</span>
-            <span v-if="variant === 'cards'" class="lv-editor-tabs__desc">{{ tab.desc }}</span>
-          </span>
-          <span v-if="tab.badge != null" class="lv-editor-tabs__badge">{{ tab.badge }}</span>
-          <span v-if="tab.issueCount" class="lv-editor-tabs__issue" :aria-label="statusLabel(tab.status)">{{ tab.issueCount }}</span>
-        </button>
-      </template>
-    </div>
+    <button
+      v-for="tab in tabs"
+      :key="tab.id"
+      type="button"
+      role="tab"
+      class="lv-editor-tabs__tab"
+      :class="{
+        'lv-editor-tabs__tab--active': modelValue === tab.id,
+        'lv-editor-tabs__tab--disabled': tab.disabled,
+      }"
+      :aria-selected="modelValue === tab.id"
+      :aria-disabled="tab.disabled || undefined"
+      :disabled="tab.disabled"
+      :title="tab.disabled ? tab.disabledReason || undefined : tab.desc"
+      @click="onTabClick(tab)"
+    >
+      <span class="lv-editor-tabs__label">{{ tab.label }}</span>
+      <span v-if="tab.badge != null" class="lv-editor-tabs__badge">{{ tab.badge }}</span>
+    </button>
+  </div>
   </div>
 </template>
 
@@ -59,25 +34,28 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { LongVideoEditorTab } from '@/types';
-import type { LongVideoWorkflowStage, LongVideoWorkflowStatus } from '@/utils/longVideoWorkflow';
+import type { LongVideoWorkflowStage } from '@/utils/longVideoWorkflow';
 
 const props = withDefaults(
   defineProps<{
     modelValue: LongVideoEditorTab;
     workflowStages?: LongVideoWorkflowStage[];
-    variant?: 'cards' | 'rail';
+    /** @deprecated The workflow has one rail presentation. */
+    variant?: 'rail';
     castCount?: number;
     sceneEntityCount?: number;
+    propCount?: number;
     shotCount?: number;
     scriptDone?: boolean;
     castDone?: boolean;
     scenesDone?: boolean;
+    propsDone?: boolean;
     storyboardDone?: boolean;
     deliveryDone?: boolean;
     storyboardDisabled?: boolean;
     storyboardDisabledReason?: string;
   }>(),
-  { variant: 'cards', workflowStages: () => [] },
+  { variant: 'rail' },
 );
 
 const emit = defineEmits<{
@@ -86,20 +64,6 @@ const emit = defineEmits<{
 }>();
 
 const { t: $tt } = useI18n();
-
-function stageMeta(id: LongVideoEditorTab, done: boolean, disabled = false) {
-  const stage = props.workflowStages.find((row) => row.id === id);
-  return {
-    status: disabled ? 'blocked' as const : stage?.status ?? (done ? 'ready' as const : 'pending' as const),
-    issueCount: stage?.issueCount ?? 0,
-    completed: stage?.completed ?? Number(done),
-    total: stage?.total ?? 0,
-  };
-}
-
-function statusLabel(status: LongVideoWorkflowStatus) {
-  return $tt(`video.filmWorkflowStatus_${status}`);
-}
 
 const tabs = computed(() => [
   {
@@ -130,6 +94,15 @@ const tabs = computed(() => [
     disabledReason: '',
   },
   {
+    id: 'props' as const,
+    label: $tt('video.longVideoEditorTabProps'),
+    desc: $tt('video.longVideoEditorTabPropsDesc'),
+    done: props.propsDone,
+    badge: props.propCount || null,
+    disabled: false,
+    disabledReason: '',
+  },
+  {
     id: 'storyboard' as const,
     label: $tt('video.longVideoEditorTabStoryboard'),
     desc: $tt('video.longVideoEditorTabStoryboardDesc'),
@@ -149,7 +122,7 @@ const tabs = computed(() => [
   },
 ].map((tab) => ({
   ...tab,
-  ...stageMeta(tab.id, Boolean(tab.done), tab.disabled),
+  disabledReason: tab.disabled ? tab.disabledReason || $tt('video.filmWorkflowStatus_blocked') : '',
 })));
 
 function onTabClick(tab: (typeof tabs.value)[number]) {
@@ -207,34 +180,4 @@ function onKeydown(e: KeyboardEvent) {
   outline-offset: 2px;
 }
 
-.lv-editor-tabs__tab--review .lv-editor-tabs__icon {
-  color: var(--dq-accent);
-  border-color: color-mix(in srgb, var(--dq-accent) 35%, transparent);
-}
-
-.lv-editor-tabs__tab--attention .lv-editor-tabs__icon,
-.lv-editor-tabs__issue {
-  color: var(--dq-warning);
-}
-
-.lv-editor-tabs__issue {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--dq-warning) 12%, transparent);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-
-.lv-editor-tabs__icon-pulse {
-  animation: lv-editor-tab-pulse 1.4s ease-in-out infinite;
-}
-
-@keyframes lv-editor-tab-pulse {
-  50% { opacity: 0.35; }
-}
 </style>

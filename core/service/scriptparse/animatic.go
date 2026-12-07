@@ -109,7 +109,7 @@ func (s *ProductionService) GenerateAnimatic(episodeID string, assets port.Asset
 	if err != nil {
 		return nil, err
 	}
-	if dirRef, refErr := refFromMap(asMapV4(agg.State["direction_lock_ref"])); refErr == nil {
+	if dirRef, refErr := refFromMap(stateMap(agg.State["direction_lock_ref"])); refErr == nil {
 		parents = append(parents, dirRef)
 	}
 	ref, err := s.publishTyped(agg.SeriesID, "production.animatic_manifest", agg.ID+"_animatic", map[string]any{"render_manifest": manifest, "timeline": timeline, "artifact_role": "preview_only"}, parents, artifacts.Producer{Model: "ffmpeg"})
@@ -123,13 +123,13 @@ func (s *ProductionService) GenerateAnimatic(episodeID string, assets port.Asset
 	if err != nil {
 		return nil, err
 	}
-	fresh, err := s.V4.GetAggregate(port.AggProductionPipeline, agg.ID)
+	fresh, err := s.Records.GetAggregate(port.AggProductionPipeline, agg.ID)
 	if err != nil || fresh == nil {
 		return nil, fmt.Errorf("production aggregate lost")
 	}
 	state := cloneState(fresh.State)
 	state["animatic_asset_id"], state["animatic_manifest_ref"] = asset.ID, refMap(ref)
-	if _, err := s.V4.UpdateAggregate(port.AggProductionPipeline, agg.ID, fresh.Revision, "", state, "", ""); err != nil {
+	if _, err := s.Records.UpdateAggregate(port.AggProductionPipeline, agg.ID, "", state); err != nil {
 		return nil, err
 	}
 	return map[string]any{"asset_id": asset.ID, "file_url": asset.FileURL, "timeline_hash": hash, "manifest_ref": refMap(ref), "status": "rendered", "artifact_role": "preview_only"}, nil

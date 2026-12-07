@@ -73,6 +73,7 @@ export interface StoryIssueSummary {
   total: number;
   open: number;
   resolved: number;
+  accepted: number;
   bySource: Record<StoryIssueSource, number>;
   bySeverity: Record<string, number>;
 }
@@ -96,8 +97,6 @@ export interface ArtifactApprovalProjection {
   kind?: string;
   aggregate_kind?: string;
   aggregate_id?: string;
-  version?: string;
-  hash?: string;
   decision?: string;
   approved_by?: string;
   note?: string;
@@ -109,7 +108,6 @@ export interface ArtifactInventoryItemInput {
   aggregate_kind?: string;
   id?: string;
   status?: string;
-  revision?: number;
   title?: string;
   scene_id?: string;
   shot_id?: string;
@@ -140,12 +138,9 @@ export interface ArtifactInventoryProjectionItem {
   aggregateKind: string;
   kind: string;
   artifactId: string;
-  version: string;
-  hash: string;
   title: string;
   status: string;
   statusTone: ArtifactStatusTone;
-  revision: number | null;
   updatedAt: string;
   sceneId: string;
   shotId: string;
@@ -172,10 +167,7 @@ export interface ArtifactInspectorModel {
   title?: string;
   kind?: string;
   artifactId?: string;
-  version?: string;
-  hash?: string;
   status?: string;
-  revision?: number | null;
   updatedAt?: string;
   data?: unknown;
   ref?: Record<string, unknown> | null;
@@ -272,6 +264,7 @@ function emptyIssueSummary(): StoryIssueSummary {
     total: 0,
     open: 0,
     resolved: 0,
+    accepted: 0,
     bySource: { story_review: 0, rule_findings: 0, continuity: 0 },
     bySeverity: {},
   };
@@ -282,6 +275,7 @@ export function summarizeStoryIssues(issues: StoryIssueProjection[]): StoryIssue
   for (const issue of issues) {
     summary.total += 1;
     if (issue.status === 'resolved') summary.resolved += 1;
+    else if (issue.status === 'accepted') summary.accepted += 1;
     else summary.open += 1;
     summary.bySource[issue.source] += 1;
     const severity = issue.severity || 'unspecified';
@@ -290,7 +284,7 @@ export function summarizeStoryIssues(issues: StoryIssueProjection[]): StoryIssue
   return summary;
 }
 
-function projectIssue(
+function episodeIssue(
   raw: StoryIssueProjection['raw'],
   source: StoryIssueSource,
   index: number,
@@ -324,7 +318,7 @@ export function buildStoryIssueProjection(pipeline?: ScriptPipeline | null): Sto
   if (!pipeline) return [];
   const rows: StoryIssueProjection[] = [];
   const append = (values: StoryIssueProjection['raw'][] | undefined, source: StoryIssueSource) => {
-    (values ?? []).forEach((value, index) => rows.push(projectIssue(value, source, index)));
+    (values ?? []).forEach((value, index) => rows.push(episodeIssue(value, source, index)));
   };
   append(pipeline.story_review?.issues, 'story_review');
   append(pipeline.rule_findings, 'rule_findings');
@@ -477,19 +471,15 @@ export function buildArtifactInventoryProjection(
       const ref = raw.ref && typeof raw.ref === 'object' ? raw.ref : null;
       const kind = refText(ref ?? undefined, 'kind') || aggregateKind;
       const artifactId = refText(ref ?? undefined, 'artifact_id');
-      const revision = typeof raw.revision === 'number' && Number.isFinite(raw.revision) ? raw.revision : null;
       const item: ArtifactInventoryProjectionItem = {
         key,
         id,
         aggregateKind,
         kind,
         artifactId,
-        version: refText(ref ?? undefined, 'version'),
-        hash: refText(ref ?? undefined, 'hash'),
         title: text(raw.title) || artifactId || id,
         status: text(raw.status),
         statusTone: artifactStatusTone(raw.status),
-        revision,
         updatedAt: text(raw.updated_at),
         sceneId: text(raw.scene_id),
         shotId: text(raw.shot_id),

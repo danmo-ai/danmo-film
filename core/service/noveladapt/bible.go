@@ -33,7 +33,7 @@ type BibleResult struct {
 // merged into one bible version, then deterministic rule checks. Blockers must
 // be resolved by a human before 0B.
 func (s *Service) ExtractBible(ctx context.Context, seriesID, sourceID, model string) (*BibleResult, error) {
-	agg, err := s.V4.GetAggregate(port.AggNovelSource, sourceID)
+	agg, err := s.Records.GetAggregate(port.AggNovelSource, sourceID)
 	if err != nil || agg == nil {
 		return nil, fmt.Errorf("novel source %s not found", sourceID)
 	}
@@ -95,10 +95,6 @@ func (s *Service) ExtractBible(ctx context.Context, seriesID, sourceID, model st
 				continue
 			}
 			evID := stableID(fmt.Sprintf("nev_%02d_%02d_", ci+1, ei+1), hashText(evidence+asString(ev["event"])))
-			version, err := s.nextVersion(seriesID, "novel.event", evID)
-			if err != nil {
-				return nil, err
-			}
 			body := map[string]any{
 				"chapter_ref": refMap(chRef), "evidence": evidence,
 				"event": asString(ev["event"]), "conflict": asString(ev["conflict"]),
@@ -116,7 +112,7 @@ func (s *Service) ExtractBible(ctx context.Context, seriesID, sourceID, model st
 				})
 				continue
 			}
-			e, err := artifacts.NewEnvelope("novel.event", evID, version, body, nil, []artifacts.Ref{chRef}, producer)
+			e, err := artifacts.NewEnvelope("novel.event", evID, body, nil, []artifacts.Ref{chRef}, producer)
 			if err != nil {
 				return nil, err
 			}
@@ -154,19 +150,15 @@ func (s *Service) ExtractBible(ctx context.Context, seriesID, sourceID, model st
 	// Merge characters by name (deterministic dedupe).
 	mergedCharacters := mergeNamed(allCharacters)
 	eventRefMaps := make([]any, 0, len(eventRefs))
-	var edges []port.V4LineageEdge
+	var edges []port.LineageEdge
 	for _, r := range eventRefs {
 		eventRefMaps = append(eventRefMaps, refMap(r))
-		edges = append(edges, port.V4LineageEdge{
-			SeriesID: seriesID, FromKind: "novel.chapter", FromID: sourceID, FromVer: sourceRef.Version, FromHash: sourceRef.Hash,
-			ToKind: r.Kind, ToID: r.ArtifactID, ToVer: r.Version, ToHash: r.Hash, Relation: "extracted_event",
+		edges = append(edges, port.LineageEdge{
+			SeriesID: seriesID, FromKind: "novel.chapter", FromID: sourceID,
+			ToKind: r.Kind, ToID: r.ArtifactID, Relation: "extracted_event",
 		})
 	}
-	bibleID := stableID("nbible_", sourceRef.Hash)
-	version, err := s.nextVersion(seriesID, "novel.bible", bibleID)
-	if err != nil {
-		return nil, err
-	}
+	bibleID := stableID("nbible_", sourceRef.ArtifactID)
 	blockers := 0
 	for _, f := range findings {
 		if f["severity"] == "blocker" {
@@ -178,7 +170,7 @@ func (s *Service) ExtractBible(ctx context.Context, seriesID, sourceID, model st
 		"hooks": allHooks, "ambiguities": allAmbiguities, "event_refs": eventRefMaps,
 		"coverage": map[string]any{"chapters": len(chapterRefs), "events": len(eventRefs), "blockers": blockers},
 	}
-	e, err := artifacts.NewEnvelope("novel.bible", bibleID, version, body, nil, []artifacts.Ref{sourceRef}, artifacts.Producer{RunID: run.RunID})
+	e, err := artifacts.NewEnvelope("novel.bible", bibleID, body, nil, []artifacts.Ref{sourceRef}, artifacts.Producer{RunID: run.RunID})
 	if err != nil {
 		return nil, err
 	}
@@ -186,21 +178,19 @@ func (s *Service) ExtractBible(ctx context.Context, seriesID, sourceID, model st
 	if err != nil {
 		return nil, err
 	}
-	if err := s.V4.AppendLineage(edges); err != nil {
+	if err := s.Records.AppendLineage(edges); err != nil {
 		return nil, err
 	}
 	status := "reviewed"
 	if blockers > 0 {
 		status = "needs_revision"
 	}
-	if existing, _ := s.V4.GetAggregate(port.AggSourceBible, bibleID); existing != nil {
-		if _, err := s.V4.UpdateAggregate(port.AggSourceBible, bibleID, existing.Revision, status,
-			map[string]any{"bible_ref": refMap(bibleRef), "blockers": blockers}, bibleRef.Version, bibleRef.Hash); err != nil {
+	if existing, _ := s.Records.GetAggregate(port.AggSourceBible, bibleID); existing != nil {
+		if _, err := s.Records.UpdateAggregate(port.AggSourceBible, bibleID, status, map[string]any{"bible_ref": refMap(bibleRef), "blockers": blockers}); err != nil {
 			return nil, err
 		}
-	} else if _, err := s.V4.CreateAggregate(port.V4Aggregate{
+	} else if _, err := s.Records.CreateAggregate(port.ProductionRecord{
 		Kind: port.AggSourceBible, ID: bibleID, SeriesID: seriesID, Status: status,
-		ActiveVersion: bibleRef.Version, ActiveHash: bibleRef.Hash,
 		State: map[string]any{"bible_ref": refMap(bibleRef), "blockers": blockers, "source_id": sourceID},
 	}); err != nil {
 		return nil, err

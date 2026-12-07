@@ -54,6 +54,10 @@ type LLMUsage struct {
 	PromptTokens     int
 	CompletionTokens int
 	TotalTokens      int
+	// CacheReadTokens / CacheCreationTokens are provider prefix-cache hits and
+	// writes. They stay separate so model logs can show retry cost and hit rate.
+	CacheReadTokens     int
+	CacheCreationTokens int
 }
 
 type LLMChatResponse struct {
