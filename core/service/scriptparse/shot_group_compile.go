@@ -37,14 +37,10 @@ type ShotGroupPlan struct {
 	// frame/clip came from. When that group accepts a different take, this group
 	// is stale until its continuation input is re-extracted.
 	ContinuationSourceTakeID string `json:"continuation_source_take_id,omitempty"`
-	// GuideVideoAssetRef is an operator-bound reference video (e.g. a Blender
-	// blockout) that guides motion, blocking and pacing for this group. It is a
-	// motion reference, never an extension source.
+	// GuideVideoAssetRef is an operator-uploaded white-model/previz clip that
+	// guides motion, blocking and pacing for this group. It is a motion
+	// reference, never an extension source.
 	GuideVideoAssetRef string `json:"guide_video_asset_ref,omitempty"`
-	// SpatialFloorPlanAssetRef is the rendered top view for this group's space.
-	SpatialFloorPlanAssetRef string `json:"spatial_floor_plan_asset_ref,omitempty"`
-	// SpatialReferenceAssetRefs are Blender start/mid/end frames for visual QA.
-	SpatialReferenceAssetRefs []string `json:"spatial_reference_asset_refs,omitempty"`
 	// ContinuationFrameAssetRef is resolved by the production service from the
 	// previous group's accepted take for continue_tail groups. It is not a
 	// human-edited shot binding, but it is part of the locked request manifest.

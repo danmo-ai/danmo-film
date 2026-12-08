@@ -41,12 +41,6 @@
         <div class="lv-shot-group-preview__head-main">
           <span class="lv-shot-group-preview__group">{{ preview.group_id }}</span>
           <span class="lv-shot-group-preview__meta">{{ metaLine }}</span>
-          <DqButton size="sm" :loading="previzBusy" @click="exportPreviz">
-            {{ zh ? '导出白模清单' : 'Export previz manifest' }}
-          </DqButton>
-          <DqButton size="sm" :loading="previzRenderBusy" @click="renderPreviz">
-            {{ zh ? '生成并绑定白模' : 'Render and bind blockout' }}
-          </DqButton>
         </div>
         <div class="lv-shot-group-preview__chips">
           <span
@@ -101,23 +95,6 @@
         </header>
         <input ref="guideInput" type="file" accept="video/*" class="lv-shot-group-preview__file" @change="onGuideSelected" />
         <div class="lv-ref-entities">
-          <article v-if="preview.spatial_floor_plan_asset_ref" class="lv-ref-entity">
-            <div class="lv-ref-thumb"><img :src="assetURL(preview.spatial_floor_plan_asset_ref)" alt="" loading="lazy" /></div>
-            <div class="lv-ref-copy">
-              <strong>{{ zh ? '空间顶视图' : 'Spatial floor plan' }}</strong>
-              <span>{{ zh ? '机位、站位与固定陈设' : 'Camera, marks and fixed set' }}</span>
-            </div>
-            <span class="lv-ref-lock">{{ preview.spatial_floor_plan_asset_ref }}</span>
-          </article>
-          <article v-if="(preview.spatial_reference_asset_refs ?? []).length" class="lv-ref-entity lv-ref-entity--frames">
-            <div class="lv-ref-frames">
-              <img v-for="ref in preview.spatial_reference_asset_refs" :key="ref" :src="assetURL(ref)" alt="" loading="lazy" />
-            </div>
-            <div class="lv-ref-copy">
-              <strong>{{ zh ? '空间参考帧' : 'Spatial reference frames' }}</strong>
-              <span>{{ zh ? '白模首 / 中 / 尾' : 'Blockout start / mid / end' }}</span>
-            </div>
-          </article>
           <article class="lv-ref-entity lv-ref-entity--guide">
             <div class="lv-ref-thumb">
               <video v-if="guideAssetId" :src="assetURL(guideAssetId)" muted playsinline preload="metadata"></video>
@@ -125,7 +102,7 @@
             </div>
             <div class="lv-ref-copy">
               <strong>{{ zh ? '白模参考视频' : 'Blockout reference video' }}</strong>
-              <span>{{ guideAssetId ? (zh ? '运动 / 站位 / 节奏引导' : 'Motion / blocking / pacing guide') : (zh ? '未绑定，可导入 Blender 白模视频' : 'Not bound; import a Blender blockout') }}</span>
+              <span>{{ guideAssetId ? (zh ? '运动 / 站位 / 节奏引导' : 'Motion / blocking / pacing guide') : (zh ? '复制白模提示词生成后，在这里上传视频' : 'Render from the white-model prompt, then upload the clip here') }}</span>
             </div>
             <DqButton size="sm" type="text" :loading="guideBusy" @click="guideInput?.click()">
               {{ guideAssetId ? (zh ? '更换' : 'Replace') : (zh ? '导入' : 'Import') }}
@@ -266,10 +243,32 @@
         <h4>{{ zh ? '最终提示词' : 'Final prompt' }}</h4>
         <DqButton size="sm" type="text" @click="copyPrompt">{{ copiedPrompt ? (zh ? '已复制' : 'Copied') : (zh ? '复制' : 'Copy') }}</DqButton>
       </header>
+      <div class="lv-prompt-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          class="lv-prompt-tab"
+          :class="{ 'is-active': activePromptTab === 'video' }"
+          :aria-selected="activePromptTab === 'video'"
+          @click="activePromptTab = 'video'"
+        >{{ zh ? '视频生成提示词' : 'Video generation prompt' }}</button>
+        <button
+          type="button"
+          role="tab"
+          class="lv-prompt-tab"
+          :class="{ 'is-active': activePromptTab === 'previz' }"
+          :aria-selected="activePromptTab === 'previz'"
+          @click="activePromptTab = 'previz'"
+        >{{ zh ? '白模预演提示词' : 'White-model previz prompt' }}</button>
+      </div>
       <p class="lv-prompt-hint">
-        {{ zh ? '模型实际收到的文本提示词。' : 'The text prompt sent to the model.' }}
+        {{ activePromptTab === 'video'
+          ? (zh ? '视频模型实际收到的文本提示词。' : 'The text prompt sent to the video model.')
+          : (zh
+            ? '复制给专业 3D / AI Agent 制作白模预演视频；完成后把视频上传到上方“白模参考视频”。'
+            : 'Copy this to a professional 3D / AI agent to render the blockout, then upload the clip as the blockout reference video.') }}
       </p>
-      <pre class="lv-final-prompt">{{ preview.scene_prompt }}</pre>
+      <pre class="lv-final-prompt">{{ activePromptText }}</pre>
     </section>
   </section>
 </template>
@@ -318,56 +317,12 @@ const guideInput = ref<HTMLInputElement | null>(null);
 const guideAssetId = ref(props.preview?.guide_video_asset_ref ?? '');
 const guideBusy = ref(false);
 const guideError = ref('');
-const previzBusy = ref(false);
-const previzRenderBusy = ref(false);
-
-async function renderPreviz() {
-  if (!props.episodeId || !props.modelRef || !props.preview?.group_id || previzRenderBusy.value) return;
-  previzRenderBusy.value = true;
-  try {
-    const [width, height] = (props.outputSize ?? '1280x720').split('x').map((v) => Number(v) || 0);
-    const result = await api.production.renderPreviz(props.episodeId, {
-      model_profile: props.modelRef,
-      output_size: props.outputSize,
-      group_id: props.preview.group_id,
-      fps: 24,
-      width: width || 1280,
-      height: height || 720,
-    });
-    toast.success(zh ? `Blender 白模任务已启动：${result.job_id}` : `Blender previz job started: ${result.job_id}`);
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : String(error));
-  } finally {
-    previzRenderBusy.value = false;
-  }
-}
-
-async function exportPreviz() {
-  if (!props.episodeId || !props.modelRef || previzBusy.value) return;
-  previzBusy.value = true;
-  try {
-    const [width, height] = (props.outputSize ?? '1280x720').split('x').map((v) => Number(v) || 0);
-    const manifest = await api.production.exportPrevizManifest(props.episodeId, {
-      model_profile: props.modelRef,
-      output_size: props.outputSize,
-      fps: 24,
-      width: width || 1280,
-      height: height || 720,
-    });
-    const blob = new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `${props.preview?.group_id ?? 'shot'}-previz.json`;
-    anchor.click();
-    URL.revokeObjectURL(url);
-    toast.success(zh ? '白模清单已导出，可交给 Blender 逐镜预演' : 'Previz manifest exported for Blender');
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : String(error));
-  } finally {
-    previzBusy.value = false;
-  }
-}
+const activePromptTab = ref<'video' | 'previz'>('video');
+const activePromptText = computed(() =>
+  activePromptTab.value === 'previz'
+    ? (props.preview?.previz_prompt ?? '')
+    : (props.preview?.scene_prompt ?? ''),
+);
 // A preview component is reused while the operator moves between groups. Never
 // show the previous group's bound blockout on the newly selected group.
 watch(
@@ -375,6 +330,8 @@ watch(
   () => {
     guideAssetId.value = props.preview?.guide_video_asset_ref ?? '';
     guideError.value = '';
+    activePromptTab.value = 'video';
+    copiedPrompt.value = false;
   },
 );
 
@@ -564,7 +521,7 @@ const reviewError = ref('');
 const reviewNeedsHuman = computed(() => Boolean(reviewResult.value && !reviewResult.value.auto_accepted_take_id));
 
 async function copyPrompt() {
-  const text = props.preview?.scene_prompt ?? '';
+  const text = activePromptText.value;
   if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
@@ -657,6 +614,9 @@ async function runSemanticReview() {
 .lv-ref-role { color: var(--dq-label-tertiary); font-size: var(--film-text-2xs); font-weight: 600; }
 .lv-ref-asset strong { font-size: var(--film-text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lv-ref-asset--audio audio { width: 100%; height: 30px; }
+.lv-prompt-tabs { display: inline-flex; align-self: flex-start; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--film-radius-sm); background: var(--fill-secondary); }
+.lv-prompt-tab { padding: 4px 10px; border: 0; border-radius: calc(var(--film-radius-sm) - 1px); background: transparent; color: var(--dq-label-secondary); font-size: var(--film-text-xs); cursor: pointer; }
+.lv-prompt-tab.is-active { background: var(--panel); color: var(--dq-label-primary); box-shadow: var(--film-shadow-xs); }
 .lv-prompt-hint { margin: 0; color: var(--dq-label-tertiary); font-size: var(--film-text-2xs); line-height: 1.5; }
 .lv-final-prompt { margin: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--film-radius-md); background: var(--panel); font-family: var(--dq-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: var(--film-text-xs); line-height: 1.65; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto; }
 .lv-shot-specs { display: grid; gap: 8px; }
@@ -755,7 +715,4 @@ async function runSemanticReview() {
 .lv-review-result__finding { margin: 0; line-height: 1.55; }
 .lv-review-result__finding[data-severity='blocker'] strong { color: var(--dq-danger); }
 .lv-review-result__finding[data-severity='major'] strong { color: var(--dq-warning, var(--dq-warning)); }
-.lv-ref-entity--frames { grid-column: 1 / -1; align-items: flex-start; }
-.lv-ref-frames { display: flex; gap: 4px; flex: 0 0 auto; }
-.lv-ref-frames img { width: 80px; height: 45px; object-fit: cover; border-radius: var(--film-radius-xs); background: var(--dq-fill-secondary); }
 </style>

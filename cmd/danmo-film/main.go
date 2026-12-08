@@ -11,12 +11,10 @@ import (
 	genadapt "github.com/danmo-ai/danmo-film/core/adapter/gen"
 	httpapi "github.com/danmo-ai/danmo-film/core/adapter/http"
 	llmadapt "github.com/danmo-ai/danmo-film/core/adapter/llm"
-	blenderpreviz "github.com/danmo-ai/danmo-film/core/adapter/previz/blender"
 	"github.com/danmo-ai/danmo-film/core/config"
 	"github.com/danmo-ai/danmo-film/core/port"
 	"github.com/danmo-ai/danmo-film/core/runtimepaths"
 	"github.com/danmo-ai/danmo-film/core/service/jobs"
-	"github.com/danmo-ai/danmo-film/core/service/productionpreviz"
 	"github.com/danmo-ai/danmo-film/core/service/scriptparse"
 	"github.com/danmo-ai/danmo-film/core/store/jsonl"
 	"github.com/danmo-ai/danmo-film/core/store/library"
@@ -70,8 +68,6 @@ func main() {
 	production := scriptparse.NewProductionService(workspace, records, episodes, series, llm, modelCalls)
 	production.Assets = assets
 	production.Jobs = jobStore
-	previzService := &productionpreviz.Service{ProductionService: production}
-	previzRunner := blenderpreviz.Runner{ScriptPath: "scripts/spatial_previz.py"}
 	reconciler := &jobs.Reconciler{
 		Jobs:    jobStore,
 		Calls:   modelCalls,
@@ -85,9 +81,6 @@ func main() {
 		},
 		OwnerID: production.InstanceID,
 		ResumeParse: func(ctx context.Context, job port.Job) error {
-			if job.Kind == port.JobKindPreviz || job.Phase == "previz" {
-				return previzService.ResumePrevizJob(ctx, job, previzRunner)
-			}
 			return production.ResumeBlueprintJob(ctx, job)
 		},
 		IngestGroup: func(ctx context.Context, episodeID, groupID string, provider port.GenerationProvider, store port.AssetStore) (*port.OmniTask, error) {

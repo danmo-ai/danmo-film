@@ -22,7 +22,7 @@ const query = ref('');
 const expanded = ref('');
 const actionBusy = ref(false);
 
-const KIND_IDS: FilmTaskKind[] = ['generation', 'parse', 'previz', 'review'];
+const KIND_IDS: FilmTaskKind[] = ['generation', 'parse', 'review'];
 const STATUS_IDS = ['queued', 'running', 'completed', 'failed', 'cancelled'];
 
 function kindLabel(value: FilmTaskKind) {

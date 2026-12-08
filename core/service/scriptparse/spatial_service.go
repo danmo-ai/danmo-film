@@ -15,7 +15,7 @@ func (s *ProductionService) SceneSpaces(episodeID string) ([]SceneSpace, error) 
 	return append([]SceneSpace(nil), pipe.SceneSpaces...), nil
 }
 
-// UpsertSceneSpace is the human/Blender authoring surface. One location owns
+// UpsertSceneSpace is the human authoring surface. One location owns
 // one geometry. Editing it recompiles every affected spatial shot and reopens
 // the exact content review instead of preserving an old approval.
 func (s *ProductionService) UpsertSceneSpace(episodeID, locationID string, space SceneSpace) error {

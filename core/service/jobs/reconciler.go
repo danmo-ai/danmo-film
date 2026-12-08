@@ -90,8 +90,15 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) {
 // ReconcileJob advances a single job. Safe to call from an SSE completion hook.
 func (r *Reconciler) ReconcileJob(ctx context.Context, job port.Job) {
 	switch job.Kind {
-	case port.JobKindParse, port.JobKindPreviz:
+	case port.JobKindParse:
 		r.reconcileParse(ctx, job)
+		return
+	case "previz":
+		// The local Blender runner was removed. Old queued rows must not fall
+		// through to media reconciliation; close them with an actionable reason.
+		if r.Jobs != nil {
+			_ = r.Jobs.Finish(job.ID, port.JobFailed, "local Blender previz was removed; copy the white-model prompt and upload the rendered clip", nil)
+		}
 		return
 	case port.JobKindVideoGroup:
 		r.reconcileGroup(ctx, job)

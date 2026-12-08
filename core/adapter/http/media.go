@@ -14,11 +14,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	genadapt "github.com/danmo-ai/danmo-film/core/adapter/gen"
-	blenderpreviz "github.com/danmo-ai/danmo-film/core/adapter/previz/blender"
 	"github.com/danmo-ai/danmo-film/core/port"
 	"github.com/danmo-ai/danmo-film/core/service/ingest"
-	"github.com/danmo-ai/danmo-film/core/service/previz"
-	"github.com/danmo-ai/danmo-film/core/service/productionpreviz"
 	"github.com/danmo-ai/danmo-film/core/service/scriptparse"
 	"github.com/danmo-ai/danmo-film/core/store/sqlite"
 )
@@ -36,8 +33,6 @@ func (a *App) registerMedia(r *gin.Engine) {
 	g.POST("/preview-frames/generate", a.productionGeneratePreviewFrame)
 	g.POST("/preview-frames/bind", a.productionBindPreviewFrame)
 	g.POST("/animatic/render", a.productionRenderAnimatic)
-	g.POST("/previz/manifest", a.productionPrevizManifest)
-	g.POST("/previz/render", a.productionRenderPreviz)
 	g.GET("/spaces", a.productionListSceneSpaces)
 	g.PUT("/spaces/:location_id", a.productionUpsertSceneSpace)
 }
@@ -297,7 +292,7 @@ func (a *App) mediaReviewGroup(c *gin.Context) {
 }
 
 // mediaBindGuideVideo binds an uploaded Film video asset as the group's motion
-// reference (e.g. a Blender blockout guiding blocking and pacing).
+// reference (an uploaded white-model clip guiding blocking and pacing).
 func (a *App) mediaBindGuideVideo(c *gin.Context) {
 	var body struct {
 		AssetID string `json:"asset_id"`
@@ -315,69 +310,6 @@ func (a *App) mediaBindGuideVideo(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"bound": true, "group_id": c.Param("group_id"), "asset_id": body.AssetID})
-}
-
-type previzManifestBody struct {
-	mediaCompileBody
-	GroupID string `json:"group_id,omitempty"`
-	FPS     int    `json:"fps"`
-	Width   int    `json:"width"`
-	Height  int    `json:"height"`
-}
-
-// productionPrevizManifest exports the exact approved spatial shots for Blender.
-// No image/video provider is called; the client may save the JSON directly.
-func (a *App) productionPrevizManifest(c *gin.Context) {
-	if !a.requireProductionDeps(c) {
-		return
-	}
-	var body previzManifestBody
-	if err := c.ShouldBindJSON(&body); err != nil {
-		fail(c, http.StatusBadRequest, err)
-		return
-	}
-	opts, err := a.mediaOptions(body.mediaCompileBody)
-	if err != nil {
-		fail(c, http.StatusBadRequest, err)
-		return
-	}
-	if body.FPS == 0 {
-		body.FPS = 24
-	}
-	if body.Width == 0 {
-		body.Width = 1280
-	}
-	if body.Height == 0 {
-		body.Height = 720
-	}
-	pipe, groups, err := a.productionService().PrevizInput(c.Param("episode_id"), opts.Capability)
-	if err != nil {
-		productionFail(c, err)
-		return
-	}
-	if body.GroupID != "" {
-		filtered := make([]scriptparse.ShotGroupPlan, 0, 1)
-		for _, group := range groups {
-			if group.GroupID == body.GroupID {
-				filtered = append(filtered, group)
-			}
-		}
-		if len(filtered) == 0 {
-			productionFail(c, fmt.Errorf("shot group %s is not in the approved previz scope", body.GroupID))
-			return
-		}
-		groups = filtered
-	}
-	manifest, err := previz.Build(pipe, groups, body.FPS, body.Width, body.Height)
-	if err != nil {
-		productionFail(c, err)
-		return
-	}
-	if err := previz.Validate(manifest); err != nil {
-		productionFail(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, manifest)
 }
 
 func (a *App) productionListSceneSpaces(c *gin.Context) {
@@ -406,32 +338,4 @@ func (a *App) productionUpsertSceneSpace(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"saved": true, "space_id": space.SpaceID, "location_id": space.LocationID})
-}
-
-// productionRenderPreviz starts a local Blender job: render → ffprobe → Film
-// assets → guide binding. It never invokes an AI image/video provider.
-func (a *App) productionRenderPreviz(c *gin.Context) {
-	if !a.requireProductionDeps(c) {
-		return
-	}
-	var body previzManifestBody
-	if err := c.ShouldBindJSON(&body); err != nil {
-		fail(c, http.StatusBadRequest, err)
-		return
-	}
-	opts, err := a.mediaOptions(body.mediaCompileBody)
-	if err != nil {
-		fail(c, http.StatusBadRequest, err)
-		return
-	}
-	service := &productionpreviz.Service{ProductionService: a.productionService()}
-	runner := blenderpreviz.Runner{ScriptPath: "scripts/spatial_previz.py"}
-	job, err := service.StartPrevizJob(c.Request.Context(), c.Param("episode_id"), productionpreviz.PrevizJobOptions{
-		ModelProfile: opts.ModelProfile, Capability: opts.Capability, FPS: body.FPS, Width: body.Width, Height: body.Height, GroupID: body.GroupID,
-	}, runner)
-	if err != nil {
-		productionFail(c, err)
-		return
-	}
-	c.JSON(http.StatusAccepted, gin.H{"job_id": job.ID, "status": job.Status})
 }

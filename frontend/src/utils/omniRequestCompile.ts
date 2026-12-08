@@ -389,6 +389,7 @@ export interface MediaGroupPreview {
   control_mode?: 'reference' | 'keyframe' | 'continue_tail' | 'extend_tail';
   status?: string;
   scene_prompt: string;
+  previz_prompt: string;
   generate_audio: boolean;
   needs_audio_track: boolean;
   shot_specs: OmniShotSpec[];
@@ -398,8 +399,6 @@ export interface MediaGroupPreview {
   continuation_video_asset_ref?: string;
   depends_on_group_id?: string;
   guide_video_asset_ref?: string;
-  spatial_floor_plan_asset_ref?: string;
-  spatial_reference_asset_refs?: string[];
   spatial_control_level?: 'L0' | 'L1' | 'L2' | 'L3';
   warnings?: string[];
 }

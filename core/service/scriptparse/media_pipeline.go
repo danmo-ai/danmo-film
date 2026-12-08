@@ -53,14 +53,12 @@ type MediaGroupView struct {
 	Semantic    string   `json:"generation_semantic"`
 	ControlMode string   `json:"control_mode,omitempty"`
 	// DependsOnGroupID is the pixel-continuity upstream group, if any.
-	DependsOnGroupID          string         `json:"depends_on_group_id,omitempty"`
-	GuideVideoAssetRef        string         `json:"guide_video_asset_ref,omitempty"`
-	SpatialFloorPlanAssetRef  string         `json:"spatial_floor_plan_asset_ref,omitempty"`
-	SpatialReferenceAssetRefs []string       `json:"spatial_reference_asset_refs,omitempty"`
-	RequestHash               string         `json:"request_hash"`
-	GroupRef                  map[string]any `json:"group_ref"`
-	PackageRef                map[string]any `json:"package_ref"`
-	Status                    string         `json:"status"`
+	DependsOnGroupID   string         `json:"depends_on_group_id,omitempty"`
+	GuideVideoAssetRef string         `json:"guide_video_asset_ref,omitempty"`
+	RequestHash        string         `json:"request_hash"`
+	GroupRef           map[string]any `json:"group_ref"`
+	PackageRef         map[string]any `json:"package_ref"`
+	Status             string         `json:"status"`
 	// PendingReason means the group's control input does not exist yet.
 	PendingReason             string   `json:"pending_reason,omitempty"`
 	ContinuationFrameAssetRef string   `json:"continuation_frame_asset_ref,omitempty"`
@@ -80,11 +78,10 @@ type MediaGroupPreview struct {
 	ControlMode               string               `json:"control_mode,omitempty"`
 	DependsOnGroupID          string               `json:"depends_on_group_id,omitempty"`
 	GuideVideoAssetRef        string               `json:"guide_video_asset_ref,omitempty"`
-	SpatialFloorPlanAssetRef  string               `json:"spatial_floor_plan_asset_ref,omitempty"`
-	SpatialReferenceAssetRefs []string             `json:"spatial_reference_asset_refs,omitempty"`
 	SpatialControlLevel       string               `json:"spatial_control_level"`
 	Status                    string               `json:"status,omitempty"`
 	ScenePrompt               string               `json:"scene_prompt"`
+	PrevizPrompt              string               `json:"previz_prompt"`
 	GenerateAudio             bool                 `json:"generate_audio"`
 	NeedsAudioTrack           bool                 `json:"needs_audio_track"`
 	ShotSpecs                 []port.OmniShotSpec  `json:"shot_specs"`
@@ -145,7 +142,7 @@ func (s *ProductionService) CompileEpisodeGroups(episodeID string, opts MediaCom
 			views = append(views, MediaGroupView{
 				GroupID: g.GroupID, SceneID: g.SceneID, ShotIDs: g.ShotIDs, DurationSec: g.DurationSec,
 				Semantic: g.ControlSemantic, ControlMode: g.ControlMode, Status: "pending_control_input",
-				DependsOnGroupID: g.DependsOnGroupID, GuideVideoAssetRef: g.GuideVideoAssetRef, SpatialFloorPlanAssetRef: g.SpatialFloorPlanAssetRef, SpatialReferenceAssetRefs: g.SpatialReferenceAssetRefs,
+				DependsOnGroupID: g.DependsOnGroupID, GuideVideoAssetRef: g.GuideVideoAssetRef,
 				PendingReason: g.PendingReason, ContinuationFrameAssetRef: g.ContinuationFrameAssetRef,
 				ContinuationVideoAssetRef: g.ContinuationVideoAssetRef,
 				Warnings:                  []string{g.PendingReason},
@@ -252,8 +249,8 @@ func (s *ProductionService) PreviewEpisodeGroups(episodeID string, opts MediaCom
 				DurationSec: g.DurationSec, Semantic: g.ControlSemantic, ControlMode: g.ControlMode,
 				Status:              "pending_control_input",
 				SpatialControlLevel: opts.Capability.SpatialControlLevel(),
-				DependsOnGroupID:    g.DependsOnGroupID, GuideVideoAssetRef: g.GuideVideoAssetRef, SpatialFloorPlanAssetRef: g.SpatialFloorPlanAssetRef, SpatialReferenceAssetRefs: g.SpatialReferenceAssetRefs,
-				ScenePrompt: input.ScenePrompt, GenerateAudio: generateAudio,
+				DependsOnGroupID:    g.DependsOnGroupID, GuideVideoAssetRef: g.GuideVideoAssetRef,
+				ScenePrompt: input.ScenePrompt, PrevizPrompt: BuildPrevizPrompt(pipe, g, opts.OutputSize), GenerateAudio: generateAudio,
 				NeedsAudioTrack: g.NeedsAudioTrack, References: input.References,
 				PendingReason: g.PendingReason, ContinuationFrameAssetRef: g.ContinuationFrameAssetRef,
 				ContinuationVideoAssetRef: g.ContinuationVideoAssetRef,
@@ -280,8 +277,8 @@ func (s *ProductionService) PreviewEpisodeGroups(episodeID string, opts MediaCom
 			DurationSec: compiled.Request.DurationSec,
 			Semantic:    string(compiled.Request.GenerationSemantic), ControlMode: g.ControlMode,
 			Status: s.shotGroupStatus(agg, g.GroupID), SpatialControlLevel: opts.Capability.SpatialControlLevel(),
-			DependsOnGroupID: g.DependsOnGroupID, GuideVideoAssetRef: g.GuideVideoAssetRef, SpatialFloorPlanAssetRef: g.SpatialFloorPlanAssetRef, SpatialReferenceAssetRefs: g.SpatialReferenceAssetRefs,
-			ScenePrompt: compiled.Request.ScenePrompt, GenerateAudio: compiled.Request.GenerateAudio,
+			DependsOnGroupID: g.DependsOnGroupID, GuideVideoAssetRef: g.GuideVideoAssetRef,
+			ScenePrompt: compiled.Request.ScenePrompt, PrevizPrompt: BuildPrevizPrompt(pipe, g, opts.OutputSize), GenerateAudio: compiled.Request.GenerateAudio,
 			NeedsAudioTrack: g.NeedsAudioTrack, ShotSpecs: compiled.Request.ShotSpecs,
 			References: compiled.Request.References, ContinuationFrameAssetRef: g.ContinuationFrameAssetRef,
 			ContinuationVideoAssetRef: g.ContinuationVideoAssetRef,
@@ -321,14 +318,10 @@ func (s *ProductionService) publishShotGroup(agg *port.ProductionRecord, pipe *S
 		state["shot_reuse_hashes"] = reuseHashes
 		state["depends_on_group_id"] = g.DependsOnGroupID
 		state["guide_video_asset_ref"] = g.GuideVideoAssetRef
-		state["spatial_floor_plan_asset_ref"] = g.SpatialFloorPlanAssetRef
-		state["spatial_reference_asset_refs"] = g.SpatialReferenceAssetRefs
 		state["continuation_source_take_id"] = g.ContinuationSourceTakeID
 		state["production_id"] = agg.ID
 		if status != existing.Status || state["input_manifest_hash"] != existing.State["input_manifest_hash"] ||
-			stateText(state["guide_video_asset_ref"]) != stateText(existing.State["guide_video_asset_ref"]) ||
-			stateText(state["spatial_floor_plan_asset_ref"]) != stateText(existing.State["spatial_floor_plan_asset_ref"]) ||
-			strings.Join(g.SpatialReferenceAssetRefs, "|") != strings.Join(stateStrings(existing.State["spatial_reference_asset_refs"]), "|") {
+			stateText(state["guide_video_asset_ref"]) != stateText(existing.State["guide_video_asset_ref"]) {
 			if fresh, err := s.Records.UpdateAggregate(port.AggShotGroup, existing.ID, status, state); err == nil && fresh != nil {
 				status = fresh.Status
 			}
@@ -337,7 +330,7 @@ func (s *ProductionService) publishShotGroup(agg *port.ProductionRecord, pipe *S
 			GroupID: g.GroupID, SceneID: g.SceneID, ShotIDs: g.ShotIDs, DurationSec: g.DurationSec,
 			Semantic: string(compiled.Request.GenerationSemantic), ControlMode: g.ControlMode,
 			RequestHash: compiled.RequestHash, GroupRef: stateMap(existing.State["group_ref"]),
-			DependsOnGroupID: g.DependsOnGroupID, GuideVideoAssetRef: g.GuideVideoAssetRef, SpatialFloorPlanAssetRef: g.SpatialFloorPlanAssetRef, SpatialReferenceAssetRefs: g.SpatialReferenceAssetRefs,
+			DependsOnGroupID: g.DependsOnGroupID, GuideVideoAssetRef: g.GuideVideoAssetRef,
 			PackageRef: stateMap(existing.State["package_ref"]), Status: status,
 			ContinuationFrameAssetRef: g.ContinuationFrameAssetRef, ContinuationVideoAssetRef: g.ContinuationVideoAssetRef,
 			Warnings: compiled.Warnings,
@@ -415,9 +408,7 @@ func (s *ProductionService) publishShotGroup(agg *port.ProductionRecord, pipe *S
 		"continuation_video_asset_ref": g.ContinuationVideoAssetRef,
 		"guide_video_asset_ref":        g.GuideVideoAssetRef,
 		"shot_reuse_hashes":            reuseHashes, "depends_on_group_id": g.DependsOnGroupID,
-		"continuation_source_take_id":  g.ContinuationSourceTakeID,
-		"spatial_floor_plan_asset_ref": g.SpatialFloorPlanAssetRef,
-		"spatial_reference_asset_refs": g.SpatialReferenceAssetRefs,
+		"continuation_source_take_id": g.ContinuationSourceTakeID,
 	}
 	if err := s.upsertAggregate(port.AggShotGroup, groupID, seriesID, agg.EpisodeID, "locked", state, groupRef); err != nil {
 		return MediaGroupView{}, err
@@ -447,7 +438,7 @@ func (s *ProductionService) publishShotGroup(agg *port.ProductionRecord, pipe *S
 		GroupID: g.GroupID, SceneID: g.SceneID, ShotIDs: g.ShotIDs, DurationSec: g.DurationSec,
 		Semantic: string(compiled.Request.GenerationSemantic), ControlMode: g.ControlMode,
 		RequestHash: compiled.RequestHash, GroupRef: refMap(groupRef), PackageRef: refMap(pkgRef),
-		DependsOnGroupID: g.DependsOnGroupID, GuideVideoAssetRef: g.GuideVideoAssetRef, SpatialFloorPlanAssetRef: g.SpatialFloorPlanAssetRef, SpatialReferenceAssetRefs: g.SpatialReferenceAssetRefs,
+		DependsOnGroupID: g.DependsOnGroupID, GuideVideoAssetRef: g.GuideVideoAssetRef,
 		Status: groupStatus, ContinuationFrameAssetRef: g.ContinuationFrameAssetRef,
 		ContinuationVideoAssetRef: g.ContinuationVideoAssetRef, Warnings: compiled.Warnings,
 	}, nil

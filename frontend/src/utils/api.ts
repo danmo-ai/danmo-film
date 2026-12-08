@@ -2122,16 +2122,6 @@ export const api = {
       return response.data;
     },
 
-    async exportPrevizManifest(episodeId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
-      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/previz/manifest`, body);
-      return response.data;
-    },
-
-    async renderPreviz(episodeId: string, body: Record<string, unknown>): Promise<{ job_id: string; status: string }> {
-      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/previz/render`, body);
-      return response.data;
-    },
-
     /** Bind an uploaded video asset as the group's motion/layout guide. */
     async bindGroupGuideVideo(episodeId: string, groupId: string, assetId: string): Promise<unknown> {
       const response = await client.post(

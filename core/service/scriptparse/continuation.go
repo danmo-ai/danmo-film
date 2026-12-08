@@ -25,10 +25,6 @@ func (s *ProductionService) prepareGroupControls(agg *port.ProductionRecord, pip
 			if guideID := stateText(row.State["guide_video_asset_ref"]); guideID != "" {
 				g.GuideVideoAssetRef = guideID
 			}
-			if planID := stateText(row.State["spatial_floor_plan_asset_ref"]); planID != "" {
-				g.SpatialFloorPlanAssetRef = planID
-			}
-			g.SpatialReferenceAssetRefs = stateStrings(row.State["spatial_reference_asset_refs"])
 		}
 		switch g.ControlMode {
 		case ControlModeReference:
@@ -347,7 +343,7 @@ func (s *ProductionService) invalidatePixelDependents(agg *port.ProductionRecord
 }
 
 // BindGroupGuideVideo binds an existing Film video asset as this group's motion
-// reference (for example a Blender blockout used to guide blocking and pacing).
+// reference (for example an uploaded white-model clip used to guide blocking and pacing).
 func (s *ProductionService) BindGroupGuideVideo(episodeID, groupID, assetID string) error {
 	agg, err := s.Records.GetAggregate(port.AggProductionPipeline, "prod_"+episodeID)
 	if err != nil || agg == nil {

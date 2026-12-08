@@ -38,7 +38,6 @@ const (
 	JobKindAudio      = "audio"
 	JobKindVideoGroup = "video_group"
 	JobKindParse      = "parse"
-	JobKindPreviz     = "previz"
 )
 
 const (
