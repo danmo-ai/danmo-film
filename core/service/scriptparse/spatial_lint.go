@@ -155,3 +155,73 @@ func validateEpisodeDurationFeasible(pipe *ScriptPipeline) error {
 	}
 	return nil
 }
+
+// lintShotSpatialCompile re-compiles every shot's locked spatial intent. A
+// compile violation (unknown gaze/axis reference, wide framing that drops a
+// cast head, ...) is recorded as a repairable blocker bound to the shot's
+// spatial_intent field path, so the draft→review→repair loop fixes it instead
+// of aborting the whole blueprint run. When the intent compiles cleanly the
+// derived geometry is written back so prompts and media see the same spatial.
+func lintShotSpatialCompile(pipe *ScriptPipeline, nextID func() string) []RuleFinding {
+	var out []RuleFinding
+	compiledOK := map[string]bool{}
+	indexOK := map[int]bool{}
+	for i := range pipe.ShotList {
+		sh := &pipe.ShotList[i]
+		if sh.SpatialIntent == nil {
+			continue
+		}
+		path := fmt.Sprintf("shot_list[%d].spatial_intent", i)
+		probe := *sh
+		err := CompileShotSpatial(pipe, &probe)
+		// Take ownership of every open rule finding on this exact path so a
+		// stale NeedsLLM=true duplicate cannot force the LLM patch path, and a
+		// now-compiling shot does not keep a phantom "no geometric plan" blocker.
+		for j := range pipe.RuleFindings {
+			f := &pipe.RuleFindings[j]
+			if f.Source == "rule" && f.FieldPath == path && f.Status != "resolved" && f.Status != "accepted" {
+				f.Status = "resolved"
+			}
+		}
+		if err == nil {
+			compiledOK[sh.ShotID] = true
+			indexOK[i] = true
+		}
+		if err != nil {
+			out = append(out, RuleFinding{
+				FindingID: nextID(), Source: "rule", Severity: "blocker", Action: "fix_value",
+				SceneID:           sh.SceneID,
+				FieldPath:         path,
+				Problem:           fmt.Sprintf("shot %s spatial compile: %v", sh.ShotID, err),
+				RepairInstruction: "只修改本镜 spatial_intent：gaze/axis 参照必须是 SceneSpace 锚点、实体或角色（character:<id>），不得引用道具元素 ID；wide 镜头必须让全部在镜角色头部入画（后退机位或加广角）。不得改动剧情、台词、说话人或叙事机位意图。",
+				NeedsLLM:          false, Stage: StageDirectionScenes,
+			})
+			continue
+		}
+		sh.Spatial = probe.Spatial
+		sh.CameraAngle = probe.CameraAngle
+		sh.CameraMovement = probe.CameraMovement
+		if probe.Blocking != nil {
+			sh.Blocking = probe.Blocking
+		}
+	}
+	// Resolve stale spatial findings whose index shifted across revisions or
+	// whose named shot now compiles; otherwise old blockers gate approval forever.
+	for j := range pipe.RuleFindings {
+		f := &pipe.RuleFindings[j]
+		if f.Source != "rule" || f.Status == "resolved" || f.Status == "accepted" {
+			continue
+		}
+		if idx := indexInPath(f.FieldPath, "shot_list["); idx >= 0 && indexOK[idx] {
+			f.Status = "resolved"
+			continue
+		}
+		for id := range compiledOK {
+			if strings.Contains(f.Problem, "shot "+id+" spatial compile") {
+				f.Status = "resolved"
+				break
+			}
+		}
+	}
+	return out
+}

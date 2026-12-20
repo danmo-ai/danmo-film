@@ -267,6 +267,7 @@ func RepairPreview(ctx context.Context, llm port.LLMProvider, opts RepairPreview
 			if persistCallErr != nil {
 				return
 			}
+			call.RunID = stageRunID
 			_, persistCallErr = callStore.PersistStageCall(pipe, repairStage, stageRunID, call)
 		})
 	}
@@ -297,13 +298,11 @@ func RepairPreview(ctx context.Context, llm port.LLMProvider, opts RepairPreview
 			}
 		}
 	}()
-	if pipe.RuleFindings == nil {
-		LintPipeline(pipe)
-	}
+	LintPipeline(pipe)
 	// 1) Local deterministic fixes first.
 	var llmTargets []RepairTarget
 	for _, t := range selected {
-		if !t.NeedsLLM && t.SuggestedValue != nil {
+		if !t.NeedsLLM {
 			before, after, err := applyLocalTarget(pipe, t)
 			if err != nil {
 				patches = append(patches, RepairPatch{
@@ -352,7 +351,15 @@ func RepairPreview(ctx context.Context, llm port.LLMProvider, opts RepairPreview
 				return nil, fmt.Errorf("persist repair call: %w", persistCallErr)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("repair %s: %w", key, err)
+				// A failing artifact group must not discard repairs already applied
+				// to other groups (notably deterministic local spatial fixes).
+				for _, t := range ts {
+					patches = append(patches, RepairPatch{
+						FindingID: t.FindingID, ArtifactID: t.ArtifactID, FieldPath: t.FieldPath,
+						Action: t.Action, AppliedLocally: false, Note: err.Error(),
+					})
+				}
+				continue
 			}
 			applied := map[string]bool{}
 			for i := range p {
@@ -379,6 +386,23 @@ func RepairPreview(ctx context.Context, llm port.LLMProvider, opts RepairPreview
 	LintPipeline(pipe)
 	pipe.LLMCalls += calls
 	pipe.PendingRepairImpact = repairImpact(selected)
+	anyApplied := false
+	for _, p := range patches {
+		if p.AppliedLocally || p.After != nil {
+			anyApplied = true
+			break
+		}
+	}
+	if !anyApplied {
+		note := "no repairable field could be applied"
+		for _, p := range patches {
+			if p.Note != "" {
+				note = p.Note
+				break
+			}
+		}
+		return nil, fmt.Errorf("%s", note)
+	}
 	repaired = true
 	return &RepairPreviewResult{Patches: patches, ScriptPipeline: pipe, LLMCalls: calls}, nil
 }
@@ -490,6 +514,8 @@ func applyLocalTarget(pipe *ScriptPipeline, t RepairTarget) (before, after any, 
 		return applyEvidenceClamp(pipe, t)
 	case strings.HasPrefix(t.ArtifactID, "SCENE_ANALYSIS_") && strings.Contains(t.FieldPath, "beats["):
 		return applyBeatClamp(pipe, t)
+	case t.Source == "rule" && strings.HasPrefix(t.FieldPath, "shot_list[") && strings.Contains(t.FieldPath, "spatial_intent"):
+		return applySpatialCameraRepair(pipe, t)
 	case strings.HasPrefix(t.ArtifactID, "SHOT_") && strings.Contains(t.FieldPath, "source_beat_ids"):
 		shotID := strings.TrimPrefix(t.ArtifactID, "SHOT_")
 		for i := range pipe.ShotList {
@@ -636,8 +662,10 @@ func repairArtifactGroup(ctx context.Context, llm port.LLMProvider, model string
 	}
 	beforeSnap := artifact
 	paths := make([]string, 0, len(targets))
+	seenPath := map[string]bool{}
 	for _, t := range targets {
-		if p := strings.TrimSpace(t.FieldPath); p != "" {
+		if p := strings.TrimSpace(t.FieldPath); p != "" && !seenPath[p] {
+			seenPath[p] = true
 			paths = append(paths, p)
 		}
 	}
@@ -1153,6 +1181,11 @@ func lookupMergedForKind(patch map[string]any, path, kind string) any {
 // Registry rows are additionally matched by entity id, because a partial patch
 // usually omits the untouched rows and no longer lines up with live array indexes.
 func lookupPatchValue(patch map[string]any, path, kind, entityID string) (any, bool) {
+	// Models often return flat dotted keys ("shot_list[6].spatial_intent") rather
+	// than nested objects; accept the literal key before nested descent.
+	if v, ok := patch[path]; ok {
+		return v, true
+	}
 	if v, ok := lookupPath(patch, path); ok {
 		return v, true
 	}
@@ -1167,6 +1200,13 @@ func lookupPatchValue(patch map[string]any, path, kind, entityID string) (any, b
 		if v, ok := lookupDescend(patch, splitPath(relative)); ok {
 			return v, true
 		}
+	}
+	// The patch may be rooted at a top-level collection (for example the whole
+	// `shot_list`) while the target is one indexed nested field
+	// (`shot_list[6].spatial_intent`). Descend using the ORIGINAL path so the
+	// collection root and index are preserved (stripped/relative forms drop them).
+	if v, ok := lookupDescend(patch, splitPath(path)); ok {
+		return v, true
 	}
 	if leaf := pathLeaf(stripped); leaf != "" && leaf != stripped {
 		if v, ok := lookupPath(patch, leaf); ok {
@@ -1454,4 +1494,68 @@ func normalizeRepairTarget(pipe *ScriptPipeline, t RepairTarget) RepairTarget {
 		t.Problem = firstNonEmpty(strings.TrimSpace(t.RepairInstruction), strings.TrimSpace(t.EvidenceQuote), "审校发现的字段问题")
 	}
 	return t
+}
+
+// applySpatialCameraRepair deterministically fixes direction-layer spatial
+// compile blockers by adjusting ONLY camera station / target / lens: pick a
+// valid SceneSpace camera anchor when the intent names none/unknown, and widen
+// the lens (or choose a farther station) until every cast head fits the frame.
+// Story, dialogue, blocking intent and cast are never touched.
+func applySpatialCameraRepair(pipe *ScriptPipeline, t RepairTarget) (before, after any, err error) {
+	idx := indexInPath(t.FieldPath, "shot_list[")
+	if idx < 0 || idx >= len(pipe.ShotList) {
+		return nil, nil, fmt.Errorf("spatial repair index out of range: %s", t.FieldPath)
+	}
+	sh := &pipe.ShotList[idx]
+	if sh.SpatialIntent == nil {
+		return nil, nil, fmt.Errorf("shot %s has no spatial_intent to repair", sh.ShotID)
+	}
+	space := spaceForShot(pipe, *sh)
+	if space == nil {
+		return nil, nil, fmt.Errorf("shot %s has no SceneSpace", sh.ShotID)
+	}
+	var cams, targets []string
+	for _, a := range space.Anchors {
+		switch {
+		case strings.HasPrefix(a.AnchorID, "cam_"):
+			cams = append(cams, a.AnchorID)
+		case strings.HasPrefix(a.AnchorID, "target_"), strings.HasPrefix(a.AnchorID, "mark_"):
+			targets = append(targets, a.AnchorID)
+		}
+	}
+	if len(cams) == 0 {
+		return nil, nil, fmt.Errorf("space %s has no camera anchor", space.SpaceID)
+	}
+	intent := *sh.SpatialIntent
+	before = intent
+	validStation := func(id string) bool { return id != "" && anchorByID(space, id) != nil }
+	if !validStation(intent.CameraStationID) {
+		intent.CameraStationID = cams[0]
+	}
+	if intent.CameraEndStationID != "" && !validStation(intent.CameraEndStationID) {
+		intent.CameraEndStationID = intent.CameraStationID
+	}
+	if !validStation(intent.CameraTargetID) && len(targets) > 0 {
+		intent.CameraTargetID = targets[0]
+	}
+	lenses := []float64{intent.LensMM, 35, 28, 24, 20, 16, 14}
+	stations := append([]string{intent.CameraStationID}, cams...)
+	for _, station := range stations {
+		for _, lens := range lenses {
+			if lens <= 0 {
+				continue
+			}
+			trial := intent
+			trial.CameraStationID = station
+			trial.LensMM = lens
+			probe := *sh
+			probe.SpatialIntent = &trial
+			if CompileShotSpatial(pipe, &probe) == nil {
+				sh.SpatialIntent = &trial
+				_ = CompileShotSpatial(pipe, sh)
+				return before, trial, nil
+			}
+		}
+	}
+	return nil, nil, fmt.Errorf("shot %s: no station/lens combination frames all cast heads", sh.ShotID)
 }

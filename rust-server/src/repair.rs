@@ -5,7 +5,7 @@ use crate::{
     gate_stages::{compile_spatial, run_direction_gate},
     library::{find_episode, load_latest_pipeline, now_stamp, save_pipeline, write_json},
     llm, logs,
-    paths::workspace_dir,
+    paths::authoring_dir,
     production::{pipeline_response, run_stage_gates},
 };
 
@@ -136,7 +136,7 @@ pub async fn preview(
         }));
     }
     pipe["repair_run_id"] = json!(repair_run_id);
-    let dir = workspace_dir().join("route-t").join("repairs");
+    let dir = authoring_dir().join("repairs");
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     write_json(
         &dir.join(format!("{repair_run_id}.json")),
@@ -159,8 +159,7 @@ pub fn apply(episode_id: &str, repair_run_id: &str) -> Result<Value, String> {
     if repair_run_id.trim().is_empty() {
         return Err("repair_run_id required".into());
     }
-    let path = workspace_dir()
-        .join("route-t")
+    let path = authoring_dir()
         .join("repairs")
         .join(format!("{repair_run_id}.json"));
     let stored = crate::library::read_json(&path)?;

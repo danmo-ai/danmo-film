@@ -838,7 +838,9 @@ func groupSpatialPrompt(pipe *ScriptPipeline, g ShotGroupPlan) string {
 		if sh == nil || sh.Spatial == nil {
 			continue
 		}
-		fmt.Fprintf(&b, "\n- 本镜机位 %s：从%s朝%s拍摄，%s，%dmm。", sh.Spatial.Camera.CameraID, sh.Spatial.Camera.StationName, sh.Spatial.Camera.TargetName, sh.Spatial.Camera.Movement, int(sh.Spatial.Camera.Start.LensMM))
+		fmt.Fprintf(&b, "\n- 本镜机位：从%s朝%s拍摄，%s，%dmm。", sh.Spatial.Camera.StationName, sh.Spatial.Camera.TargetName, sh.Spatial.Camera.Movement, int(sh.Spatial.Camera.Start.LensMM))
+		cam := sh.Spatial.Camera.Start
+		fmt.Fprintf(&b, " 机位=(%.2f,%.2f,%.2f)，目标=(%.2f,%.2f,%.2f)，传感器=%dmm。", cam.Position.X, cam.Position.Y, cam.Position.Z, cam.Target.X, cam.Target.Y, cam.Target.Z, int(cam.SensorWidthMM))
 		if space := spaceByID(pipe, sh.Spatial.SpaceID); space != nil {
 			for _, mark := range sh.Spatial.Entry {
 				if anchor := anchorByID(space, mark.AnchorID); anchor != nil {

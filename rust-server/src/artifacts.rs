@@ -2,14 +2,13 @@
 //! `pipeline.json` keeps the episode index. Loaders assemble the in-memory
 //! pipeline the gates and workbench already read.
 
-use std::{
-    fs,
-    path::Path,
-};
+use std::{fs, path::Path};
 
 use serde_json::{json, Map, Value};
 
-use crate::library::{now_rfc3339, read_json, write_json};
+#[cfg(test)]
+use crate::library::now_rfc3339;
+use crate::library::{read_json, write_json};
 
 const PRODUCT_KEYS: &[&str] = &[
     "story_map",
@@ -50,8 +49,12 @@ const STORY_KEYS: &[&str] = &[
 const SCENE_INDEX_KEYS: &[&str] = &[
     "scene_id",
     "heading",
+    "int_ext",
+    "location_text",
+    "story_time",
     "source_start_line",
     "source_end_line",
+    "source_hash",
     "synopsis",
 ];
 
@@ -61,6 +64,8 @@ const BREAKDOWN_KEYS: &[&str] = &[
     "source_start_line",
     "source_end_line",
     "story_time",
+    "weather",
+    "set_dressing",
     "location_id",
     "location_look_id",
     "space_id",
@@ -111,6 +116,7 @@ const SHOT_KEYS: &[&str] = &[
     "excerpt",
     "dialogue_lines",
     "cast_bindings",
+    "prop_ids",
     "start_visual",
     "end_visual",
     "video_prompt",
@@ -149,6 +155,8 @@ const CHARACTER_KEYS: &[&str] = &[
 const CHARACTER_LOOK_KEYS: &[&str] = &[
     "look_id",
     "character_id",
+    "decision",
+    "existing_look_id",
     "scope",
     "owner_episode_id",
     "label",
@@ -169,6 +177,8 @@ const LOCATION_KEYS: &[&str] = &[
 const LOCATION_LOOK_KEYS: &[&str] = &[
     "look_id",
     "location_id",
+    "decision",
+    "existing_look_id",
     "scope",
     "owner_episode_id",
     "label",
@@ -180,9 +190,12 @@ const LOCATION_LOOK_KEYS: &[&str] = &[
 
 const PROP_KEYS: &[&str] = &[
     "prop_id",
+    "decision",
+    "existing_prop_id",
     "scope",
     "owner_episode_id",
     "name",
+    "body",
     "scene_ids",
     "holder_character_id",
 ];
@@ -229,9 +242,13 @@ pub fn hydrate_episode(
     Ok(pipeline)
 }
 
-pub fn persist_episode(episode_dir: &Path, series_id: &str, pipeline: &Value) -> Result<(), String> {
+pub fn persist_episode(
+    episode_dir: &Path,
+    series_id: &str,
+    pipeline: &Value,
+) -> Result<(), String> {
+    let _ = series_id; // series promotion is an explicit library action, never a parse side effect.
     let index = split_into(episode_dir, &episode_dir.join("entities"), pipeline)?;
-    publish_series_entities(series_id, pipeline)?;
     write_json(&episode_dir.join("pipeline.json"), &index)
 }
 
@@ -335,18 +352,18 @@ fn assemble_into(root: &Path, entity_root: &Path, pipeline: &mut Value) -> Resul
             );
         }
         for (scene_id, analysis) in tree.analyses {
-            let entry = scenes.entry(scene_id.clone()).or_insert_with(|| {
-                json!({"scene_id": scene_id, "breakdown": {}, "analysis": {"beats": []}})
-            });
+            let entry = scenes.entry(scene_id.clone()).or_insert_with(
+                || json!({"scene_id": scene_id, "breakdown": {}, "analysis": {"beats": []}}),
+            );
             entry["analysis"] = analysis;
             if entry["analysis"].get("beats").is_none() {
                 entry["analysis"]["beats"] = json!([]);
             }
         }
         for (scene_id, beat) in tree.beats {
-            let entry = scenes.entry(scene_id.clone()).or_insert_with(|| {
-                json!({"scene_id": scene_id, "breakdown": {}, "analysis": {"beats": []}})
-            });
+            let entry = scenes.entry(scene_id.clone()).or_insert_with(
+                || json!({"scene_id": scene_id, "breakdown": {}, "analysis": {"beats": []}}),
+            );
             if !entry["analysis"].get("beats").is_some_and(Value::is_array) {
                 entry["analysis"]["beats"] = json!([]);
             }
@@ -384,7 +401,10 @@ fn assemble_into(root: &Path, entity_root: &Path, pipeline: &mut Value) -> Resul
     let mut shots = tree.shots;
     if !shots.is_empty() {
         order_shots(&mut shots, obj.get("shot_order"));
-        let breakdown_map = breakdowns.iter().cloned().collect::<std::collections::BTreeMap<_, _>>();
+        let breakdown_map = breakdowns
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeMap<_, _>>();
         enrich_shots(&mut shots, &breakdown_map);
         let packages = shots
             .iter()
@@ -427,7 +447,10 @@ fn write_scene_tree(
             fs::create_dir_all(&scene_dir).map_err(|error| error.to_string())?;
             keep_scenes.push(scene_id.clone());
             if let Some(breakdown) = artifact.get("breakdown") {
-                write_json(&scene_dir.join("breakdown.json"), &breakdown_document(breakdown))?;
+                write_json(
+                    &scene_dir.join("breakdown.json"),
+                    &breakdown_document(breakdown),
+                )?;
             }
             let mut beat_ids = Vec::new();
             if let Some(analysis) = artifact.get("analysis") {
@@ -602,9 +625,9 @@ fn scenes_for_space(
 pub fn shot_artifact_path(shot: &Value) -> String {
     let shot_id = row_id(shot, &["shot_id", "id"]);
     match shot_parent(shot) {
-        Ok((scene_id, beat_id)) => format!(
-            "artifacts/scenes/{scene_id}/beats/{beat_id}/shots/{shot_id}/shot.json"
-        ),
+        Ok((scene_id, beat_id)) => {
+            format!("artifacts/scenes/{scene_id}/beats/{beat_id}/shots/{shot_id}/shot.json")
+        }
         Err(_) => String::new(),
     }
 }
@@ -753,7 +776,10 @@ fn migrate_legacy_artifacts(root: &Path) -> Result<(), String> {
     let packages = read_dir_values(&artifacts.join("generation-packages"))?;
     let scenes_root = artifacts.join("scenes");
     for (scene_id, breakdown) in &breakdowns {
-        write_if_missing(&scenes_root.join(scene_id).join("breakdown.json"), breakdown)?;
+        write_if_missing(
+            &scenes_root.join(scene_id).join("breakdown.json"),
+            breakdown,
+        )?;
     }
     for (scene_id, analysis) in &analyses {
         let mut meta = analysis.clone();
@@ -799,7 +825,8 @@ fn migrate_legacy_artifacts(root: &Path) -> Result<(), String> {
         .map(|(scene_id, _)| json!({"scene_id": scene_id}))
         .collect::<Vec<_>>());
     for space in &spaces {
-        for scene_id in scenes_for_space(space, &breakdown_map, &json!({"scene_index": scene_index}))?
+        for scene_id in
+            scenes_for_space(space, &breakdown_map, &json!({"scene_index": scene_index}))?
         {
             write_if_missing(&scenes_root.join(scene_id).join("space.json"), space)?;
         }
@@ -960,7 +987,12 @@ fn write_registry(entity_root: &Path, registry: Option<&Value>) -> Result<(), St
                             map.entry("location_id").or_insert(json!(location_id));
                         }
                     }
-                    if look.get("body").and_then(Value::as_str).unwrap_or("").is_empty() {
+                    if look
+                        .get("body")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .is_empty()
+                    {
                         if let Some(body) = row.get("body").cloned() {
                             look["body"] = body;
                         }
@@ -1013,98 +1045,6 @@ fn attach_looks(rows: &mut [Value], looks: &[Value], owner_key: &str) {
     }
 }
 
-fn publish_series_entities(series_id: &str, pipeline: &Value) -> Result<(), String> {
-    if series_id.is_empty() {
-        return Ok(());
-    }
-    let Some(registry) = pipeline.get("entity_registry") else {
-        return Ok(());
-    };
-    let base = crate::paths::library_root()
-        .join("series")
-        .join(series_id)
-        .join("entities");
-    publish_kind(
-        &base.join("characters"),
-        "production.character",
-        registry.get("characters"),
-        &["character_id", "id"],
-    )?;
-    publish_kind(
-        &base.join("locations"),
-        "production.location",
-        registry.get("locations"),
-        &["location_id", "id"],
-    )?;
-    publish_kind(
-        &base.join("props"),
-        "production.prop",
-        registry.get("props"),
-        &["prop_id", "element_id", "id"],
-    )?;
-    if let Some(rows) = registry.get("characters").and_then(Value::as_array) {
-        for row in rows {
-            publish_kind(
-                &base.join("character-looks"),
-                "production.character_look",
-                row.get("looks"),
-                &["look_id", "id"],
-            )?;
-        }
-    }
-    if let Some(rows) = registry.get("locations").and_then(Value::as_array) {
-        for row in rows {
-            publish_kind(
-                &base.join("location-looks"),
-                "production.location_look",
-                row.get("looks"),
-                &["look_id", "id"],
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn publish_kind(
-    dir: &Path,
-    kind: &str,
-    rows: Option<&Value>,
-    id_keys: &[&str],
-) -> Result<(), String> {
-    let Some(rows) = rows.and_then(Value::as_array) else {
-        return Ok(());
-    };
-    for row in rows {
-        let id = row_id(row, id_keys);
-        if id.is_empty() {
-            continue;
-        }
-        let scope = row.get("scope").and_then(Value::as_str).unwrap_or("episode");
-        if scope == "series" {
-            continue;
-        }
-        let path = dir.join(format!("{id}.json"));
-        if path.exists() {
-            let existing = read_json(&path)?;
-            let body = existing.get("body").cloned().unwrap_or(existing);
-            if body.get("scope").and_then(Value::as_str) == Some("series") {
-                continue;
-            }
-        }
-        write_json(
-            &path,
-            &json!({
-                "kind": kind,
-                "artifact_id": id,
-                "producer": {},
-                "created_at": now_rfc3339(),
-                "body": series_entity_document(kind, row),
-            }),
-        )?;
-    }
-    Ok(())
-}
-
 fn write_rows(dir: &Path, rows: Option<&Value>, id_keys: &[&str]) -> Result<Vec<String>, String> {
     let mut ids = Vec::new();
     let Some(rows) = rows.and_then(Value::as_array) else {
@@ -1123,7 +1063,7 @@ fn write_rows(dir: &Path, rows: Option<&Value>, id_keys: &[&str]) -> Result<Vec<
             continue;
         }
         let mut stored = row.clone();
-        drop_keys(&mut stored, &[own_id, "owner_episode_id", "id"]);
+        drop_keys(&mut stored, &[own_id, "id"]);
         write_json(&dir.join(format!("{id}.json")), &stored)?;
         ids.push(id);
     }
@@ -1197,7 +1137,10 @@ fn read_dir_values(dir: &Path) -> Result<Vec<Value>, String> {
         .collect())
 }
 
-fn inject_locked_scene_fields(scenes: &mut serde_json::Map<String, Value>, scene_index: Option<&Value>) {
+fn inject_locked_scene_fields(
+    scenes: &mut serde_json::Map<String, Value>,
+    scene_index: Option<&Value>,
+) {
     let locked = scene_index
         .and_then(Value::as_array)
         .map(|rows| {
@@ -1230,14 +1173,19 @@ fn inject_locked_scene_fields(scenes: &mut serde_json::Map<String, Value>, scene
 }
 
 fn unwrap_body(value: Value) -> Value {
-    value.get("body").cloned().unwrap_or(value)
+    let is_legacy_envelope = value.get("kind").is_some()
+        && value.get("artifact_id").is_some()
+        && value.get("body").is_some_and(Value::is_object);
+    if is_legacy_envelope {
+        value.get("body").cloned().unwrap_or(value)
+    } else {
+        value
+    }
 }
 
 fn order_shots(shots: &mut [Value], order: Option<&Value>) {
     let Some(order) = order.and_then(Value::as_array) else {
-        shots.sort_by(|left, right| {
-            row_id(left, &["shot_id"]).cmp(&row_id(right, &["shot_id"]))
-        });
+        shots.sort_by_key(|left| row_id(left, &["shot_id"]));
         return;
     };
     let rank = |shot: &Value| {
@@ -1295,9 +1243,9 @@ pub fn project_storyboard_shots(pipe: &Value, stored: &[Value]) -> Vec<Value> {
         .enumerate()
         .map(|(index, shot)| {
             let shot_id = row_id(shot, &["shot_id", "id"]);
-            let stored_shot = stored.iter().find(|row| {
-                row_id(row, &["id", "shot_id"]) == shot_id
-            });
+            let stored_shot = stored
+                .iter()
+                .find(|row| row_id(row, &["id", "shot_id"]) == shot_id);
             let package = packages
                 .iter()
                 .find(|row| row_id(row, &["shot_id"]) == shot_id);
@@ -1480,16 +1428,14 @@ fn ids_from_rows(rows: Option<&Value>, keys: &[&str]) -> Vec<String> {
         .map(|rows| {
             rows.iter()
                 .filter_map(|row| {
-                    row.as_str()
-                        .map(str::to_string)
-                        .or_else(|| {
-                            let id = row_id(row, keys);
-                            if id.is_empty() {
-                                None
-                            } else {
-                                Some(id)
-                            }
-                        })
+                    row.as_str().map(str::to_string).or_else(|| {
+                        let id = row_id(row, keys);
+                        if id.is_empty() {
+                            None
+                        } else {
+                            Some(id)
+                        }
+                    })
                 })
                 .collect()
         })
@@ -1531,13 +1477,16 @@ fn breakdown_document(breakdown: &Value) -> Value {
     let mut doc = keep_object(breakdown, BREAKDOWN_KEYS);
     drop_keys(
         &mut doc,
-        &["scene_id", "heading", "source_start_line", "source_end_line"],
+        &[
+            "scene_id",
+            "heading",
+            "source_start_line",
+            "source_end_line",
+        ],
     );
     if let Some(rows) = doc.get("dialogue_occurrences").and_then(Value::as_array) {
-        doc["dialogue_occurrences"] = json!(rows
-            .iter()
-            .map(occurrence_document)
-            .collect::<Vec<_>>());
+        doc["dialogue_occurrences"] =
+            json!(rows.iter().map(occurrence_document).collect::<Vec<_>>());
     }
     if let Some(rows) = doc.get("action_occurrences").and_then(Value::as_array) {
         doc["action_occurrences"] = json!(rows
@@ -1609,7 +1558,17 @@ fn space_document(space: &Value) -> Value {
     if let Some(rows) = doc.get("anchors").and_then(Value::as_array) {
         doc["anchors"] = json!(rows
             .iter()
-            .map(|row| keep_object(row, &["anchor_id", "kind", "name", "position"]))
+            .map(|row| keep_object(
+                row,
+                &[
+                    "anchor_id",
+                    "kind",
+                    "name",
+                    "character_id",
+                    "prop_id",
+                    "position"
+                ]
+            ))
             .collect::<Vec<_>>());
     }
     doc
@@ -1643,8 +1602,14 @@ fn shot_document(
                     .map(|id| id.is_empty())
                     .unwrap_or(true);
                 if missing_look {
-                    let character_id = binding.get("character_id").and_then(Value::as_str).unwrap_or("");
-                    if let Some(index) = package_chars.iter().position(|id| id.as_str() == Some(character_id)) {
+                    let character_id = binding
+                        .get("character_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if let Some(index) = package_chars
+                        .iter()
+                        .position(|id| id.as_str() == Some(character_id))
+                    {
                         if let Some(look) = package_looks.get(index) {
                             binding["look_id"] = look.clone();
                         }
@@ -1741,18 +1706,32 @@ fn dialogue_lines_for_store(
         .unwrap_or_default();
     ids.iter()
         .filter_map(|id| {
-            occurrences.iter().find(|row| {
-                row.get("occurrence_id").and_then(Value::as_str) == Some(id.as_str())
-            })
+            occurrences
+                .iter()
+                .find(|row| row.get("occurrence_id").and_then(Value::as_str) == Some(id.as_str()))
         })
         .map(dialogue_line_document)
         .collect()
 }
 
 fn dialogue_line_document(line: &Value) -> Value {
-    let mut row = keep_object(line, &["speaker_id", "text", "visibility"]);
-    if row.get("visibility").is_none() {
-        row["visibility"] = json!("on_camera");
+    let mut row = keep_object(line, &["kind", "speaker_id", "text", "visibility"]);
+    let kind = row
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("dialogue");
+    if kind == "voiceover" {
+        if let Some(map) = row.as_object_mut() {
+            map.remove("speaker_id");
+        }
+        if row.get("visibility").is_none() {
+            row["visibility"] = json!("off_camera");
+        }
+    } else {
+        row["kind"] = json!("dialogue");
+        if row.get("visibility").is_none() {
+            row["visibility"] = json!("on_camera");
+        }
     }
     row
 }
@@ -1780,6 +1759,8 @@ fn package_from_shot(shot: &Value) -> Value {
         "package_id": format!("GP_{shot_id}"),
         "shot_id": shot_id,
         "scene_id": shot.get("scene_id").cloned().unwrap_or(json!("")),
+        "location_id": shot.get("location_id").cloned().unwrap_or(json!("")),
+        "location_look_id": shot.get("location_look_id").cloned().unwrap_or(json!("")),
         "start_visual": shot.get("start_visual").cloned().unwrap_or(json!("")),
         "end_visual": shot.get("end_visual").cloned().unwrap_or(json!("")),
         "video_prompt": shot.get("video_prompt").cloned().unwrap_or(json!("")),
@@ -1861,7 +1842,10 @@ fn dialogue_occurrence_ids(
     shot: &Value,
     breakdowns: &std::collections::BTreeMap<String, Value>,
 ) -> Vec<String> {
-    if let Some(ids) = shot.get("dialogue_occurrence_ids").and_then(Value::as_array) {
+    if let Some(ids) = shot
+        .get("dialogue_occurrence_ids")
+        .and_then(Value::as_array)
+    {
         let ids = ids
             .iter()
             .filter_map(Value::as_str)
@@ -1936,15 +1920,23 @@ fn enrich_shots(shots: &mut [Value], breakdowns: &std::collections::BTreeMap<Str
                 .iter()
                 .map(|line| {
                     let mut row = line.clone();
-                    if row.get("speaker_name").and_then(Value::as_str).unwrap_or("").is_empty() {
+                    if row
+                        .get("speaker_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .is_empty()
+                    {
                         let text = line.get("text").and_then(Value::as_str).unwrap_or("");
-                        if let Some(found) = occurrences.iter().find(|item| {
-                            item.get("text").and_then(Value::as_str) == Some(text)
-                        }) {
+                        if let Some(found) = occurrences
+                            .iter()
+                            .find(|item| item.get("text").and_then(Value::as_str) == Some(text))
+                        {
                             if let Some(name) = found.get("speaker_name") {
                                 row["speaker_name"] = name.clone();
                             }
-                            if row.get("speaker_id").is_none() {
+                            let voiceover =
+                                row.get("kind").and_then(Value::as_str) == Some("voiceover");
+                            if !voiceover && row.get("speaker_id").is_none() {
                                 if let Some(speaker) = found.get("speaker_id") {
                                     row["speaker_id"] = speaker.clone();
                                 }
@@ -1970,6 +1962,13 @@ fn enrich_shots(shots: &mut [Value], breakdowns: &std::collections::BTreeMap<Str
             None
         };
         if let Some(map) = shot.as_object_mut() {
+            if let Some(breakdown) = breakdowns.get(&scene_id) {
+                for key in ["location_id", "location_look_id"] {
+                    if let Some(value) = breakdown.get(key) {
+                        map.insert(key.into(), value.clone());
+                    }
+                }
+            }
             map.insert("dialogue_occurrence_ids".into(), json!(ids));
             if !lines.is_empty() {
                 map.insert("dialogue_lines".into(), json!(lines));
@@ -2053,17 +2052,6 @@ fn location_look_document(row: &Value) -> Value {
     keep_object(row, LOCATION_LOOK_KEYS)
 }
 
-fn series_entity_document(kind: &str, row: &Value) -> Value {
-    match kind {
-        "production.character" => story_character(row),
-        "production.character_look" => character_look_document(row),
-        "production.location" => story_location(row),
-        "production.location_look" => location_look_document(row),
-        "production.prop" => prop_document(row),
-        _ => row.clone(),
-    }
-}
-
 /// Episode state keeps shot media status. Shot products live in artifact files.
 pub fn episode_media_shots(shots: &[Value]) -> Vec<Value> {
     shots
@@ -2111,7 +2099,7 @@ mod tests {
             "scene_artifacts": {
                 "S001": {
                     "scene_id": "S001",
-                    "breakdown": {"scene_id": "S001", "heading": "内景"},
+                    "breakdown": {"scene_id": "S001", "heading": "内景", "location_id": "loc_1", "location_look_id": "llk_1"},
                     "analysis": {
                         "scene_id": "S001",
                         "dramatic_function": "hook",
@@ -2130,10 +2118,11 @@ mod tests {
                     "character_id": "char_a",
                     "name": "甲",
                     "scope": "episode",
+                    "owner_episode_id": "ep_1",
                     "looks": [{"look_id": "look_a", "label": "默认"}]
                 }],
                 "locations": [{"location_id": "loc_1", "name": "房间", "scope": "episode"}],
-                "props": [{"element_id": "S001_E01", "name": "钥匙", "scope": "episode"}]
+                "props": [{"element_id": "S001_E01", "name": "钥匙", "body": "旧铜钥匙", "decision": "create", "scope": "episode", "owner_episode_id": "ep_1"}]
             }
         });
         write_workspace(&root, &pipeline).expect("write");
@@ -2147,6 +2136,9 @@ mod tests {
         assert!(!root.join("artifacts/shots").exists());
         assert!(!root.join("artifacts/scene-breakdowns").exists());
         assert!(root.join("entities/characters/char_a.json").exists());
+        let stored_character =
+            read_json(&root.join("entities/characters/char_a.json")).expect("character");
+        assert_eq!(stored_character["owner_episode_id"], "ep_1");
         assert!(root.join("entities/character-looks/look_a.json").exists());
         let index = read_json(&root.join("pipeline.json")).expect("index");
         assert!(index.get("shot_list").is_none());
@@ -2168,10 +2160,9 @@ mod tests {
         assert_eq!(story["logline"], "钥匙");
         assert!(story.get("story_map").is_none());
         assert!(story.get("global_beats").is_none());
-        let shot = read_json(
-            &root.join("artifacts/scenes/S001/beats/S001_B01/shots/S001_SH01/shot.json"),
-        )
-        .expect("shot");
+        let shot =
+            read_json(&root.join("artifacts/scenes/S001/beats/S001_B01/shots/S001_SH01/shot.json"))
+                .expect("shot");
         assert!(shot.get("execution_ir").is_none());
         assert!(shot.get("scene_id").is_none());
         assert!(shot.get("shot_id").is_none());
@@ -2179,7 +2170,12 @@ mod tests {
         assert!(shot.get("source_beat_ids").is_none());
         assert_eq!(assembled["shot_list"][1]["scene_id"], "S001");
         assert_eq!(assembled["shot_list"][1]["source_beat_ids"][0], "S001_B01");
+        assert_eq!(assembled["shot_list"][1]["location_id"], "loc_1");
+        assert_eq!(assembled["shot_list"][1]["location_look_id"], "llk_1");
         let prop = read_json(&root.join("entities/props/S001_E01.json")).expect("prop");
+        assert_eq!(prop["owner_episode_id"], "ep_1");
+        assert_eq!(prop["body"], "旧铜钥匙");
+        assert_eq!(prop["decision"], "create");
         assert!(prop.get("prop_id").is_none());
         assert!(prop.get("element_id").is_none());
         assert_eq!(
@@ -2213,6 +2209,16 @@ mod tests {
                 "scene_id": "S001",
                 "source_beat_ids": ["S001_B01"],
                 "shot_size": "wide",
+                "dialogue_lines": [{
+                    "speaker_id": "char_a",
+                    "text": "钥匙",
+                    "visibility": "on_camera"
+                }, {
+                    "kind": "voiceover",
+                    "text": "后来。",
+                    "visibility": "off_camera"
+                }],
+                "prop_ids": ["S001_E01"],
                 "execution_ir": {"drop": true},
                 "visual_action": "旧画面"
             }],
@@ -2228,12 +2234,15 @@ mod tests {
         let index = read_json(&root.join("pipeline.json")).expect("index");
         assert!(index.get("rule_findings").is_none());
         assert_eq!(index["scene_index"][0]["scene_id"], "S001");
-        let shot = read_json(
-            &root.join("artifacts/scenes/S001/beats/S001_B01/shots/S001_SH01/shot.json"),
-        )
-        .expect("shot");
+        let shot =
+            read_json(&root.join("artifacts/scenes/S001/beats/S001_B01/shots/S001_SH01/shot.json"))
+                .expect("shot");
         assert_eq!(shot["shot_size"], "wide");
         assert_eq!(shot["video_prompt"], "固定机位");
+        assert_eq!(shot["dialogue_lines"][0]["kind"], "dialogue");
+        assert_eq!(shot["dialogue_lines"][1]["kind"], "voiceover");
+        assert!(shot["dialogue_lines"][1].get("speaker_id").is_none());
+        assert_eq!(shot["prop_ids"][0], "S001_E01");
         assert!(shot.get("execution_ir").is_none());
         assert!(shot.get("visual_action").is_none());
         assert!(shot.get("keyframe_prompt").is_none());
@@ -2258,6 +2267,7 @@ mod tests {
                 "duration_sec": 9,
                 "dialogue_lines": [{"speaker_name": "刘明", "text": "假基站！"}],
                 "cast_bindings": [{"character_id": "char_liuming", "look_id": "look_liuming_default"}],
+                "prop_ids": ["prp_case"],
                 "spatial_intent": {"space_id": "sp_loc_command_center"},
                 "control_mode": "reference",
                 "video_prompt": "固定过肩中景",
@@ -2293,7 +2303,11 @@ mod tests {
         );
         assert_eq!(rows[0]["video_prompt"], "固定过肩中景");
         assert_eq!(rows[0]["dialogue_lines"][0]["text"], "假基站！");
-        assert_eq!(rows[0]["spatial_intent"]["space_id"], "sp_loc_command_center");
+        assert_eq!(rows[0]["prop_ids"][0], "prp_case");
+        assert_eq!(
+            rows[0]["spatial_intent"]["space_id"],
+            "sp_loc_command_center"
+        );
         assert_eq!(rows[0]["cast_looks"][0]["look_id"], "look_liuming_default");
         assert_eq!(rows[0]["segment_asset_id"], "fas_keep");
     }
@@ -2348,10 +2362,9 @@ mod tests {
             .join("artifacts/scenes/S001/beats/S001_B01/shots/S001_SH01/package.json")
             .exists());
         assert!(!root.join("artifacts/shots").exists());
-        let shot = read_json(
-            &root.join("artifacts/scenes/S001/beats/S001_B01/shots/S001_SH01/shot.json"),
-        )
-        .expect("shot");
+        let shot =
+            read_json(&root.join("artifacts/scenes/S001/beats/S001_B01/shots/S001_SH01/shot.json"))
+                .expect("shot");
         assert!(shot.get("scene_id").is_none());
         assert!(shot.get("source_beat_ids").is_none());
         let _ = fs::remove_dir_all(root);

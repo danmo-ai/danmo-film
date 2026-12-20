@@ -169,6 +169,11 @@ func (a *App) syncEpisodeProjection(episodeID string, pipe *scriptparse.ScriptPi
 	if strings.TrimSpace(episodeID) == "" || a.Episodes == nil {
 		return fmt.Errorf("episode_id required")
 	}
+	// One implementation lives in the service so the blueprint job can persist
+	// the workbench projection without an HTTP round-trip.
+	if pipe != nil {
+		return a.productionService().SyncEpisodeProjection(episodeID)
+	}
 	episode, err := a.Episodes.Get(episodeID)
 	if err != nil || episode == nil {
 		return fmt.Errorf("long video episode not found")

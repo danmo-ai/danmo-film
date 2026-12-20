@@ -25,7 +25,9 @@ entities/
 
 一场一个 `scenes/{{scene_id}}/`。节拍放在该场的 `beats/` 下。镜头放在它覆盖的节拍目录下。覆盖多个节拍的镜头放在第一个节拍目录下，并写完整的 `source_beat_ids`。只覆盖一个节拍时不写 `source_beat_ids`。
 
-本集新建实体写在本集 `entities/`，`scope` 为 `episode`。复用 catalog 时继承原 scope。
+本集新建实体写在本集 `entities/`，`scope` 为 `episode`，`owner_episode_id` 由 server 注入。复用 catalog 时继承原 scope 和原 owner；只有人工“提升到全剧”能通过 server 事务写入 series 主档和造型；本集 registry 同步为同 ID 的 `reuse` 引用。新集只读取 series 主档和本集实体，不扫描其他集的私有目录。解析保存不得把 episode 实体复制成 series 实体。
+
+`pipeline.json` 是本集索引，不是模型产物。server 写入 `schema_version`、`contract_version`、`script_id`、`source_hash`、`target_duration_sec`、`scene_index` 和 `shot_order`。`scene_index` 每项包含 `scene_id`、`heading`、`source_start_line`、`source_end_line`、`source_hash`；场界和原文行号锁定，故事 turn 不得改写。
 
 ## 故事
 
@@ -57,6 +59,8 @@ template_version: t1
 path: artifacts/scenes/{{scene_id}}/breakdown.json
 scaffold:
   story_time: "{{story_time}}"
+  weather: "{{optional}}"
+  set_dressing: "{{optional}}"
   location_id: "{{location_id}}"
   location_look_id: "{{optional}}"
   space_id: "{{optional}}"
@@ -70,13 +74,13 @@ scaffold:
       visibility: on_camera
   action_occurrences:
     - occurrence_id: "{{occurrence_id}}"
-      character_id: "{{chr_id}}"
+      character_id: "{{optional}}"
       text: "{{verbatim_action}}"
       source_start_line: "{{source_start_line}}"
       source_end_line: "{{source_end_line}}"
 ```
 
-对白和动作 `text` 逐字来自对应原文行。本场原文行要被拆解覆盖。`visibility` 取 `on_camera` 或 `off_camera`。
+对白和动作 `text` 逐字来自对应 occurrence 行。除由 `scene_index` 持有的场头行外，本场其余非空原文行必须被 occurrence 行区间完整覆盖。`speaker_id` / `character_id` 必须命中本集可见 registry。`visibility` 取 `on_camera` 或 `off_camera`。
 
 ### `artifacts/scenes/{{scene_id}}/analysis.json`
 
@@ -127,7 +131,7 @@ scaffold:
   visual_identity: "{{optional}}"
 ```
 
-`decision` 取 `create` 或 `reuse`。`reuse` 时 `existing_character_id` 必须命中 catalog。`identity_baseline` 只写稳定身份。`visual_identity` 只写稳定外形。
+`decision` 取 `create` 或 `reuse`。`reuse` 时 `existing_character_id` 必须命中 catalog。`identity_baseline` 只写稳定身份。`visual_identity` 只写稳定外形，用一段叙述，不写关键词列表。
 
 ### `entities/character-looks/{{clk_id}}.json`
 
@@ -137,12 +141,16 @@ template_version: t1
 path: entities/character-looks/{{clk_id}}.json
 scaffold:
   character_id: "{{chr_id}}"
+  decision: "{{decision}}"
+  existing_look_id: "{{optional}}"
   scope: episode
   label: "{{label}}"
   wardrobe: "{{optional}}"
   hair: "{{optional}}"
   accessories: "{{optional}}"
 ```
+
+只写这一造型相对角色 `visual_identity` 的变化。`decision` 取 `create` 或 `reuse`；复用时 `existing_look_id` 必须命中该角色的 catalog 造型，并继承其 scope。
 
 ### `entities/locations/{{loc_id}}.json`
 
@@ -159,7 +167,7 @@ scaffold:
 
 ### `entities/location-looks/{{llk_id}}.json`
 
-地点外形、气氛和光线写在造型文件里。
+地点外形、气氛和光线写在造型文件里。`body` 用一段叙述写稳定外形，不写关键词列表。
 
 ```yaml
 template_id: film.story.location_look
@@ -167,6 +175,8 @@ template_version: t1
 path: entities/location-looks/{{llk_id}}.json
 scaffold:
   location_id: "{{loc_id}}"
+  decision: "{{decision}}"
+  existing_look_id: "{{optional}}"
   scope: episode
   label: "{{label}}"
   body: "{{optional}}"
@@ -182,17 +192,20 @@ template_id: film.story.prop
 template_version: t1
 path: entities/props/{{prp_id}}.json
 scaffold:
+  decision: "{{decision}}"
+  existing_prop_id: "{{optional}}"
   scope: episode
   name: "{{name}}"
+  body: "{{optional}}"
   scene_ids: []
   holder_character_id: "{{optional}}"
 ```
 
-道具按名称匹配 catalog。
+`decision` 取 `create` 或 `reuse`。道具按名称匹配 catalog；复用时 `existing_prop_id` 必须命中 catalog 并继承原 scope。`body` 只用一段叙述写可指认该道具的稳定外形，不写当前位置、临时状态或持有人。持有人属于场/镜头状态；`holder_character_id` 仅用于全剧稳定的专属持有关系。
 
 ### `artifacts/scenes/{{scene_id}}/space.json`
 
-米制，Z-up。`position` 是底面中心。
+米制，Z-up。`position` 是底面中心。每场必须有 SceneSpace、至少一个 `camera_station` 和 `camera_target`；`cast_present` 中每个角色必须有显式绑定 `character_id` 的 `character_mark`。固定道具用 `prop_id` 连接共享 registry。
 
 ```yaml
 template_id: film.story.scene_space
@@ -212,6 +225,8 @@ scaffold:
   anchors:
     - anchor_id: "{{anchor_id}}"
       kind: "{{camera_station|camera_target|character_mark}}"
+      character_id: "{{optional}}"
+      prop_id: "{{optional}}"
       position: {x: 0, y: 0, z: 0}
 ```
 
@@ -219,7 +234,7 @@ scaffold:
 
 ### `artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.json`
 
-只选择已有 SceneSpace 锚点。本镜对白、出场角色和造型、起始画面、结束画面、视频提示、声音提示都写在这个镜头文件里。一个镜头一个连续机位。
+只选择已有 SceneSpace 锚点。本镜发声、出场角色和造型、本镜道具、起始画面、结束画面、视频提示、声音提示都写在这个镜头文件里。一个镜头一个连续机位。`start_visual`、`end_visual` 和 `video_prompt` 用连贯叙述写目标画面，点名 `cast_bindings` 里的角色和造型。外貌以角色和造型文件为准，提示词不重复堆外形，也不写修改指令。
 
 ```yaml
 template_id: film.direction.shot
@@ -233,9 +248,21 @@ scaffold:
     space_id: "{{space_id}}"
     camera_station_id: "{{anchor_id}}"
     camera_target_id: "{{anchor_id}}"
+    camera_end_station_id: "{{optional}}"
+    lens_mm: 35
+    aspect_ratio: 0.5625
     axis_from_ref: "{{optional}}"
     axis_to_ref: "{{optional}}"
-    entry_marks: []
+    entry_marks:
+      - character_id: "{{chr_id}}"
+        anchor_id: "{{anchor_id}}"
+        gaze_ref: "{{optional}}"
+        hand_props: []
+    exit_marks:
+      - character_id: "{{chr_id}}"
+        anchor_id: "{{anchor_id}}"
+        gaze_ref: "{{optional}}"
+        hand_props: []
     enters: []
     exits: []
   transition_in:
@@ -246,12 +273,14 @@ scaffold:
   source_end_line: "{{source_end_line}}"
   excerpt: "{{excerpt}}"
   dialogue_lines:
-    - speaker_id: "{{chr_id}}"
+    - kind: dialogue
+      speaker_id: "{{chr_id}}"
       text: "{{verbatim_dialogue}}"
       visibility: on_camera
   cast_bindings:
     - character_id: "{{chr_id}}"
       look_id: "{{clk_id}}"
+  prop_ids: []
   start_visual: "{{start_visual}}"
   end_visual: "{{end_visual}}"
   video_prompt: "{{video_prompt}}"
@@ -259,4 +288,6 @@ scaffold:
   negative_prompt: "{{optional}}"
 ```
 
-`excerpt` 和 `dialogue_lines.text` 必须能在 `source_start_line` 到 `source_end_line` 的原文里对上。`control_mode` 取 `reference` 或 `keyframe`。`transition_in.kind` 取 `hard_cut`、`cut_on_action`、`match_cut`、`insert`、`dissolve`、`fade`、`sound_bridge`。`continuity` 取 `narrative`、`pixel_frame`、`pixel_video`。
+`shot_size` 只取 `wide`、`medium`、`close`、`insert`、`empty`。`entry_marks` / `exit_marks` 分别描述镜头两端的真实位置；未写 `exit_marks` 时由 server 继承入口。`enters` / `exits` 的元素为出场或离场角色的 `character_id` 字符串。`camera_end_station_id` 缺省时为固定机位。
+
+`excerpt` 只作原文追溯，不进入配音和口型。`dialogue_lines` 按说话先后排列。`kind` 取 `dialogue` 或 `voiceover`。`dialogue` 必须写 `speaker_id`。`voiceover` 不写 `speaker_id`。`text` 必须能在 `source_start_line` 到 `source_end_line` 的原文里对上。`visibility` 取 `on_camera` 或 `off_camera`。`prop_ids` 只列本镜画面或手中出现的道具。`control_mode` 取 `reference` 或 `keyframe`。`transition_in.kind` 取 `hard_cut`、`cut_on_action`、`match_cut`、`insert`、`dissolve`、`fade`、`sound_bridge`。`continuity` 取 `narrative`、`pixel_frame`、`pixel_video`。

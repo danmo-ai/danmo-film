@@ -1,5 +1,25 @@
 # film-direction
 
-Author shot intent from the story bundle after the server story gate has passed. Use `template.list` and write each candidate to its template path: one shot at `artifacts/scenes/<scene_id>/beats/<beat_id>/shots/<shot_id>/shot.json`. Place the shot under the beat it covers. Write `source_beat_ids` only when the shot covers more than that beat. Select only existing SceneSpace anchors. Write this shot's spoken lines in `dialogue_lines`, with `speaker_id` and verbatim `text`. Write `cast_bindings` with `character_id` and `look_id`. Write `start_visual`, `end_visual`, `video_prompt`, `audio_prompt`, and `negative_prompt` on the same shot file. Run `compile.spatial`, then `gate.direction`. Do not rewrite story canon. Do not approve the blueprint.
+Direct in three separate turns: shot intent, execution, then review. Never rewrite story canon or approve the blueprint.
 
-A later direction review turn uses the review rules in that turn's goal. Repair shot production fields against those rules, then run `compile.spatial` and `gate.direction` again.
+## Shot intent turn
+
+- Read `script.txt`, `catalog.json`, story artifacts and `template.list`.
+- Write each shot at `artifacts/scenes/<scene_id>/beats/<beat_id>/shots/<shot_id>/shot.json`. Put a multi-beat shot under its first beat and write all `source_beat_ids`; omit that field for a single-beat shot because its directory supplies it.
+- Cover every assigned beat. One shot is one continuous take and never crosses a scene.
+- Own shot size/function, duration, source span/excerpt, ordered `dialogue_lines`, `cast_bindings`, `prop_ids`, `spatial_intent` and `transition_in`.
+- `kind` is explicit: `dialogue` has a registry `speaker_id`; `voiceover` has no `speaker_id`. Spoken text is verbatim inside the shot source span; `excerpt` is trace only.
+- Select existing SceneSpace anchors. Bind every visible cast member to a look and give them entry/exit character marks. Pixel continuity needs written motivation.
+- Do not write visual/audio execution prompts in this pass.
+- Run `compile.spatial`, then `gate.direction` with `phase=intent`; repair blockers inside the turn.
+
+## Execution turn
+
+- Call `compile.spatial` and read its locked shot table. Shot ids, coverage, dialogue, cast/props, duration, spatial intent and transitions are read-only.
+- Write `start_visual`, `end_visual`, `video_prompt`, `audio_prompt` and optional `negative_prompt` on the same shot file.
+- Use coherent target-picture narration, name the bound characters/looks, and keep appearance definitions in entity files. Performance, lighting, motion and sound must agree with the compiled camera and blocking.
+- Run `gate.direction` with `phase=execution`; repair execution fields only.
+
+## Review turn
+
+Apply the review rules in the goal, repair allowed production fields, then run `compile.spatial` and `gate.direction` again. Respect the turn's writable scene list during incremental reparse.

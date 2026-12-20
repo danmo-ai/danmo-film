@@ -2,6 +2,7 @@ package scriptparse
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -35,10 +36,19 @@ func (s *ProductionService) ReparseProduction(ctx context.Context, episodeID str
 func (s *ProductionService) reparseProduction(ctx context.Context, episodeID string, opts ReparseOptions, on StageProgressFn) (*ProductionSnapshot, error) {
 	agg, pipe, err := s.loadRun(episodeID)
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, ErrPipelineSchemaUnsupported) {
+			return nil, err
+		}
+		// Legacy schema: there is nothing trustworthy to preserve. Rebuild from
+		// the locked script instead of refusing the reparse that would upgrade it.
+		agg, err = s.Records.GetAggregate(port.AggProductionPipeline, "prod_"+episodeID)
+		if err != nil || agg == nil {
+			return nil, fmt.Errorf("episode %s has no production", episodeID)
+		}
+		pipe = nil
 	}
 	var roster ExistingRoster
-	if opts.PreserveCharacters && pipe.EntityRegistry != nil {
+	if opts.PreserveCharacters && pipe != nil && pipe.EntityRegistry != nil {
 		for _, c := range pipe.EntityRegistry.Characters {
 			row := ExistingCharacter{ID: c.CharacterID, Scope: firstNonEmpty(c.Scope, ScopeEpisode), Name: c.Name, Aliases: c.Aliases, VisualIdentity: c.VisualIdentity, IdentityBaseline: c.IdentityBaseline}
 			for _, l := range c.Looks {
@@ -47,7 +57,7 @@ func (s *ProductionService) reparseProduction(ctx context.Context, episodeID str
 			roster.Characters = append(roster.Characters, row)
 		}
 	}
-	if opts.PreserveScenes && pipe.EntityRegistry != nil {
+	if opts.PreserveScenes && pipe != nil && pipe.EntityRegistry != nil {
 		for _, l := range pipe.EntityRegistry.Locations {
 			row := ExistingScene{ID: l.LocationID, Scope: firstNonEmpty(l.Scope, ScopeEpisode), Name: l.Name}
 			for _, lk := range l.Looks {
@@ -56,7 +66,7 @@ func (s *ProductionService) reparseProduction(ctx context.Context, episodeID str
 			roster.Scenes = append(roster.Scenes, row)
 		}
 	}
-	if opts.PreserveProps && pipe.EntityRegistry != nil {
+	if opts.PreserveProps && pipe != nil && pipe.EntityRegistry != nil {
 		for _, p := range pipe.EntityRegistry.Props {
 			roster.Props = append(roster.Props, ExistingProp{ID: p.ElementID, Scope: firstNonEmpty(p.Scope, ScopeEpisode), Name: p.Name, Description: p.Description, Category: p.Category})
 		}
@@ -64,12 +74,20 @@ func (s *ProductionService) reparseProduction(ctx context.Context, episodeID str
 	if err := s.clearProductionPlan(agg); err != nil {
 		return nil, err
 	}
-	if !opts.PreserveScript && opts.ScriptText != "" && pipe.SourceDocument != nil && opts.ScriptText != pipe.SourceDocument.Text {
-		fresh, err := Preprocess(opts.ScriptText, pipe.Title)
+	if !opts.PreserveScript && opts.ScriptText != "" && (pipe == nil || pipe.SourceDocument == nil || opts.ScriptText != pipe.SourceDocument.Text) {
+		title := ""
+		if pipe != nil {
+			title = pipe.Title
+		}
+		fresh, err := Preprocess(opts.ScriptText, title)
 		if err != nil {
 			return nil, err
 		}
-		fresh.Locale = NormalizeLocale(firstNonEmpty(opts.Locale, pipe.Locale))
+		locale := opts.Locale
+		if locale == "" && pipe != nil {
+			locale = pipe.Locale
+		}
+		fresh.Locale = NormalizeLocale(locale)
 		if _, err := s.StartProduction(episodeID); err != nil {
 			return nil, err
 		}

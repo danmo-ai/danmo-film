@@ -1,7 +1,7 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 const BEAT_TYPES: &[&str] = &[
     "setup",
@@ -49,6 +49,173 @@ pub struct StoryCatalog {
     pub location_ids: Vec<String>,
     #[serde(default)]
     pub prop_ids: Vec<String>,
+    #[serde(default)]
+    pub character_look_ids: Vec<String>,
+    #[serde(default)]
+    pub location_look_ids: Vec<String>,
+    #[serde(default)]
+    pub entity_scopes: BTreeMap<String, String>,
+    #[serde(default)]
+    pub entity_names: BTreeMap<String, String>,
+    #[serde(default)]
+    pub entity_aliases: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub look_owners: BTreeMap<String, String>,
+}
+
+impl StoryCatalog {
+    pub fn from_value(catalog: &Value) -> Self {
+        let mut out = Self::default();
+        for (collection, id_keys, ids, owner_key) in [
+            (
+                "characters",
+                &["character_id", "id"][..],
+                &mut out.character_ids,
+                "character_id",
+            ),
+            (
+                "locations",
+                &["location_id", "id"][..],
+                &mut out.location_ids,
+                "location_id",
+            ),
+            (
+                "props",
+                &["prop_id", "element_id", "id"][..],
+                &mut out.prop_ids,
+                "prop_id",
+            ),
+        ] {
+            let Some(rows) = catalog.get(collection).and_then(Value::as_array) else {
+                continue;
+            };
+            for row in rows {
+                let Some(id) = id_keys
+                    .iter()
+                    .find_map(|key| row.get(*key).and_then(Value::as_str))
+                else {
+                    continue;
+                };
+                if id.is_empty() {
+                    continue;
+                }
+                ids.push(id.to_string());
+                out.entity_scopes.insert(
+                    format!("{collection}:{id}"),
+                    row.get("scope")
+                        .and_then(Value::as_str)
+                        .unwrap_or("episode")
+                        .to_string(),
+                );
+                out.entity_names.insert(
+                    format!("{collection}:{id}"),
+                    row.get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                );
+                out.entity_aliases.insert(
+                    format!("{collection}:{id}"),
+                    row.get("aliases")
+                        .and_then(Value::as_array)
+                        .map(|rows| {
+                            rows.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                );
+                let look_ids = if collection == "characters" {
+                    &mut out.character_look_ids
+                } else {
+                    &mut out.location_look_ids
+                };
+                if collection != "props" {
+                    if let Some(looks) = row.get("looks").and_then(Value::as_array) {
+                        for look in looks {
+                            if let Some(look_id) = look
+                                .get("look_id")
+                                .or_else(|| look.get("id"))
+                                .and_then(Value::as_str)
+                            {
+                                if look_id.is_empty() {
+                                    continue;
+                                }
+                                look_ids.push(look_id.to_string());
+                                out.look_owners.insert(
+                                    look_id.to_string(),
+                                    row.get(owner_key)
+                                        .or_else(|| row.get("id"))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or(id)
+                                        .to_string(),
+                                );
+                                out.entity_scopes.insert(
+                                    format!("looks:{look_id}"),
+                                    look.get("scope")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("series")
+                                        .to_string(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn scope(&self, collection: &str, id: &str) -> Option<&str> {
+        self.entity_scopes
+            .get(&format!("{collection}:{id}"))
+            .map(String::as_str)
+    }
+
+    pub fn name_match_except(
+        &self,
+        collection: &str,
+        name: &str,
+        aliases: &[String],
+        exclude: &str,
+    ) -> Option<String> {
+        let mut names: Vec<&str> = aliases.iter().map(String::as_str).collect();
+        names.push(name);
+        let mut matches = self
+            .entity_names
+            .iter()
+            .filter(|(key, candidate)| {
+                key.starts_with(&format!("{collection}:"))
+                    && names.iter().any(|name| same_name(name, candidate))
+                    || key.starts_with(&format!("{collection}:"))
+                        && self.entity_aliases.get(*key).is_some_and(|existing| {
+                            existing
+                                .iter()
+                                .any(|existing| names.iter().any(|name| same_name(name, existing)))
+                        })
+            })
+            .filter_map(|(key, _)| key.split_once(':').map(|(_, id)| id.to_string()))
+            .filter(|id| id != exclude)
+            .collect::<Vec<_>>();
+        matches.sort();
+        matches.dedup();
+        if matches.len() > 1 {
+            let series = matches
+                .iter()
+                .filter(|id| self.scope(collection, id) == Some("series"))
+                .cloned()
+                .collect::<Vec<_>>();
+            if series.len() == 1 {
+                return Some(series[0].clone());
+            }
+        }
+        (matches.len() == 1).then(|| matches.remove(0))
+    }
+}
+
+fn same_name(left: &str, right: &str) -> bool {
+    !left.trim().is_empty() && left.trim() == right.trim()
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -130,6 +297,7 @@ pub fn run_story_gate(request: &StoryGateRequest) -> StoryGateResponse {
     check_characters(&registry, request, &mut findings);
     check_locations(&registry, request, &mut findings);
     check_props(&registry, request, &mut findings);
+    check_story_map(request, &registry, &mut findings);
 
     let artifacts = request
         .pipeline
@@ -187,7 +355,7 @@ fn cover_source_lines(
     if source_lines.iter().all(|line| line.trim().is_empty()) {
         return;
     }
-    let mut covered = vec![false; source_lines.len()];
+    let mut covered = vec![0usize; source_lines.len()];
     for scene in scene_index {
         let start = scene
             .get("source_start_line")
@@ -203,7 +371,7 @@ fn cover_source_lines(
         for line in start..=end {
             let idx = (line as usize).saturating_sub(1);
             if idx < covered.len() {
-                covered[idx] = true;
+                covered[idx] += 1;
             }
         }
     }
@@ -211,7 +379,7 @@ fn cover_source_lines(
         if line.trim().is_empty() {
             continue;
         }
-        if !covered[idx] {
+        if covered[idx] == 0 {
             push(
                 findings,
                 "coverage.source_lines",
@@ -223,6 +391,21 @@ fn cover_source_lines(
                 "needs_human",
                 "locked",
                 "restore scene_index coverage from the locked source split",
+                &[],
+                &["source_start_line", "source_end_line"],
+            );
+        } else if covered[idx] > 1 {
+            push(
+                findings,
+                "coverage.source_line_overlap",
+                "pipeline.json",
+                &format!("scene_index.source_line.{}", idx + 1),
+                "blocker",
+                &format!("source line {} is covered by more than one scene", idx + 1),
+                "every non-empty script line belongs to exactly one scene",
+                "needs_human",
+                "locked",
+                "restore non-overlapping scene ranges",
                 &[],
                 &["source_start_line", "source_end_line"],
             );
@@ -281,6 +464,22 @@ fn check_characters(registry: &Value, request: &StoryGateRequest, findings: &mut
                 .get("existing_character_id")
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            if !existing.is_empty() && id != existing {
+                push(
+                    findings,
+                    "referential.reuse_canonical_id",
+                    &format!("entities/characters/{id}.json"),
+                    "character_id",
+                    "blocker",
+                    "reuse must use the canonical catalog character id as its path id",
+                    "character_id equals existing_character_id",
+                    "deterministic_local",
+                    "authored",
+                    "rename the reference to the catalog id",
+                    &[existing.to_string()],
+                    &[],
+                );
+            }
             if existing.is_empty() || !catalog.contains(existing) {
                 let options: Vec<String> = request.catalog.character_ids.clone();
                 push(
@@ -297,6 +496,24 @@ fn check_characters(registry: &Value, request: &StoryGateRequest, findings: &mut
                     &options,
                     &["character_id"],
                 );
+            } else if let Some(expected) = request.catalog.scope("characters", existing) {
+                let actual = character.get("scope").and_then(Value::as_str).unwrap_or("");
+                if actual != expected {
+                    push(
+                        findings,
+                        "ownership.reuse_scope",
+                        &format!("entities/characters/{id}.json"),
+                        "scope",
+                        "blocker",
+                        "reused character scope differs from the catalog",
+                        "reuse inherits the authoritative catalog scope",
+                        "deterministic_local",
+                        "authored",
+                        "copy scope from the catalog entry",
+                        &[expected.to_string()],
+                        &["character_id"],
+                    );
+                }
             }
         } else {
             let scope = character.get("scope").and_then(Value::as_str).unwrap_or("");
@@ -314,6 +531,37 @@ fn check_characters(registry: &Value, request: &StoryGateRequest, findings: &mut
                     "set scope to episode",
                     &["episode".into()],
                     &["character_id"],
+                );
+            }
+            let name = character.get("name").and_then(Value::as_str).unwrap_or("");
+            let aliases = character
+                .get("aliases")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if let Some(existing) =
+                request
+                    .catalog
+                    .name_match_except("characters", name, &aliases, id)
+            {
+                push(
+                    findings,
+                    "referential.reuse_required",
+                    &format!("entities/characters/{id}.json"),
+                    "decision",
+                    "blocker",
+                    "a new character duplicates a unique catalog name or alias",
+                    "reuse the unique catalog character instead of creating a duplicate",
+                    "deterministic_local",
+                    "authored",
+                    "set decision=reuse, existing_character_id and the catalog id/scope",
+                    &[existing],
+                    &["owner_episode_id"],
                 );
             }
             if !request.episode_id.is_empty() {
@@ -357,6 +605,14 @@ fn check_characters(registry: &Value, request: &StoryGateRequest, findings: &mut
                 &[],
             );
         }
+        check_looks(
+            character,
+            "character_id",
+            id,
+            "characters",
+            request,
+            findings,
+        );
     }
     if protagonists != 1 {
         push(
@@ -402,7 +658,23 @@ fn check_locations(registry: &Value, request: &StoryGateRequest, findings: &mut 
                 .get("existing_location_id")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if existing.is_empty() || (!catalog.is_empty() && !catalog.contains(existing)) {
+            if !existing.is_empty() && id != existing {
+                push(
+                    findings,
+                    "referential.reuse_canonical_id",
+                    &format!("entities/locations/{id}.json"),
+                    "location_id",
+                    "blocker",
+                    "reuse must use the canonical catalog location id",
+                    "location_id equals existing_location_id",
+                    "deterministic_local",
+                    "authored",
+                    "rename the reference to the catalog id",
+                    &[existing.to_string()],
+                    &[],
+                );
+            }
+            if existing.is_empty() || !catalog.contains(existing) {
                 push(
                     findings,
                     "referential.reuse_exists",
@@ -417,6 +689,24 @@ fn check_locations(registry: &Value, request: &StoryGateRequest, findings: &mut 
                     &request.catalog.location_ids,
                     &["location_id"],
                 );
+            } else if let Some(expected) = request.catalog.scope("locations", existing) {
+                let actual = location.get("scope").and_then(Value::as_str).unwrap_or("");
+                if actual != expected {
+                    push(
+                        findings,
+                        "ownership.reuse_scope",
+                        &format!("entities/locations/{id}.json"),
+                        "scope",
+                        "blocker",
+                        "reused location scope differs from the catalog",
+                        "reuse inherits the authoritative catalog scope",
+                        "deterministic_local",
+                        "authored",
+                        "copy scope from the catalog entry",
+                        &[expected.to_string()],
+                        &["location_id"],
+                    );
+                }
             }
         } else if location.get("scope").and_then(Value::as_str).unwrap_or("") != "episode" {
             push(
@@ -433,7 +723,29 @@ fn check_locations(registry: &Value, request: &StoryGateRequest, findings: &mut 
                 &["episode".into()],
                 &["location_id"],
             );
+        } else {
+            let name = location.get("name").and_then(Value::as_str).unwrap_or("");
+            if let Some(existing) = request
+                .catalog
+                .name_match_except("locations", name, &[], id)
+            {
+                push(
+                    findings,
+                    "referential.reuse_required",
+                    &format!("entities/locations/{id}.json"),
+                    "decision",
+                    "blocker",
+                    "a new location duplicates a unique catalog name",
+                    "reuse the unique catalog location",
+                    "deterministic_local",
+                    "authored",
+                    "set decision=reuse, existing_location_id and the catalog id/scope",
+                    &[existing],
+                    &[],
+                );
+            }
         }
+        check_looks(&location, "location_id", id, "locations", request, findings);
     }
 }
 
@@ -461,24 +773,58 @@ fn check_props(registry: &Value, request: &StoryGateRequest, findings: &mut Vec<
             .unwrap_or("");
         if decision == "reuse" {
             let existing = prop
-                .get("existing_element_id")
+                .get("existing_prop_id")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if existing.is_empty() || (!catalog.is_empty() && !catalog.contains(existing)) {
+            if !existing.is_empty() && id != existing {
+                push(
+                    findings,
+                    "referential.reuse_canonical_id",
+                    &format!("entities/props/{id}.json"),
+                    "prop_id",
+                    "blocker",
+                    "reuse must use the canonical catalog prop id",
+                    "prop_id equals existing_prop_id",
+                    "deterministic_local",
+                    "authored",
+                    "rename the reference to the catalog id",
+                    &[existing.to_string()],
+                    &[],
+                );
+            }
+            if existing.is_empty() || !catalog.contains(existing) {
                 push(
                     findings,
                     "referential.reuse_exists",
                     &format!("entities/props/{id}.json"),
-                    "existing_element_id",
+                    "existing_prop_id",
                     "blocker",
                     "reuse points at a prop that is not in the catalog",
-                    "existing_element_id must hit the catalog",
+                    "existing_prop_id must hit the catalog",
                     "deterministic_local",
                     "authored",
                     "replace with a catalog id, or change decision to create",
                     &request.catalog.prop_ids,
-                    &["element_id"],
+                    &["prop_id"],
                 );
+            } else if let Some(expected) = request.catalog.scope("props", existing) {
+                let actual = prop.get("scope").and_then(Value::as_str).unwrap_or("");
+                if actual != expected {
+                    push(
+                        findings,
+                        "ownership.reuse_scope",
+                        &format!("entities/props/{id}.json"),
+                        "scope",
+                        "blocker",
+                        "reused prop scope differs from the catalog",
+                        "reuse inherits the authoritative catalog scope",
+                        "deterministic_local",
+                        "authored",
+                        "copy scope from the catalog entry",
+                        &[expected.to_string()],
+                        &["prop_id"],
+                    );
+                }
             }
         } else if prop.get("scope").and_then(Value::as_str).unwrap_or("") != "episode" {
             push(
@@ -493,12 +839,283 @@ fn check_props(registry: &Value, request: &StoryGateRequest, findings: &mut Vec<
                 "authored",
                 "set scope to episode",
                 &["episode".into()],
-                &["element_id"],
+                &["prop_id"],
+            );
+        } else {
+            let name = prop.get("name").and_then(Value::as_str).unwrap_or("");
+            if let Some(existing) = request.catalog.name_match_except("props", name, &[], id) {
+                push(
+                    findings,
+                    "referential.reuse_required",
+                    &format!("entities/props/{id}.json"),
+                    "decision",
+                    "blocker",
+                    "a new prop duplicates a unique catalog name",
+                    "reuse the unique catalog prop",
+                    "deterministic_local",
+                    "authored",
+                    "set decision=reuse, existing_prop_id and the catalog id/scope",
+                    &[existing],
+                    &[],
+                );
+            }
+        }
+    }
+}
+
+fn registry_ids(registry: &Value, collection: &str, keys: &[&str]) -> Vec<String> {
+    registry
+        .get(collection)
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    keys.iter()
+                        .find_map(|key| row.get(*key).and_then(Value::as_str))
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn check_story_map(request: &StoryGateRequest, registry: &Value, findings: &mut Vec<GateFinding>) {
+    let Some(story) = request.pipeline.get("story_map") else {
+        return;
+    };
+    for (field, collection, id_keys) in [
+        ("character_ids", "characters", &["character_id", "id"][..]),
+        ("location_ids", "locations", &["location_id", "id"][..]),
+    ] {
+        let registered = registry
+            .get(collection)
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        id_keys
+                            .iter()
+                            .find_map(|key| row.get(*key).and_then(Value::as_str))
+                    })
+                    .collect::<HashSet<_>>()
+            })
+            .unwrap_or_default();
+        let Some(ids) = story.get(field).and_then(Value::as_array) else {
+            push(
+                findings,
+                "structural.story_registry_index",
+                "artifacts/story.json",
+                field,
+                "blocker",
+                &format!("story {field} is missing"),
+                "story indexes registry ids only",
+                "needs_llm",
+                "authored",
+                "write the registry id list",
+                &[],
+                &[],
+            );
+            continue;
+        };
+        for (index, id) in ids.iter().enumerate() {
+            let id = id.as_str().unwrap_or("");
+            if !registered.contains(id) {
+                push(
+                    findings,
+                    "referential.story_registry_index",
+                    "artifacts/story.json",
+                    &format!("{field}[{index}]"),
+                    "blocker",
+                    &format!("story id {id} is not in the registry"),
+                    "story ids hit the current entity registry",
+                    "needs_llm",
+                    "authored",
+                    "repair the id or registry entry",
+                    &[],
+                    &[],
+                );
+            }
+        }
+    }
+    if let Some(profile) = story.get("director_profile_id").and_then(Value::as_str) {
+        if ![
+            "default",
+            "hook_fast",
+            "emotional_close",
+            "action_clean",
+            "noir_tension",
+            "slice_of_life",
+        ]
+        .contains(&profile)
+        {
+            push(
+                findings,
+                "structural.director_profile",
+                "artifacts/story.json",
+                "director_profile_id",
+                "blocker",
+                "unknown director profile",
+                "use a supported functional director profile",
+                "deterministic_local",
+                "authored",
+                "choose a supported profile",
+                &[
+                    "default".into(),
+                    "hook_fast".into(),
+                    "emotional_close".into(),
+                    "action_clean".into(),
+                    "noir_tension".into(),
+                    "slice_of_life".into(),
+                ],
+                &[],
             );
         }
     }
 }
 
+fn check_looks(
+    entity: &Value,
+    owner_key: &str,
+    owner_id: &str,
+    collection: &str,
+    request: &StoryGateRequest,
+    findings: &mut Vec<GateFinding>,
+) {
+    let Some(looks) = entity.get("looks").and_then(Value::as_array) else {
+        return;
+    };
+    let catalog_ids = if collection == "characters" {
+        &request.catalog.character_look_ids
+    } else {
+        &request.catalog.location_look_ids
+    };
+    for look in looks {
+        let look_id = look
+            .get("look_id")
+            .or_else(|| look.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let path = format!("entities/{collection}/{owner_id}.json.looks[{look_id}]");
+        if look
+            .get(owner_key)
+            .and_then(Value::as_str)
+            .is_some_and(|owner| owner != owner_id)
+        {
+            push(
+                findings,
+                "referential.look_owner",
+                &path,
+                owner_key,
+                "blocker",
+                "look belongs to a different entity",
+                "look owner matches its parent entity",
+                "deterministic_local",
+                "authored",
+                "repair the look owner",
+                &[],
+                &[],
+            );
+        }
+        if look
+            .get("decision")
+            .and_then(Value::as_str)
+            .unwrap_or("create")
+            == "reuse"
+        {
+            let existing = look
+                .get("existing_look_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !existing.is_empty() && look_id != existing {
+                push(
+                    findings,
+                    "referential.reuse_look_canonical_id",
+                    &path,
+                    "look_id",
+                    "blocker",
+                    "reuse must use the canonical catalog look id",
+                    "look_id equals existing_look_id",
+                    "deterministic_local",
+                    "authored",
+                    "rename the look reference to the catalog id",
+                    &[existing.to_string()],
+                    &[],
+                );
+            }
+            if existing.is_empty() || !catalog_ids.iter().any(|id| id == existing) {
+                push(
+                    findings,
+                    "referential.reuse_look_exists",
+                    &path,
+                    "existing_look_id",
+                    "blocker",
+                    "reused look is not in the authoritative catalog",
+                    "existing_look_id hits a catalog look",
+                    "deterministic_local",
+                    "authored",
+                    "select a catalog look or create an episode look",
+                    catalog_ids,
+                    &[],
+                );
+            } else {
+                if request
+                    .catalog
+                    .look_owners
+                    .get(existing)
+                    .is_some_and(|owner| owner != owner_id)
+                {
+                    push(
+                        findings,
+                        "referential.reuse_look_owner",
+                        &path,
+                        "existing_look_id",
+                        "blocker",
+                        "reused look belongs to another entity",
+                        "look reuse stays under the same character or location",
+                        "needs_llm",
+                        "authored",
+                        "select a look owned by this entity",
+                        &[],
+                        &[],
+                    );
+                }
+                if let Some(expected) = request.catalog.scope("looks", existing) {
+                    if look.get("scope").and_then(Value::as_str).unwrap_or("") != expected {
+                        push(
+                            findings,
+                            "ownership.reuse_look_scope",
+                            &path,
+                            "scope",
+                            "blocker",
+                            "reused look scope differs from the catalog",
+                            "look reuse inherits catalog scope",
+                            "deterministic_local",
+                            "authored",
+                            "copy scope from the catalog",
+                            &[expected.to_string()],
+                            &[],
+                        );
+                    }
+                }
+            }
+        } else if look.get("scope").and_then(Value::as_str).unwrap_or("") != "episode" {
+            push(
+                findings,
+                "ownership.new_look_scope",
+                &path,
+                "scope",
+                "blocker",
+                "new looks must stay episode-scoped",
+                "scope=episode for a new look",
+                "deterministic_local",
+                "authored",
+                "set scope=episode",
+                &["episode".into()],
+                &[],
+            );
+        }
+    }
+}
 fn check_breakdown(
     scene: &Value,
     artifact: &Value,
@@ -507,8 +1124,7 @@ fn check_breakdown(
     findings: &mut Vec<GateFinding>,
 ) {
     let scene_id = scene.get("scene_id").and_then(Value::as_str).unwrap_or("");
-    let breakdown = artifact.get("breakdown");
-    let Some(breakdown) = breakdown else {
+    let Some(breakdown) = artifact.get("breakdown") else {
         push(
             findings,
             "structural.breakdown",
@@ -570,19 +1186,27 @@ fn check_breakdown(
             &[],
         );
     }
+
+    let registry = request
+        .pipeline
+        .get("entity_registry")
+        .cloned()
+        .unwrap_or(json!({}));
+    let character_ids = registry_ids(&registry, "characters", &["character_id", "id"]);
+    let location_ids = registry_ids(&registry, "locations", &["location_id", "id"]);
     let location_id = breakdown
         .get("location_id")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if location_id.is_empty() {
+    if location_id.is_empty() || !location_ids.iter().any(|id| id == location_id) {
         push(
             findings,
             "referential.location",
             "artifacts/scenes/{{scene_id}}/breakdown.json",
             &format!("scene_artifacts.{scene_id}.breakdown.location_id"),
             "blocker",
-            "location_id is missing",
-            "location_id hits the registry",
+            "location_id is missing or not registered",
+            "location_id hits the episode-visible registry",
             "needs_llm",
             "authored",
             "bind an existing or newly created location",
@@ -590,64 +1214,255 @@ fn check_breakdown(
             &[],
         );
     }
-    let occurrences = breakdown
-        .get("dialogue_occurrences")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let start = scene
-        .get("source_start_line")
-        .and_then(Value::as_i64)
-        .unwrap_or(1) as usize;
-    let end = scene
-        .get("source_end_line")
-        .and_then(Value::as_i64)
-        .unwrap_or(start as i64) as usize;
-    let slice = source_slice(source_lines, start, end);
-    for occurrence in occurrences {
-        let text = occurrence.get("text").and_then(Value::as_str).unwrap_or("");
-        if text.is_empty() {
-            continue;
-        }
-        if !slice.contains(text) {
+    if let Some(look_id) = breakdown
+        .get("location_look_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    {
+        let valid = registry
+            .get("locations")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                rows.iter()
+                    .filter(|row| {
+                        row.get("location_id").and_then(Value::as_str) == Some(location_id)
+                    })
+                    .any(|row| {
+                        row.get("looks")
+                            .and_then(Value::as_array)
+                            .is_some_and(|looks| {
+                                looks.iter().any(|look| {
+                                    look.get("look_id")
+                                        .or_else(|| look.get("id"))
+                                        .and_then(Value::as_str)
+                                        == Some(look_id)
+                                })
+                            })
+                    })
+            });
+        if !valid {
             push(
                 findings,
-                "referential.dialogue_verbatim",
+                "referential.location_look",
                 "artifacts/scenes/{{scene_id}}/breakdown.json",
-                &format!("scene_artifacts.{scene_id}.breakdown.dialogue_occurrences"),
+                &format!("scene_artifacts.{scene_id}.breakdown.location_look_id"),
                 "blocker",
-                &format!("dialogue occurrence is not verbatim in the scene source: {text}"),
-                "dialogue text matches the script lines exactly",
+                "location look is not owned by the scene location",
+                "location_look_id hits a look under location_id",
                 "needs_llm",
                 "authored",
-                "copy the spoken line from the source excerpt",
+                "select a look owned by this location",
                 &[],
-                &[],
-            );
-        }
-        let speaker = occurrence
-            .get("speaker_id")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if speaker.is_empty() {
-            push(
-                findings,
-                "structural.speaker",
-                "artifacts/scenes/{{scene_id}}/breakdown.json",
-                &format!("scene_artifacts.{scene_id}.breakdown.dialogue_occurrences.speaker_id"),
-                "major",
-                "dialogue occurrence is missing speaker_id",
-                "speaker_id hits a registry character",
-                "needs_llm",
-                "authored",
-                "bind the speaker",
-                &request.catalog.character_ids,
                 &[],
             );
         }
     }
-}
+    if let Some(cast) = breakdown
+        .get("cast_present")
+        .or_else(|| breakdown.get("cast_present_ids"))
+        .and_then(Value::as_array)
+    {
+        for (index, row) in cast.iter().enumerate() {
+            let id = row
+                .as_str()
+                .or_else(|| row.get("character_id").and_then(Value::as_str))
+                .unwrap_or("");
+            if !character_ids.iter().any(|known| known == id) {
+                push(
+                    findings,
+                    "referential.scene_cast",
+                    "artifacts/scenes/{{scene_id}}/breakdown.json",
+                    &format!("scene_artifacts.{scene_id}.breakdown.cast_present[{index}]"),
+                    "blocker",
+                    "scene cast member is not registered",
+                    "cast_present contains registry character ids",
+                    "needs_llm",
+                    "authored",
+                    "bind a registry character",
+                    &character_ids,
+                    &[],
+                );
+            }
+        }
+    }
 
+    let start = scene
+        .get("source_start_line")
+        .and_then(Value::as_i64)
+        .unwrap_or(1)
+        .max(1) as usize;
+    let end = scene
+        .get("source_end_line")
+        .and_then(Value::as_i64)
+        .unwrap_or(start as i64)
+        .max(0) as usize;
+    let mut covered = vec![false; source_lines.len()];
+    let mut occurrence_ids = BTreeSet::new();
+    for (field, dialogue) in [
+        ("dialogue_occurrences", true),
+        ("action_occurrences", false),
+    ] {
+        let rows = breakdown
+            .get(field)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for (index, occurrence) in rows.iter().enumerate() {
+            let path = format!("scene_artifacts.{scene_id}.breakdown.{field}[{index}]");
+            let occurrence_id = occurrence
+                .get("occurrence_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if occurrence_id.is_empty() || !occurrence_ids.insert(occurrence_id.to_string()) {
+                push(
+                    findings,
+                    "structural.occurrence_id",
+                    "artifacts/scenes/{{scene_id}}/breakdown.json",
+                    &format!("{path}.occurrence_id"),
+                    "blocker",
+                    "occurrence id is empty or duplicated",
+                    "occurrence ids are unique within the episode",
+                    "needs_llm",
+                    "authored",
+                    "assign a unique occurrence id",
+                    &[],
+                    &[],
+                );
+            }
+            let occurrence_start = occurrence
+                .get("source_start_line")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let occurrence_end = occurrence
+                .get("source_end_line")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            if occurrence_start < start as i64
+                || occurrence_end < occurrence_start
+                || occurrence_end > end as i64
+            {
+                push(
+                    findings,
+                    "referential.occurrence_lines",
+                    "artifacts/scenes/{{scene_id}}/breakdown.json",
+                    &path,
+                    "blocker",
+                    "occurrence lines fall outside the locked scene",
+                    "occurrence lines stay inside the scene",
+                    "needs_llm",
+                    "authored",
+                    "repair occurrence source lines",
+                    &[],
+                    &[],
+                );
+                continue;
+            }
+            for line in occurrence_start..=occurrence_end {
+                if let Some(slot) = covered.get_mut(line as usize - 1) {
+                    *slot = true;
+                }
+            }
+            let text = occurrence.get("text").and_then(Value::as_str).unwrap_or("");
+            let exact_source = source_slice(
+                source_lines,
+                occurrence_start as usize,
+                occurrence_end as usize,
+            );
+            if text.trim().is_empty() || !exact_source.contains(text) {
+                push(
+                    findings,
+                    "referential.occurrence_verbatim",
+                    "artifacts/scenes/{{scene_id}}/breakdown.json",
+                    &format!("{path}.text"),
+                    "blocker",
+                    "occurrence text is not verbatim in its own source lines",
+                    "occurrence text is copied from the referenced source span",
+                    "needs_llm",
+                    "authored",
+                    "copy the source text and repair the line range",
+                    &[],
+                    &[],
+                );
+            }
+            let owner_key = if dialogue {
+                "speaker_id"
+            } else {
+                "character_id"
+            };
+            let owner = occurrence
+                .get(owner_key)
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if (dialogue && owner.is_empty())
+                || (!owner.is_empty() && !character_ids.iter().any(|id| id == owner))
+            {
+                push(
+                    findings,
+                    "referential.occurrence_character",
+                    "artifacts/scenes/{{scene_id}}/breakdown.json",
+                    &format!("{path}.{owner_key}"),
+                    "blocker",
+                    "occurrence character is missing or unregistered",
+                    "character references hit the registry",
+                    "needs_llm",
+                    "authored",
+                    "bind a registry character",
+                    &character_ids,
+                    &[],
+                );
+            }
+            if dialogue
+                && occurrence
+                    .get("visibility")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| value != "on_camera" && value != "off_camera")
+            {
+                push(
+                    findings,
+                    "structural.dialogue_visibility",
+                    "artifacts/scenes/{{scene_id}}/breakdown.json",
+                    &format!("{path}.visibility"),
+                    "blocker",
+                    "dialogue visibility is invalid",
+                    "visibility is on_camera or off_camera",
+                    "deterministic_local",
+                    "authored",
+                    "choose on_camera or off_camera",
+                    &["on_camera".into(), "off_camera".into()],
+                    &[],
+                );
+            }
+        }
+    }
+    let heading = scene.get("heading").and_then(Value::as_str).unwrap_or("");
+    let missing = (start..=end)
+        .filter(|line| {
+            source_lines
+                .get(*line - 1)
+                .is_some_and(|text| !text.trim().is_empty() && !covered[*line - 1])
+                && !(*line == start
+                    && source_lines
+                        .get(*line - 1)
+                        .is_some_and(|text| text.trim() == heading.trim()))
+        })
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        push(
+            findings,
+            "coverage.scene_occurrences",
+            "artifacts/scenes/{{scene_id}}/breakdown.json",
+            &format!("scene_artifacts.{scene_id}.breakdown.occurrences"),
+            "blocker",
+            &format!("scene source lines are not covered by occurrences: {missing:?}"),
+            "every non-heading, non-empty source line is covered by dialogue/action occurrences",
+            "needs_llm",
+            "authored",
+            "add the missing verbatim occurrences",
+            &[],
+            &[],
+        );
+    }
+}
 fn check_beats(scene: &Value, artifact: &Value, findings: &mut Vec<GateFinding>) {
     let scene_id = scene.get("scene_id").and_then(Value::as_str).unwrap_or("");
     let beats = artifact
@@ -664,7 +1479,7 @@ fn check_beats(scene: &Value, artifact: &Value, findings: &mut Vec<GateFinding>)
             &format!("scene_artifacts.{scene_id}.analysis.beats"),
             "blocker",
             "scene beats are missing",
-            "authored beats with beat_type and source lines",
+            "authored beats with beat_type, occurrences and source lines",
             "needs_llm",
             "authored",
             "write scene beats from the template",
@@ -681,20 +1496,38 @@ fn check_beats(scene: &Value, artifact: &Value, findings: &mut Vec<GateFinding>)
         .get("source_end_line")
         .and_then(Value::as_i64)
         .unwrap_or(0);
+    let occurrence_ids = ["dialogue_occurrences", "action_occurrences"]
+        .into_iter()
+        .flat_map(|field| {
+            artifact
+                .pointer(&format!("/breakdown/{field}"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter_map(|row| {
+            row.get("occurrence_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect::<BTreeSet<_>>();
+    let mut assigned = BTreeMap::<String, usize>::new();
+    let mut beat_ids = BTreeSet::new();
     for beat in beats {
         let beat_id = beat.get("beat_id").and_then(Value::as_str).unwrap_or("");
-        if beat_id.is_empty() {
+        let path = format!("scene_artifacts.{scene_id}.analysis.beats.{beat_id}");
+        if beat_id.is_empty() || !beat_ids.insert(beat_id.to_string()) {
             push(
                 findings,
                 "ownership.beat_id",
                 "artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json",
-                &format!("scene_artifacts.{scene_id}.analysis.beats.beat_id"),
+                &format!("{path}.beat_id"),
                 "blocker",
-                "beat_id is missing",
-                "server-injected beat_id",
+                "beat id is empty or duplicated",
+                "beat ids are unique and path-owned",
                 "needs_human",
                 "locked",
-                "keep the injected beat_id",
+                "keep a unique injected beat_id",
                 &[],
                 &["beat_id"],
             );
@@ -705,7 +1538,7 @@ fn check_beats(scene: &Value, artifact: &Value, findings: &mut Vec<GateFinding>)
                 findings,
                 "structural.beat_type",
                 "artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json",
-                &format!("scene_artifacts.{scene_id}.analysis.beats.{beat_id}.beat_type"),
+                &format!("{path}.beat_type"),
                 "blocker",
                 &format!("beat_type {beat_type:?} is not in the story enum"),
                 "setup|hook|turn|reveal|reaction|action|resolution",
@@ -716,6 +1549,28 @@ fn check_beats(scene: &Value, artifact: &Value, findings: &mut Vec<GateFinding>)
                     .iter()
                     .map(|value| (*value).to_string())
                     .collect::<Vec<_>>(),
+                &[],
+            );
+        }
+        if beat
+            .get("source_event")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+        {
+            push(
+                findings,
+                "structural.beat_event",
+                "artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json",
+                &format!("{path}.source_event"),
+                "blocker",
+                "beat source_event is missing",
+                "each beat identifies its source event",
+                "needs_llm",
+                "authored",
+                "write the source event without adding canon",
+                &[],
                 &[],
             );
         }
@@ -732,7 +1587,7 @@ fn check_beats(scene: &Value, artifact: &Value, findings: &mut Vec<GateFinding>)
                 findings,
                 "referential.beat_lines",
                 "artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json",
-                &format!("scene_artifacts.{scene_id}.analysis.beats.{beat_id}"),
+                &path,
                 "blocker",
                 "beat source lines fall outside the locked scene range",
                 "beat lines stay inside the scene source range",
@@ -743,9 +1598,81 @@ fn check_beats(scene: &Value, artifact: &Value, findings: &mut Vec<GateFinding>)
                 &["scene_id"],
             );
         }
+        let ids = beat
+            .get("occurrence_ids")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if ids.is_empty() {
+            push(
+                findings,
+                "coverage.beat_occurrences",
+                "artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json",
+                &format!("{path}.occurrence_ids"),
+                "blocker",
+                "beat has no source occurrences",
+                "every beat references at least one source occurrence",
+                "needs_llm",
+                "authored",
+                "bind source occurrence ids",
+                &occurrence_ids.iter().cloned().collect::<Vec<_>>(),
+                &[],
+            );
+        }
+        for id in ids.iter().filter_map(Value::as_str) {
+            if !occurrence_ids.contains(id) {
+                push(
+                    findings,
+                    "referential.beat_occurrence",
+                    "artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json",
+                    &format!("{path}.occurrence_ids"),
+                    "blocker",
+                    &format!("beat references unknown occurrence {id}"),
+                    "occurrence_ids hit this scene's occurrences",
+                    "needs_llm",
+                    "authored",
+                    "repair the occurrence reference",
+                    &[],
+                    &[],
+                );
+            }
+            *assigned.entry(id.to_string()).or_default() += 1;
+        }
+    }
+    for id in occurrence_ids {
+        match assigned.get(&id).copied().unwrap_or(0) {
+            0 => push(
+                findings,
+                "coverage.occurrence_beat",
+                "artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json",
+                &format!("scene_artifacts.{scene_id}.analysis.beats"),
+                "blocker",
+                &format!("occurrence {id} is not assigned to a beat"),
+                "every source occurrence belongs to exactly one beat",
+                "needs_llm",
+                "authored",
+                "assign the occurrence to its beat",
+                &[],
+                &[],
+            ),
+            1 => {}
+            _ => push(
+                findings,
+                "coverage.occurrence_beat_duplicate",
+                "artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json",
+                &format!("scene_artifacts.{scene_id}.analysis.beats"),
+                "blocker",
+                &format!("occurrence {id} is assigned to multiple beats"),
+                "every source occurrence belongs to exactly one beat",
+                "needs_llm",
+                "authored",
+                "keep exactly one beat assignment",
+                &[],
+                &[],
+            ),
+        }
     }
 }
-
 fn check_scene_space(
     scene: &Value,
     artifact: &Value,
@@ -754,24 +1681,21 @@ fn check_scene_space(
 ) {
     let scene_id = scene.get("scene_id").and_then(Value::as_str).unwrap_or("");
     let breakdown = artifact.get("breakdown").cloned().unwrap_or(Value::Null);
-    let cast = breakdown
-        .get("cast_present_ids")
-        .or_else(|| breakdown.get("cast_present"))
-        .and_then(Value::as_array)
-        .map(|items| items.len())
-        .unwrap_or(0);
-    if cast < 2 {
-        return;
-    }
     let location_id = breakdown
         .get("location_id")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let space = spaces.iter().find(|space| {
-        space.get("location_id").and_then(Value::as_str) == Some(location_id)
-            || space.get("space_id").and_then(Value::as_str)
-                == breakdown.get("space_id").and_then(Value::as_str)
-    });
+    let space_id = breakdown.get("space_id").and_then(Value::as_str);
+    let space = spaces
+        .iter()
+        .find(|space| {
+            space_id.is_some() && space.get("space_id").and_then(Value::as_str) == space_id
+        })
+        .or_else(|| {
+            spaces
+                .iter()
+                .find(|space| space.get("location_id").and_then(Value::as_str) == Some(location_id))
+        });
     let Some(space) = space else {
         push(
             findings,
@@ -779,7 +1703,7 @@ fn check_scene_space(
             "artifacts/scenes/{{scene_id}}/space.json",
             &format!("scene_spaces.{location_id}"),
             "blocker",
-            "complex scene has no SceneSpace",
+            "scene has no SceneSpace",
             "metric SceneSpace with units=m and up_axis=z",
             "needs_llm",
             "authored",
@@ -790,12 +1714,11 @@ fn check_scene_space(
         return;
     };
     if space.get("units").and_then(Value::as_str) != Some("m")
-        || space
+        || !space
             .get("up_axis")
             .and_then(Value::as_str)
             .unwrap_or("")
-            .to_ascii_lowercase()
-            != "z"
+            .eq_ignore_ascii_case("z")
     {
         push(
             findings,
@@ -812,7 +1735,69 @@ fn check_scene_space(
             &[],
         );
     }
-    let _ = scene_id;
+    let anchors = space
+        .get("anchors")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for kind in ["camera_station", "camera_target"] {
+        if !anchors
+            .iter()
+            .any(|anchor| anchor.get("kind").and_then(Value::as_str) == Some(kind))
+        {
+            push(
+                findings,
+                "structural.scene_space_anchors",
+                "artifacts/scenes/{{scene_id}}/space.json",
+                &format!("scene_spaces.{scene_id}.anchors"),
+                "blocker",
+                &format!("SceneSpace has no {kind}"),
+                "every scene provides at least one camera station and target",
+                "needs_llm",
+                "authored",
+                "add the missing metric camera anchor",
+                &[],
+                &[],
+            );
+        }
+    }
+    let cast = breakdown
+        .get("cast_present")
+        .or_else(|| breakdown.get("cast_present_ids"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for row in cast {
+        let id = row
+            .as_str()
+            .or_else(|| row.get("character_id").and_then(Value::as_str))
+            .unwrap_or("");
+        if !id.is_empty()
+            && !anchors.iter().any(|anchor| {
+                anchor.get("kind").and_then(Value::as_str) == Some("character_mark")
+                    && (anchor.get("character_id").and_then(Value::as_str) == Some(id)
+                        || anchor
+                            .get("anchor_id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|anchor_id| anchor_id == format!("mark_character_{id}")))
+            })
+        {
+            push(
+                findings,
+                "referential.scene_space_cast",
+                "artifacts/scenes/{{scene_id}}/space.json",
+                &format!("scene_spaces.{scene_id}.anchors"),
+                "blocker",
+                &format!("cast member {id} has no character_mark"),
+                "every cast-present character has an explicit spatial mark",
+                "needs_llm",
+                "authored",
+                "add a character_mark bound to character_id",
+                &[],
+                &[],
+            );
+        }
+    }
 }
 
 fn scan_placeholders(value: &Value, path: &str, findings: &mut Vec<GateFinding>) {
@@ -909,6 +1894,7 @@ mod tests {
                 character_ids: vec!["chr_old".into()],
                 location_ids: vec![],
                 prop_ids: vec![],
+                ..Default::default()
             },
             pipeline: json!({
                 "scene_index": [{
@@ -917,7 +1903,7 @@ mod tests {
                     "source_start_line": 1,
                     "source_end_line": 2
                 }],
-                "story_map": { "logline": "A wait." },
+                "story_map": { "logline": "A wait.", "director_profile_id": "default", "character_ids": ["chr_lin"], "location_ids": ["loc_room"] },
                 "entity_registry": {
                     "characters": [{
                         "character_id": "chr_lin",
@@ -945,11 +1931,15 @@ mod tests {
                             "source_end_line": 2,
                             "story_time": "night",
                             "location_id": "loc_room",
+                            "space_id": "sp_room",
                             "cast_present_ids": ["chr_lin"],
                             "dialogue_occurrences": [{
                                 "occurrence_id": "d1",
                                 "speaker_id": "chr_lin",
-                                "text": "Stay."
+                                "text": "Stay.",
+                                "source_start_line": 2,
+                                "source_end_line": 2,
+                                "visibility": "on_camera"
                             }]
                         },
                         "analysis": {
@@ -957,13 +1947,14 @@ mod tests {
                                 "beat_id": "b1",
                                 "beat_type": "hook",
                                 "source_event": "Lin speaks",
+                                "occurrence_ids": ["d1"],
                                 "source_start_line": 2,
                                 "source_end_line": 2
                             }]
                         }
                     }
                 },
-                "scene_spaces": []
+                "scene_spaces": [{"space_id": "sp_room", "location_id": "loc_room", "units": "m", "up_axis": "z", "anchors": [{"anchor_id":"cam_room","kind":"camera_station","position":{"x":0,"y":-3,"z":1.5}},{"anchor_id":"target_room","kind":"camera_target","position":{"x":0,"y":0,"z":1.2}},{"anchor_id":"mark_lin","kind":"character_mark","character_id":"chr_lin","position":{"x":0,"y":0,"z":0}}]}]
             }),
         }
     }
@@ -986,6 +1977,62 @@ mod tests {
             .any(|finding| finding.rule == "structural.placeholder"));
     }
 
+    #[test]
+    fn catalog_reuse_inherits_series_scope_and_duplicate_create_is_blocked() {
+        let catalog = json!({
+            "characters": [{"character_id":"chr_old","name":"Lin","scope":"series","owner_episode_id":"","looks":[]}],
+            "locations": [], "props": []
+        });
+        let mut reused = valid_request();
+        reused.catalog = StoryCatalog::from_value(&catalog);
+        reused.pipeline["entity_registry"]["characters"][0] = json!({
+            "character_id":"chr_old","decision":"reuse","existing_character_id":"chr_old",
+            "scope":"series","owner_episode_id":"","name":"Lin","role":"protagonist","looks":[]
+        });
+        reused.pipeline["story_map"]["character_ids"] = json!(["chr_old"]);
+        reused.pipeline["scene_artifacts"]["sc1"]["breakdown"]["cast_present_ids"] =
+            json!(["chr_old"]);
+        reused.pipeline["scene_artifacts"]["sc1"]["breakdown"]["dialogue_occurrences"][0]
+            ["speaker_id"] = json!("chr_old");
+        reused.pipeline["scene_spaces"][0]["anchors"][2]["character_id"] = json!("chr_old");
+        let accepted = run_story_gate(&reused);
+        assert!(!accepted.blocking, "{:?}", accepted.findings);
+
+        let mut duplicate = valid_request();
+        duplicate.catalog = StoryCatalog::from_value(&catalog);
+        let rejected = run_story_gate(&duplicate);
+        assert!(rejected
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "referential.reuse_required"));
+    }
+
+    #[test]
+    fn occurrences_must_use_their_own_lines_and_scenes_must_not_overlap() {
+        let mut wrong_lines = valid_request();
+        wrong_lines.pipeline["scene_artifacts"]["sc1"]["breakdown"]["dialogue_occurrences"][0]
+            ["source_start_line"] = json!(1);
+        wrong_lines.pipeline["scene_artifacts"]["sc1"]["breakdown"]["dialogue_occurrences"][0]
+            ["source_end_line"] = json!(1);
+        let rejected = run_story_gate(&wrong_lines);
+        assert!(rejected
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "referential.occurrence_verbatim"));
+
+        let mut overlap = valid_request();
+        let mut second = overlap.pipeline["scene_index"][0].clone();
+        second["scene_id"] = json!("sc2");
+        overlap.pipeline["scene_index"]
+            .as_array_mut()
+            .unwrap()
+            .push(second);
+        let rejected = run_story_gate(&overlap);
+        assert!(rejected
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "coverage.source_line_overlap"));
+    }
     #[test]
     fn reuse_must_hit_catalog() {
         let mut request = valid_request();

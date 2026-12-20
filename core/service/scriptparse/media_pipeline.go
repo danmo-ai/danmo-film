@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -177,7 +178,44 @@ func (s *ProductionService) CompileEpisodeGroups(episodeID string, opts MediaCom
 	if _, err := s.Records.UpdateAggregate(port.AggProductionPipeline, agg.ID, "", state); err != nil {
 		return nil, err
 	}
+	// Groups left over from an earlier cut must not stay submittable. Reparse
+	// resets records, but a version switch never did, so the board filled with
+	// locked groups that no longer exist in the approved blueprint.
+	s.reconcileOrphanShotGroups(agg, groups)
+	s.reconcileAssetBindings(agg, pipe)
 	return views, nil
+}
+
+// reconcileOrphanShotGroups marks shot_group records that are not part of the
+// current deterministic grouping as orphaned. Submit only accepts locked or
+// needs_revision, so an orphaned group can no longer be submitted by accident.
+func (s *ProductionService) reconcileOrphanShotGroups(agg *port.ProductionRecord, groups []ShotGroupPlan) {
+	live := map[string]bool{}
+	for _, g := range groups {
+		live[g.GroupID] = true
+	}
+	rows, err := s.Records.ListAggregates(port.AggShotGroup, agg.SeriesID, agg.EpisodeID, 10000)
+	if err != nil {
+		return
+	}
+	for _, row := range rows {
+		if stateText(row.State["production_id"]) != agg.ID {
+			continue
+		}
+		if stateText(row.State["superseded_reason"]) != "" {
+			continue
+		}
+		groupID := strings.TrimPrefix(row.ID, agg.ID+"_group_")
+		if live[groupID] {
+			continue
+		}
+		state := cloneState(row.State)
+		state["status"] = "superseded"
+		state["superseded_reason"] = "not part of the current approved shot grouping"
+		if _, err := s.Records.UpdateAggregate(port.AggShotGroup, row.ID, "superseded", state); err != nil {
+			log.Printf("reconcile orphan shot group %s: %v", row.ID, err)
+		}
+	}
 }
 
 // PreviewEpisodeGroups compiles the same deterministic ShotGroups but only
@@ -215,6 +253,22 @@ func (s *ProductionService) PreviewEpisodeGroups(episodeID string, opts MediaCom
 	if err != nil {
 		return nil, err
 	}
+	// Surface guide clips rendered from another cut. Preview stays read-only:
+	// the operator sees the warning here, submit refuses to spend on it.
+	guideWarnings := map[string]string{}
+	resolver := &previzSourceHashResolver{s: s, agg: agg, pipe: pipe}
+	for _, g := range groups {
+		if g.GuideVideoAssetRef == "" {
+			continue
+		}
+		expected, hashErr := resolver.hash(g.ShotIDs, g.DurationSec)
+		if hashErr != nil {
+			continue
+		}
+		if _, why := s.previzGuideStale(g.GuideVideoAssetRef, expected); why != "" {
+			guideWarnings[g.GroupID] = why
+		}
+	}
 	out := make([]MediaGroupPreview, 0, len(groups))
 	for _, g := range groups {
 		input, err := groupInput(pipe, g, opts.StyleAnchor, opts.Resolution, opts.AspectRatio)
@@ -232,6 +286,9 @@ func (s *ProductionService) PreviewEpisodeGroups(episodeID string, opts MediaCom
 				}
 			}
 			warnings := []string{}
+			if why := guideWarnings[g.GroupID]; why != "" {
+				warnings = append(warnings, why)
+			}
 			if g.PendingReason != "" {
 				warnings = append(warnings, g.PendingReason)
 			} else {
@@ -269,6 +326,13 @@ func (s *ProductionService) PreviewEpisodeGroups(episodeID string, opts MediaCom
 			return nil, fmt.Errorf("group %s: %w", g.GroupID, err)
 		}
 		warnings := append([]string(nil), compiled.Warnings...)
+		for _, propID := range unregisteredPropRefs(pipe, shotByID(pipe, g.ShotIDs[0])) {
+			warnings = append(warnings, fmt.Sprintf("镜头 %s 引用了未登记的道具 %s（registry 中不存在），请检查解析产物或重新解析", g.ShotIDs[0], propID))
+		}
+		warnings = append(warnings, previzFramingWarnings(shotByID(pipe, g.ShotIDs[0]))...)
+		if why := guideWarnings[g.GroupID]; why != "" {
+			warnings = append(warnings, why)
+		}
 		if sem == port.SemanticAudioDriven && opts.AudioTracks[g.GroupID] == nil {
 			warnings = append(warnings, "audio_driven group requires a deterministic TTS track before submit; duration follows the track")
 		}
@@ -410,6 +474,10 @@ func (s *ProductionService) publishShotGroup(agg *port.ProductionRecord, pipe *S
 		"shot_reuse_hashes":            reuseHashes, "depends_on_group_id": g.DependsOnGroupID,
 		"continuation_source_take_id": g.ContinuationSourceTakeID,
 	}
+	if existing, err := s.Records.GetAggregate(port.AggShotGroup, groupID); err == nil && existing != nil &&
+		stateText(existing.State["guide_video_asset_ref"]) == g.GuideVideoAssetRef {
+		state["guide_video_duration_sec"] = stateFloat(existing.State["guide_video_duration_sec"])
+	}
 	if err := s.upsertAggregate(port.AggShotGroup, groupID, seriesID, agg.EpisodeID, "locked", state, groupRef); err != nil {
 		return MediaGroupView{}, err
 	}
@@ -471,6 +539,17 @@ func (s *ProductionService) SubmitGroupJob(ctx context.Context, episodeID, group
 	}
 	if row.Status != "locked" && row.Status != "needs_revision" {
 		return nil, fmt.Errorf("shot group %s is %s; only locked groups submit", groupID, row.Status)
+	}
+	if ref := stateText(row.State["guide_video_asset_ref"]); ref != "" {
+		// Never spend on a blockout rendered from another cut.
+		resolver := &previzSourceHashResolver{s: s, agg: agg, pipe: pipe}
+		expected, hashErr := resolver.hash(stateStrings(row.State["shot_ids"]), stateFloat(row.State["duration_sec"]))
+		if hashErr != nil {
+			return nil, fmt.Errorf("guide video source hash: %w", hashErr)
+		}
+		if _, why := s.previzGuideStale(ref, expected); why != "" {
+			return nil, fmt.Errorf("shot group %s: %s", groupID, why)
+		}
 	}
 	if strings.TrimSpace(opts.StyleAnchor) == "" {
 		opts.StyleAnchor = stateText(agg.State["media_style_anchor"])
@@ -838,6 +917,10 @@ func (s *ProductionService) GetGroupMediaBoard(episodeID string) ([]GroupMediaBo
 	boards := make([]GroupMediaBoard, 0, len(groups))
 	for _, group := range groups {
 		if stateText(group.State["production_id"]) != agg.ID {
+			continue
+		}
+		// Groups superseded by a newer cut are history, not candidates.
+		if stateText(group.State["superseded_reason"]) != "" {
 			continue
 		}
 		board := GroupMediaBoard{GroupID: stateText(group.State["shot_group_id"]), Status: group.Status,

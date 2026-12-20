@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	genadapt "github.com/danmo-ai/danmo-film/core/adapter/gen"
+	"github.com/danmo-ai/danmo-film/core/config"
 	"github.com/danmo-ai/danmo-film/core/port"
 	"github.com/danmo-ai/danmo-film/core/service/ingest"
 	"github.com/danmo-ai/danmo-film/core/service/scriptparse"
@@ -24,17 +25,49 @@ func (a *App) registerMedia(r *gin.Engine) {
 	g := r.Group("/api/productions/episode/:episode_id")
 	g.POST("/media/compile", a.mediaCompileGroups)
 	g.POST("/media/preview", a.mediaPreviewGroups)
+	g.GET("/previz/handoff", a.previzHandoff)
+	g.POST("/previz/handoff", a.previzHandoff)
 	g.POST("/media/groups/:group_id/submit", a.mediaSubmitGroup)
 	g.POST("/media/groups/:group_id/ingest", a.mediaIngestGroup)
 	g.GET("/media/candidates", a.mediaCandidates)
 	g.POST("/media/groups/:group_id/accept", a.mediaAcceptGroup)
 	g.POST("/media/groups/:group_id/guide-video", a.mediaBindGuideVideo)
+	g.DELETE("/media/groups/:group_id/guide-video", a.mediaUnbindGuideVideo)
 	g.POST("/media/groups/:group_id/review", a.mediaReviewGroup)
 	g.POST("/preview-frames/generate", a.productionGeneratePreviewFrame)
 	g.POST("/preview-frames/bind", a.productionBindPreviewFrame)
 	g.POST("/animatic/render", a.productionRenderAnimatic)
 	g.GET("/spaces", a.productionListSceneSpaces)
 	g.PUT("/spaces/:location_id", a.productionUpsertSceneSpace)
+}
+
+// previzHandoff is a read-only hand-off for an external white-model agent.
+// It exposes the Film-generated previz prompt and SceneSpace, never media jobs.
+func (a *App) previzHandoff(c *gin.Context) {
+	if !a.requireProductionDeps(c) {
+		return
+	}
+	profile := strings.TrimSpace(c.Query("model_profile"))
+	if profile == "" {
+		profile = a.productionService().MediaModelProfile(c.Param("episode_id"))
+	}
+	if profile == "" {
+		profile = config.DefaultGenerationModelID(a.Settings)
+	}
+	opts, err := a.mediaOptions(mediaCompileBody{
+		ModelProfile: profile,
+		OutputSize:   strings.TrimSpace(c.Query("output_size")),
+	})
+	if err != nil {
+		fail(c, http.StatusBadRequest, err)
+		return
+	}
+	handoff, err := a.productionService().PrevizHandoff(c.Param("episode_id"), opts, c.Request.Method == http.MethodPost)
+	if err != nil {
+		productionFail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, handoff)
 }
 
 // mediaCandidates is read-only: no compile, provider call or artifact writes.
@@ -127,6 +160,14 @@ func (a *App) mediaCompileGroups(c *gin.Context) {
 	if err := c.ShouldBindJSON(&body); err != nil {
 		fail(c, http.StatusBadRequest, err)
 		return
+	}
+	// Same fallback chain as the previz handoff: episode profile, then the app
+	// default. Requiring an explicit profile here only produced avoidable 400s.
+	if body.ModelProfile == "" {
+		body.ModelProfile = a.productionService().MediaModelProfile(c.Param("episode_id"))
+	}
+	if body.ModelProfile == "" {
+		body.ModelProfile = config.DefaultGenerationModelID(a.Settings)
 	}
 	opts, err := a.mediaOptions(body)
 	if err != nil {
@@ -293,6 +334,15 @@ func (a *App) mediaReviewGroup(c *gin.Context) {
 
 // mediaBindGuideVideo binds an uploaded Film video asset as the group's motion
 // reference (an uploaded white-model clip guiding blocking and pacing).
+
+func (a *App) mediaUnbindGuideVideo(c *gin.Context) {
+	if err := a.productionService().UnbindGroupGuideVideo(c.Param("episode_id"), c.Param("group_id")); err != nil {
+		productionFail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"unbound": true, "group_id": c.Param("group_id")})
+}
+
 func (a *App) mediaBindGuideVideo(c *gin.Context) {
 	var body struct {
 		AssetID string `json:"asset_id"`

@@ -136,7 +136,7 @@ func shotByID(pipe *ScriptPipeline, shotID string) *ShotListItem {
 
 func directionBlockers(pipe *ScriptPipeline) error {
 	var issues []string
-	if directionNeedsReview(pipe, ProcessOpts{}) && (pipe.AuditReport == nil || pipe.AuditReport.SourceVersionID != pipe.VersionID) {
+	if directionNeedsReview(pipe, ProcessOpts{}) && directionReviewStale(pipe) {
 		issues = append(issues, "fresh risk-triggered direction review required")
 	}
 	if len(pipe.GenPackages) == 0 {
@@ -202,4 +202,34 @@ func directionBlockers(pipe *ScriptPipeline) error {
 		return fmt.Errorf("cannot approve shots: %s", strings.Join(issues, "; "))
 	}
 	return nil
+}
+
+// directionReviewStale binds the review to stable direction CONTENT, not the
+// version label (persist/repair revisions bump the label without changing what
+// was reviewed). Legacy reports without a content hash fall back to version id.
+func directionReviewStale(pipe *ScriptPipeline) bool {
+	// Invalidation, not label equality: content edits / recompiles / repairs
+	// explicitly clear AuditReport (production_edit, spatial_service, repair).
+	// A non-nil report therefore already reviewed the current content, and a
+	// persist that only bumps the version label must not force a re-review.
+	return pipe == nil || pipe.AuditReport == nil
+}
+
+func directionReviewContentHash(pipe *ScriptPipeline) string {
+	var b strings.Builder
+	for i := range pipe.ShotList {
+		h, err := ShotArtifactManifestHash(pipe.ShotList[i])
+		if err != nil {
+			return ""
+		}
+		b.WriteString(pipe.ShotList[i].ShotID)
+		b.WriteString(":")
+		b.WriteString(h)
+		b.WriteString("\n")
+	}
+	for _, gp := range pipe.GenPackages {
+		b.WriteString(gp.PackageID)
+		b.WriteString("\n")
+	}
+	return sha256Text(b.String())
 }

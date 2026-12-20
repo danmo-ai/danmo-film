@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,11 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrPipelineSchemaUnsupported marks a snapshot written by an older pipeline
+// schema. Callers must treat it like "no usable pipeline" and regenerate from
+// the locked script instead of failing the parse that would fix it.
+var ErrPipelineSchemaUnsupported = errors.New("unsupported script pipeline schema")
 
 // FileArtifactStore persists auditable JSON/Markdown stage packets. Binary media
 // stays in the Film asset store; these manifests reference it by asset ID.
@@ -340,7 +346,7 @@ func (s *FileArtifactStore) LoadPipelineRun(scriptID, versionID, stage, runID st
 		return nil, err
 	}
 	if pipe.SchemaVersion != PipelineSchemaVersion {
-		return nil, fmt.Errorf("unsupported script pipeline schema; old data is not compatible, parse the script again")
+		return nil, fmt.Errorf("%w; old data is not compatible, parse the script again", ErrPipelineSchemaUnsupported)
 	}
 	if pipe.ScriptID != scriptID || pipe.VersionID != versionID {
 		return nil, fmt.Errorf("pipeline artifact identity mismatch: %s", path)
@@ -390,7 +396,7 @@ func (s *FileArtifactStore) LoadLatestPipeline(scriptID, versionID string) (*Scr
 			return err
 		}
 		if pipe.SchemaVersion != PipelineSchemaVersion {
-			return fmt.Errorf("unsupported script pipeline schema; old data is not compatible, parse the script again")
+			return fmt.Errorf("%w; old data is not compatible, parse the script again", ErrPipelineSchemaUnsupported)
 		}
 		if pipe.ScriptID != scriptID || pipe.VersionID != versionID {
 			return fmt.Errorf("pipeline artifact identity mismatch: %s", path)

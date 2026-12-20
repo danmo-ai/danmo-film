@@ -2,7 +2,7 @@
   <section class="lv-story-artifacts lv-section" :aria-label="$tt('video.longVideoArtifactsTitle')">
     <header class="lv-story-artifacts__header">
       <div class="lv-story-artifacts__heading">
-        <p>{{ copy('流程：故事回合 → 故事审校回合 → 导演回合 → 导演审校回合 → 确认制作方案；镜头组不属于故事层级。', 'Flow: story turn → story review turn → direction turn → direction review turn → blueprint approval; ShotGroups are not story hierarchy.') }}</p>
+        <p>{{ copy('流程：故事 → 故事审校 → 导演镜头意图 → 空间编译 → 导演执行 → 导演审校 → 确认制作方案；镜头组不属于故事层级。', 'Flow: story → story review → direction intent → spatial compile → direction execution → direction review → blueprint approval; ShotGroups are not story hierarchy.') }}</p>
       </div>
       <dl v-if="pipeline" class="lv-story-artifacts__totals" aria-label="Story artifact totals">
         <div><dt>{{ copy('场', 'Scenes') }}</dt><dd>{{ story.scenes.length }}</dd></div>
@@ -144,12 +144,14 @@
             <article v-for="row in group.rows" :key="`${row.shotId}-${row.lineIndex}`" class="lv-dialogue-row">
               <header>
                 <button type="button" class="lv-story-artifacts__id" @click="emit('open-shot', row.shotId)">{{ row.shotId }}</button>
-                <strong>{{ row.speakerName || copy('说话人未解析', 'Unresolved speaker') }}</strong>
+                <strong>{{ row.kind === 'voiceover' ? copy('旁白', 'Voiceover') : (row.speakerName || copy('说话人未解析', 'Unresolved speaker')) }}</strong>
+                <span class="lv-story-chip">{{ dialogueSpeechKindLabel(row.kind, uiLocale) }}</span>
                 <span class="lv-story-chip">{{ dialogueVisibilityLabel(row.visibility, uiLocale) }}</span>
               </header>
               <blockquote>{{ row.text }}</blockquote>
               <dl class="lv-dialogue-row__evidence">
-                <div><dt>speaker_id</dt><dd>{{ row.speakerId || copy('未解析', 'Unresolved') }}</dd></div>
+                <div><dt>kind</dt><dd>{{ row.kind }}</dd></div>
+                <div><dt>speaker_id</dt><dd>{{ row.speakerId || (row.kind === 'voiceover' ? '—' : copy('未解析', 'Unresolved')) }}</dd></div>
               </dl>
             </article>
           </section>
@@ -186,6 +188,7 @@ import { useI18n } from 'vue-i18n';
 import type { ScriptPipeline, ScriptShotListItem } from '@/types';
 import {
   buildStoryProjection,
+  dialogueSpeechKindLabel,
   dialogueVisibilityLabel,
   formatSourceLines,
 } from '@/utils/longVideoArtifacts';

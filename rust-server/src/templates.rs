@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RouteTemplate {
+pub struct ArtifactTemplate {
     pub template_id: String,
     pub template_version: String,
     pub path: String,
@@ -29,19 +29,19 @@ pub fn read_template_source(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-pub fn list_templates(path: &Path) -> Result<Vec<RouteTemplate>, String> {
+pub fn list_templates(path: &Path) -> Result<Vec<ArtifactTemplate>, String> {
     let markdown = read_template_source(path)?;
     parse_templates(&markdown)
 }
 
-pub fn load_template_by_id(path: &Path, template_id: &str) -> Result<RouteTemplate, String> {
+pub fn load_template_by_id(path: &Path, template_id: &str) -> Result<ArtifactTemplate, String> {
     list_templates(path)?
         .into_iter()
         .find(|template| template.template_id == template_id)
         .ok_or_else(|| format!("unknown template {template_id}"))
 }
 
-pub fn parse_templates(markdown: &str) -> Result<Vec<RouteTemplate>, String> {
+pub fn parse_templates(markdown: &str) -> Result<Vec<ArtifactTemplate>, String> {
     let mut out = Vec::new();
     let mut rest = markdown;
     while let Some(start) = rest.find("```yaml") {
@@ -55,11 +55,11 @@ pub fn parse_templates(markdown: &str) -> Result<Vec<RouteTemplate>, String> {
             continue;
         }
         let value: Value = serde_yaml::from_str(block).map_err(|error| error.to_string())?;
-        let template: RouteTemplate =
+        let template: ArtifactTemplate =
             serde_json::from_value(value).map_err(|error| error.to_string())?;
         if out
             .iter()
-            .any(|existing: &RouteTemplate| existing.template_id == template.template_id)
+            .any(|existing: &ArtifactTemplate| existing.template_id == template.template_id)
         {
             return Err(format!("duplicate template {}", template.template_id));
         }
@@ -72,7 +72,7 @@ pub fn parse_templates(markdown: &str) -> Result<Vec<RouteTemplate>, String> {
     Ok(out)
 }
 
-pub fn instantiate(template: &RouteTemplate, replacements: &Value) -> Value {
+pub fn instantiate(template: &ArtifactTemplate, replacements: &Value) -> Value {
     let mut scaffold = template.scaffold.clone();
     apply_replacements(&mut scaffold, replacements);
     scaffold
@@ -138,6 +138,26 @@ mod tests {
         assert!(shot.scaffold.get("input_manifest_hash").is_none());
         assert!(shot.scaffold.get("shot_id").is_none());
         assert!(shot.scaffold.get("dialogue_lines").is_some());
+        assert!(shot.scaffold.get("prop_ids").is_some());
+        assert_eq!(shot.scaffold["dialogue_lines"][0]["kind"], "dialogue");
         assert!(shot.scaffold.get("video_prompt").is_some());
+        assert!(shot
+            .scaffold
+            .pointer("/spatial_intent/exit_marks")
+            .is_some());
+        let prop = templates
+            .iter()
+            .find(|template| template.template_id == "film.story.prop")
+            .unwrap();
+        assert!(prop.scaffold.get("decision").is_some());
+        assert!(prop.scaffold.get("existing_prop_id").is_some());
+        assert!(prop.scaffold.get("body").is_some());
+        for id in ["film.story.character_look", "film.story.location_look"] {
+            let look = templates
+                .iter()
+                .find(|template| template.template_id == id)
+                .unwrap();
+            assert!(look.scaffold.get("existing_look_id").is_some());
+        }
     }
 }

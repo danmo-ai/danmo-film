@@ -998,6 +998,7 @@ export interface ScriptShotCastBinding {
 
 export interface ScriptDialogueLine {
   text: string;
+  kind?: 'dialogue' | 'voiceover' | string;
   speaker_id?: string;
   visibility?: string;
 }

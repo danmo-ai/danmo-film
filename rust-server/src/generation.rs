@@ -243,6 +243,19 @@ pub async fn generate_dialogue_audio(jobs: &JobStore, episode_id: &str) -> Resul
                 continue;
             }
             pending += 1;
+            let kind = line
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("dialogue");
+            if kind == "voiceover" {
+                missing.push(format!(
+                    "{} (voiceover has no narrator voice)",
+                    line.get("occurrence_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("line")
+                ));
+                continue;
+            }
             let speaker = line.get("speaker_id").and_then(Value::as_str).unwrap_or("");
             let character = characters.iter().find(|row| {
                 row.get("character_id").and_then(Value::as_str) == Some(speaker)

@@ -233,13 +233,28 @@ fn load_series_entities(series_id: &str) -> Result<(Vec<Value>, Vec<Value>, Vec<
                 if !series_look_visible(&look_body) {
                     continue;
                 }
-                looks.push(json!({
+                let mut look = json!({
                     "id": look_id,
                     "label": look_body.get("label").cloned().unwrap_or(json!("")),
                     "body": first_text(&look_body, &["visual_prompt", "body"]),
                     "reference_asset_id": look_body.get("reference_asset_id").cloned().unwrap_or(json!("")),
                     "wardrobe_ref_asset_id": look_body.get("wardrobe_ref_asset_id").cloned().unwrap_or(json!("")),
-                }));
+                });
+                copy_keys(
+                    &mut look,
+                    &look_body,
+                    &[
+                        "wardrobe",
+                        "hair",
+                        "accessories",
+                        "makeup",
+                        "visual_prompt",
+                        "negative_prompt",
+                        "identity_sheet_ref",
+                        "master_asset_ref",
+                    ],
+                );
+                looks.push(look);
             }
         }
         let mut character = json!({
@@ -293,12 +308,24 @@ fn load_series_entities(series_id: &str) -> Result<(Vec<Value>, Vec<Value>, Vec<
                 if !series_look_visible(&look_body) {
                     continue;
                 }
-                looks.push(json!({
+                let mut look = json!({
                     "id": look_id,
                     "label": look_body.get("label").cloned().unwrap_or(json!("")),
                     "body": look_body.get("body").cloned().unwrap_or(json!("")),
                     "reference_asset_id": look_body.get("reference_asset_id").cloned().unwrap_or(json!("")),
-                }));
+                });
+                copy_keys(
+                    &mut look,
+                    &look_body,
+                    &[
+                        "atmosphere",
+                        "base_lighting",
+                        "spatial_anchors",
+                        "negative_prompt",
+                        "master_asset_ref",
+                    ],
+                );
+                looks.push(look);
             }
         }
         let mut scene = json!({
@@ -328,6 +355,8 @@ fn load_series_entities(series_id: &str) -> Result<(Vec<Value>, Vec<Value>, Vec<
             &body,
             &[
                 "description",
+                "body",
+                "aliases",
                 "category",
                 "scope",
                 "reference_asset_id",
@@ -340,75 +369,449 @@ fn load_series_entities(series_id: &str) -> Result<(Vec<Value>, Vec<Value>, Vec<
     Ok((characters, scenes, props))
 }
 
-fn save_series_entities(series_id: &str, state: &Value) -> Result<(), String> {
+pub fn series_entity_catalog(series_id: &str) -> Result<Value, String> {
+    let (characters, locations, props) = load_series_entities(series_id)?;
+    let convert = |rows: Vec<Value>, id_key: &str, owner_key: &str| {
+        rows.into_iter()
+            .map(|mut row| {
+                let id = row
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(map) = row.as_object_mut() {
+                    map.remove("id");
+                }
+                row[id_key] = json!(id);
+                row["scope"] = json!("series");
+                row["owner_episode_id"] = json!("");
+                if let Some(looks) = row.get("looks").and_then(Value::as_array).cloned() {
+                    row["looks"] = json!(looks
+                        .into_iter()
+                        .map(|mut look| {
+                            let look_id = look
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if let Some(map) = look.as_object_mut() {
+                                map.remove("id");
+                            }
+                            look["look_id"] = json!(look_id);
+                            look[owner_key] = json!(id);
+                            look["scope"] = json!("series");
+                            look["owner_episode_id"] = json!("");
+                            look
+                        })
+                        .collect::<Vec<_>>());
+                }
+                row
+            })
+            .collect::<Vec<_>>()
+    };
+    Ok(json!({
+        "characters": convert(characters, "character_id", "character_id"),
+        "locations": convert(locations, "location_id", "location_id"),
+        "props": convert(props, "prop_id", ""),
+    }))
+}
+
+pub fn promote_episode_entity(episode_id: &str, request: &Value) -> Result<Value, String> {
+    let kind = request.get("kind").and_then(Value::as_str).unwrap_or("");
+    let (collection, id_key, master_kind, look_kind) = match kind {
+        "character" => (
+            "characters",
+            "character_id",
+            "production.character",
+            Some("production.character_look"),
+        ),
+        "scene" | "location" => (
+            "locations",
+            "location_id",
+            "production.location",
+            Some("production.location_look"),
+        ),
+        "prop" => ("props", "prop_id", "production.prop", None),
+        _ => return Err("promotion kind must be character, scene/location or prop".into()),
+    };
+    let episode =
+        find_episode(episode_id)?.ok_or_else(|| "long video episode not found".to_string())?;
+    let series_id = episode
+        .value
+        .get("series_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if series_id.is_empty() {
+        return Err("episode is not attached to a series".into());
+    }
+    let look_id = request
+        .get("look_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    if look_id.is_some() && look_kind.is_none() {
+        return Err("props do not have looks".into());
+    }
+    let mut pipeline = load_latest_pipeline(episode_id).unwrap_or(json!({}));
+    let existing = pipeline
+        .pointer(&format!("/entity_registry/{collection}"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let requested_id = request
+        .get("entity_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let registry_entity = existing.iter().find(|row| {
+        row.get(id_key)
+            .or_else(|| row.get("element_id"))
+            .or_else(|| row.get("id"))
+            .and_then(Value::as_str)
+            == Some(requested_id)
+    });
+    let entity = request
+        .get("entity")
+        .cloned()
+        .or_else(|| registry_entity.cloned())
+        .ok_or_else(|| format!("{kind} {requested_id} was not found"))?;
+    let id = entity
+        .get(id_key)
+        .or_else(|| entity.get("element_id"))
+        .or_else(|| entity.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or(requested_id)
+        .to_string();
+    if id.is_empty() {
+        return Err("entity_id is required".into());
+    }
+    let look = if let Some(look_id) = look_id {
+        entity
+            .get("looks")
+            .and_then(Value::as_array)
+            .and_then(|looks| {
+                looks
+                    .iter()
+                    .find(|look| {
+                        look.get("look_id")
+                            .or_else(|| look.get("id"))
+                            .and_then(Value::as_str)
+                            == Some(look_id)
+                    })
+                    .cloned()
+            })
+            .or_else(|| request.get("look").cloned())
+            .ok_or_else(|| format!("look {look_id} was not found"))?
+    } else {
+        Value::Null
+    };
+
+    write_series_master(
+        series_id,
+        id_key,
+        master_kind,
+        look_kind,
+        &id,
+        &entity,
+        look_id,
+        &look,
+    )?;
+
+    let existing_key = match kind {
+        "character" => "existing_character_id",
+        "prop" => "existing_prop_id",
+        _ => "existing_location_id",
+    };
+    if let Some(rows) = pipeline
+        .get_mut("entity_registry")
+        .and_then(|registry| registry.get_mut(collection))
+        .and_then(Value::as_array_mut)
+    {
+        if let Some(row) = rows.iter_mut().find(|row| {
+            row.get(id_key)
+                .or_else(|| row.get("element_id"))
+                .or_else(|| row.get("id"))
+                .and_then(Value::as_str)
+                == Some(id.as_str())
+        }) {
+            row["decision"] = json!("reuse");
+            row[existing_key] = json!(id);
+            row["scope"] = json!("series");
+            row["owner_episode_id"] = json!("");
+            if let Some(looks) = row.get_mut("looks").and_then(Value::as_array_mut) {
+                for item in looks.iter_mut() {
+                    let item_id = item
+                        .get("look_id")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if look_id.is_none() || look_id == Some(item_id.as_str()) {
+                        item["decision"] = json!("reuse");
+                        item["existing_look_id"] = json!(item_id);
+                        item["scope"] = json!("series");
+                        item["owner_episode_id"] = json!("");
+                    }
+                }
+            }
+        }
+    }
+    save_pipeline(episode_id, &pipeline)?;
+    update_episode_promotion_state(&episode, kind, &id, look_id, &entity, &look)?;
+    let updated_episode =
+        find_episode(episode_id)?.ok_or_else(|| "episode not found after promotion".to_string())?;
+    Ok(
+        json!({"series": get_series(series_id)?.ok_or_else(|| "series not found after promotion".to_string())?, "episode": episode_detail(&updated_episode)}),
+    )
+}
+
+fn write_series_master(
+    series_id: &str,
+    id_key: &str,
+    master_kind: &str,
+    look_kind: Option<&str>,
+    id: &str,
+    entity: &Value,
+    look_id: Option<&str>,
+    look: &Value,
+) -> Result<(), String> {
     let base = library_root()
         .join("series")
         .join(series_id)
         .join("entities");
-    if let Some(rows) = state.get("characters").and_then(Value::as_array) {
-        for row in rows {
-            let id = row.get("id").and_then(Value::as_str).unwrap_or("");
-            if id.is_empty() {
-                continue;
-            }
-            let path = base.join("characters").join(format!("{id}.json"));
-            let mut body = read_entity(&path)?
-                .map(|(_, body)| body)
-                .unwrap_or(json!({}));
-            body["scope"] = json!("series");
-            body["owner_episode_id"] = json!("");
-            copy_keys(
-                &mut body,
-                row,
-                &[
-                    "name",
-                    "role",
-                    "identity_baseline",
-                    "visual_identity",
-                    "voice_id",
-                    "voice_model_ref",
-                ],
-            );
-            write_entity(&path, "production.character", id, body)?;
+    let entity_path = base
+        .join(if id_key == "character_id" {
+            "characters"
+        } else if id_key == "location_id" {
+            "locations"
+        } else {
+            "props"
+        })
+        .join(format!("{id}.json"));
+    let mut master = if look_id.is_some() {
+        read_entity(&entity_path)?
+            .map(|(_, body)| body)
+            .unwrap_or_else(|| entity.clone())
+    } else {
+        entity.clone()
+    };
+    if let Some(map) = master.as_object_mut() {
+        for key in [
+            "id",
+            "element_id",
+            "decision",
+            "existing_character_id",
+            "existing_location_id",
+            "existing_prop_id",
+            "source",
+            "series_look_ids",
+            "looks",
+        ] {
+            map.remove(key);
         }
     }
-    if let Some(rows) = state.get("scenes").and_then(Value::as_array) {
-        for row in rows {
-            let id = row.get("id").and_then(Value::as_str).unwrap_or("");
-            if id.is_empty() {
+    master[id_key] = json!(id);
+    master["scope"] = json!("series");
+    master["owner_episode_id"] = json!("");
+
+    let mut selected_looks = entity
+        .get("looks")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if look_id.is_some() {
+        selected_looks = vec![look.clone()];
+    }
+    if let Some(look_kind) = look_kind {
+        let look_dir = base.join(if id_key == "character_id" {
+            "character-looks"
+        } else {
+            "location-looks"
+        });
+        let mut refs = master
+            .get("look_refs")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for mut item in selected_looks {
+            let item_id = item
+                .get("look_id")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if item_id.is_empty() {
                 continue;
             }
-            let path = base.join("locations").join(format!("{id}.json"));
-            let mut body = read_entity(&path)?
-                .map(|(_, body)| body)
-                .unwrap_or(json!({}));
-            body["scope"] = json!("series");
-            copy_keys(&mut body, row, &["name", "time_of_day", "weather"]);
-            write_entity(&path, "production.location", id, body)?;
+            if let Some(map) = item.as_object_mut() {
+                for key in ["id", "decision", "existing_look_id"] {
+                    map.remove(key);
+                }
+            }
+            item["look_id"] = json!(item_id);
+            item[id_key] = json!(id);
+            item["scope"] = json!("series");
+            item["owner_episode_id"] = json!("");
+            write_entity(
+                &look_dir.join(format!("{item_id}.json")),
+                look_kind,
+                &item_id,
+                item,
+            )?;
+            if !refs.iter().any(|reference| {
+                reference.get("artifact_id").and_then(Value::as_str) == Some(item_id.as_str())
+            }) {
+                refs.push(json!({"artifact_id": item_id}));
+            }
+        }
+        master["look_refs"] = json!(refs);
+        let default_id = entity
+            .get("default_look_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !default_id.is_empty()
+            && refs.iter().any(|reference| {
+                reference.get("artifact_id").and_then(Value::as_str) == Some(default_id)
+            })
+        {
+            master["default_look_ref"] = json!({"artifact_id":default_id});
         }
     }
-    if let Some(rows) = state.get("props").and_then(Value::as_array) {
+    write_entity(&entity_path, master_kind, id, master)
+}
+
+fn update_episode_promotion_state(
+    episode: &EpisodeFile,
+    kind: &str,
+    id: &str,
+    look_id: Option<&str>,
+    entity: &Value,
+    look: &Value,
+) -> Result<(), String> {
+    let mut document = episode.value.clone();
+    if !document.get("state").is_some_and(Value::is_object) {
+        document["state"] = json!({});
+    }
+    let state = document
+        .get_mut("state")
+        .and_then(Value::as_object_mut)
+        .expect("state object");
+    let default_look = entity.get("default_look_id").cloned().unwrap_or(json!(""));
+    match kind {
+        "character" => {
+            if look_id.is_none() {
+                if let Some(rows) = state.get_mut("characters").and_then(Value::as_array_mut) {
+                    rows.retain(|row| row.get("id").and_then(Value::as_str) != Some(id));
+                }
+            }
+            if let Some(rows) = state.get_mut("cast").and_then(Value::as_array_mut) {
+                let mut found = false;
+                for row in rows
+                    .iter_mut()
+                    .filter(|row| row.get("character_id").and_then(Value::as_str) == Some(id))
+                {
+                    found = true;
+                    row["source"] = json!("series");
+                    row["default_look_id"] = default_look.clone();
+                    if let Some(look_id) = look_id {
+                        if let Some(looks) =
+                            row.get_mut("episode_looks").and_then(Value::as_array_mut)
+                        {
+                            looks.retain(|item| {
+                                item.get("id").and_then(Value::as_str) != Some(look_id)
+                            });
+                        }
+                    }
+                }
+                if !found && look_id.is_none() {
+                    rows.push(
+                        json!({"character_id":id,"source":"series","default_look_id":default_look}),
+                    );
+                }
+            }
+        }
+        "scene" | "location" => {
+            if look_id.is_none() {
+                if let Some(rows) = state.get_mut("scenes").and_then(Value::as_array_mut) {
+                    rows.retain(|row| row.get("id").and_then(Value::as_str) != Some(id));
+                }
+            }
+            if let Some(rows) = state.get_mut("scene_cast").and_then(Value::as_array_mut) {
+                let mut found = false;
+                for row in rows
+                    .iter_mut()
+                    .filter(|row| row.get("scene_id").and_then(Value::as_str) == Some(id))
+                {
+                    found = true;
+                    row["source"] = json!("series");
+                    row["default_look_id"] = default_look.clone();
+                    if let Some(look_id) = look_id {
+                        if let Some(looks) =
+                            row.get_mut("episode_looks").and_then(Value::as_array_mut)
+                        {
+                            looks.retain(|item| {
+                                item.get("id").and_then(Value::as_str) != Some(look_id)
+                            });
+                        }
+                    }
+                }
+                if !found && look_id.is_none() {
+                    rows.push(
+                        json!({"scene_id":id,"source":"series","default_look_id":default_look}),
+                    );
+                }
+            }
+        }
+        "prop" => {
+            if let Some(rows) = state.get_mut("props").and_then(Value::as_array_mut) {
+                rows.retain(|row| row.get("id").and_then(Value::as_str) != Some(id));
+            }
+        }
+        _ => {}
+    }
+    let _ = look;
+    write_json(&episode.path, &document)
+}
+fn save_series_entities(series_id: &str, state: &Value) -> Result<(), String> {
+    for (key, id_key, master_kind, look_kind) in [
+        (
+            "characters",
+            "character_id",
+            "production.character",
+            Some("production.character_look"),
+        ),
+        (
+            "scenes",
+            "location_id",
+            "production.location",
+            Some("production.location_look"),
+        ),
+        ("props", "prop_id", "production.prop", None),
+    ] {
+        let Some(rows) = state.get(key).and_then(Value::as_array) else {
+            continue;
+        };
         for row in rows {
-            let id = row.get("id").and_then(Value::as_str).unwrap_or("");
+            let id = row
+                .get("id")
+                .or_else(|| row.get(id_key))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             if id.is_empty() {
                 continue;
             }
-            let path = base.join("props").join(format!("{id}.json"));
-            let mut body = read_entity(&path)?
-                .map(|(_, body)| body)
-                .unwrap_or(json!({}));
-            body["scope"] = json!("series");
-            copy_keys(
-                &mut body,
+            write_series_master(
+                series_id,
+                id_key,
+                master_kind,
+                look_kind,
+                id,
                 row,
-                &["name", "description", "category", "reference_asset_id"],
-            );
-            write_entity(&path, "production.prop", id, body)?;
+                None,
+                &Value::Null,
+            )?;
         }
     }
     Ok(())
 }
-
 fn entity_bodies(dir: &Path) -> Result<Vec<(String, Value)>, String> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -440,7 +843,14 @@ fn read_entity(path: &Path) -> Result<Option<(String, Value)>, String> {
                 .unwrap_or("")
                 .to_string()
         });
-    let body = row.get("body").cloned().unwrap_or(row);
+    let is_envelope = row.get("kind").is_some()
+        && row.get("artifact_id").is_some()
+        && row.get("body").is_some_and(Value::is_object);
+    let body = if is_envelope {
+        row.get("body").cloned().unwrap_or(row)
+    } else {
+        row
+    };
     Ok(Some((id, body)))
 }
 
@@ -463,11 +873,11 @@ fn entity_scope(body: &Value) -> &str {
             return scope;
         }
     }
-    if body
+    if !body
         .get("owner_episode_id")
         .and_then(Value::as_str)
         .unwrap_or("")
-        != ""
+        .is_empty()
     {
         "episode"
     } else {
@@ -785,7 +1195,7 @@ pub fn write_record(episode_id: &str, record: &Value) -> Result<(), String> {
     write_json(&path, record)
 }
 
-/// Fields the Route T pipeline does not write. Client responses omit them.
+/// Fields the blueprint pipeline does not write. Client responses omit them.
 pub fn pipeline_for_client(mut pipe: Value) -> Value {
     if let Some(obj) = pipe.as_object_mut() {
         for key in [

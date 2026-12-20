@@ -1643,6 +1643,23 @@ export const api = {
       return response.data as LongVideoSeriesDetail;
     },
 
+    async promoteEpisodeEntity(
+      episodeId: string,
+      body: {
+        kind: 'character' | 'scene' | 'prop';
+        entity_id: string;
+        entity: unknown;
+        look_id?: string;
+        look?: unknown;
+      },
+    ): Promise<{ series: LongVideoSeriesDetail; episode: unknown }> {
+      const response = await client.post(
+        `/api/long-video/episodes/${encodeURIComponent(episodeId)}/entities/promote`,
+        body,
+      );
+      return response.data as { series: LongVideoSeriesDetail; episode: unknown };
+    },
+
     async deleteSeries(seriesId: string): Promise<void> {
       await client.delete(`/api/long-video/series/${encodeURIComponent(seriesId)}`);
     },
@@ -2132,17 +2149,11 @@ export const api = {
       return response.data as ProductionSnapshot;
     },
 
-    async reparse(episodeId: string, body: {
+    async reparse(episodeId: string, body: import('@/types').ProductionRunOptions & {
       preserve_script: boolean;
       preserve_characters: boolean;
       preserve_scenes: boolean;
       preserve_props: boolean;
-      script_text?: string;
-      model?: string;
-      locale?: string;
-      target_duration_sec?: number;
-      preferred_shot_sec?: number;
-      max_shot_sec?: number;
     }): Promise<import('@/types').ProductionJobStart> {
       const response = await client.post(
         `/api/productions/episode/${encodeURIComponent(episodeId)}/reparse`,

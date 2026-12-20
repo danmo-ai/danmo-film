@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
-description = "Danmo Film Rust server: models.dev catalog, Route T story gates, and embedded agent"
+description = "Danmo Film Rust server: models.dev catalog, story and direction gates, and embedded agent"
 
 [[bin]]
 name = "danmo-film-rust"

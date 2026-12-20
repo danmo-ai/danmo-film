@@ -12,15 +12,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/danmo-ai/danmo-film/core/port"
 	"github.com/danmo-ai/danmo-film/core/service/artifacts"
 )
+
+// processInstanceID identifies this process for parse-job ownership. It must be
+// shared by every ProductionService in the process: a per-service nanosecond id
+// made the job reconciler treat its own live job as orphaned and resume it.
+var processInstanceID = fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 
 // ProductionService wires the single scriptparse engine to the authorities.
 type ProductionService struct {
@@ -47,7 +56,7 @@ func NewProductionService(workspace string, records port.ProductionStore, episod
 		Files:     artifacts.NewStore(workspace),
 		Runs:      artifacts.NewRunRecorder(workspace),
 		Records:   records, Episodes: episodes, Series: series, LLM: llm, Calls: calls,
-		InstanceID: fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano()),
+		InstanceID: processInstanceID,
 		engine:     NewFileArtifactStore(workspace),
 	}
 }
@@ -442,7 +451,28 @@ func (s *ProductionService) loadRunWithBindings(episodeID string, withBindings b
 	}
 	pipe, err := s.engine.LoadLatestPipeline(scriptID, versionID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("restore authoritative pipeline: %w", err)
+		// A repair bumps version_id before the candidate snapshot is written. If a
+		// run stopped in between, the record points at a version that has no
+		// pipeline.json at all. Falling back to the base version restores the last
+		// persisted authority instead of leaving the whole episode unreadable; the
+		// pointer is repaired so the next load does not repeat the failure.
+		base := basePipelineVersionID(versionID)
+		if base == versionID {
+			return nil, nil, fmt.Errorf("restore authoritative pipeline: %w", err)
+		}
+		fallback, fbErr := s.engine.LoadLatestPipeline(scriptID, base)
+		if fbErr != nil || fallback == nil {
+			return nil, nil, fmt.Errorf("restore authoritative pipeline: %w", err)
+		}
+		log.Printf("production %s: version %s has no loadable snapshot (%v); falling back to base %s and repairing the pointer",
+			agg.ID, versionID, err, base)
+		state := cloneState(agg.State)
+		state["version_id"] = base
+		if _, updErr := s.Records.UpdateAggregate(port.AggProductionPipeline, agg.ID, "", state); updErr != nil {
+			return nil, nil, fmt.Errorf("restore authoritative pipeline: %w (base fallback pointer repair failed: %v)", err, updErr)
+		}
+		agg.State = state
+		pipe, err = fallback, nil
 	}
 	if withBindings {
 		if err := s.applyAssetBindings(agg, pipe); err != nil {
@@ -450,6 +480,54 @@ func (s *ProductionService) loadRunWithBindings(episodeID string, withBindings b
 		}
 	}
 	return agg, pipe, nil
+}
+
+// reconcileAssetBindings retires prop bindings whose entity is gone from the
+// current registry and re-syncs display text for the ones still present. It runs
+// on the compile write path only; preview stays read-only.
+func (s *ProductionService) reconcileAssetBindings(agg *port.ProductionRecord, pipe *ScriptPipeline) {
+	if pipe == nil || pipe.EntityRegistry == nil {
+		return
+	}
+	rows, err := s.Records.ListAggregates(port.AggAssetBinding, agg.SeriesID, agg.EpisodeID, 500)
+	if err != nil {
+		return
+	}
+	live := map[string]RegistryProp{}
+	for _, prop := range pipe.EntityRegistry.Props {
+		live[prop.ElementID] = prop
+	}
+	for _, row := range rows {
+		if row.Status != "bound" || stateText(row.State["production_id"]) != agg.ID {
+			continue
+		}
+		if stateText(row.State["entity_kind"]) != "prop" {
+			continue
+		}
+		entityID := stateText(row.State["entity_id"])
+		state := cloneState(row.State)
+		prop, ok := live[entityID]
+		if !ok {
+			// Annotate only. A scene that is absent from today's cut may come back
+			// on the next reparse, and applyAssetBindings already ignores entities
+			// the registry does not contain, so this changes no generation input.
+			if stateText(state["stale_reason"]) == "" {
+				state["stale_reason"] = "prop is not present in the current entity registry"
+				if _, err := s.Records.UpdateAggregate(port.AggAssetBinding, row.ID, "", state); err != nil {
+					log.Printf("mark stale prop binding %s: %v", row.ID, err)
+				}
+			}
+			continue
+		}
+		delete(state, "stale_reason")
+		if stateText(state["name"]) == prop.Name && stateText(state["description"]) == prop.Description {
+			continue
+		}
+		state["name"], state["description"] = prop.Name, prop.Description
+		if _, err := s.Records.UpdateAggregate(port.AggAssetBinding, row.ID, "", state); err != nil {
+			log.Printf("re-sync prop binding %s: %v", row.ID, err)
+		}
+	}
 }
 
 // applyAssetBindings overlays the human-bound look/location master assets onto
@@ -498,10 +576,12 @@ func (s *ProductionService) applyAssetBindings(agg *port.ProductionRecord, pipe 
 				}
 				// Empty means explicitly text-only, not a missing required asset.
 				prop.ReferenceAssetID = assetID
-				if name != "" {
+				// The registry owns identity text. A binding contributes the
+				// reference image, not a rename/description from an older cut.
+				if prop.Name == "" {
 					prop.Name = name
 				}
-				if description != "" {
+				if prop.Description == "" {
 					prop.Description = description
 				}
 			}
@@ -609,7 +689,9 @@ func (s *ProductionService) prepareRun(episodeID string, opts ProductionRunOptio
 		// A pointer without a snapshot means the engine pipeline was never
 		// initialized (adopt-before-first-run); fall through to the locked
 		// script path instead of failing on a stale pointer.
-		if !errors.Is(loadErr, os.ErrNotExist) {
+		// A legacy-schema snapshot is as unusable as a missing one: regenerate it
+		// from the locked script instead of blocking the parse that would fix it.
+		if !errors.Is(loadErr, os.ErrNotExist) && !errors.Is(loadErr, ErrPipelineSchemaUnsupported) {
 			return nil, nil, loadErr
 		}
 	}
@@ -657,9 +739,40 @@ func (s *ProductionService) prepareRun(episodeID string, opts ProductionRunOptio
 	return fresh, pipe, nil
 }
 
+var repairVersionSuffix = regexp.MustCompile(`_r[0-9]+$`)
+
+// basePipelineVersionID strips the repair bump suffix (ver__x_r<nanos>) so a
+// missing bumped snapshot can fall back to the version it was derived from.
+func basePipelineVersionID(versionID string) string {
+	return repairVersionSuffix.ReplaceAllString(strings.TrimSpace(versionID), "")
+}
+
+// productionRunLocks makes a second blueprint run for the same episode fail
+// fast instead of racing version ids, group records and approval hashes.
+var productionRunLocks sync.Map
+
+// ensurePipelineSnapshot guarantees the version a production record is about to
+// point at actually has a loadable pipeline.json. Auto-repair bumps version_id
+// and the open-blocker path returns before any stage packet is written, which
+// used to leave every production endpoint failing on a missing directory.
+func (s *ProductionService) ensurePipelineSnapshot(pipe *ScriptPipeline) error {
+	if s == nil || s.engine == nil || pipe == nil || pipe.ScriptID == "" || pipe.VersionID == "" {
+		return nil
+	}
+	if persisted, err := s.engine.LoadLatestPipeline(pipe.ScriptID, pipe.VersionID); err == nil && persisted != nil {
+		return nil
+	}
+	return persistLocalStage(pipe, s.engine, StageBlueprint, map[string]any{
+		"decision": "snapshot_pointer_sync",
+	})
+}
+
 // persistAfterRun stores the authoritative engine snapshot pointer + workflow
 // summary. Content bodies stay in artifacts; state carries only pointers.
 func (s *ProductionService) persistAfterRun(agg *port.ProductionRecord, pipe *ScriptPipeline, runErr error) error {
+	if err := s.ensurePipelineSnapshot(pipe); err != nil {
+		return fmt.Errorf("persist pipeline snapshot before pointer update: %w", err)
+	}
 	fresh, err := s.Records.GetAggregate(port.AggProductionPipeline, agg.ID)
 	if err != nil || fresh == nil {
 		return fmt.Errorf("production aggregate lost")
@@ -691,9 +804,15 @@ func (s *ProductionService) snapshot(agg *port.ProductionRecord) (*ProductionSna
 	state := cloneState(agg.State)
 	workflow, _ := state["workflow"].(map[string]any)
 	delete(state, "workflow")
+	status := agg.Status
+	// Status and workflow are written by different paths. An approved workflow
+	// can never mean "awaiting blueprint confirmation"; never show that pair.
+	if status == "awaiting_blueprint" && workflow["shots_approved"] == true {
+		status = "blueprint_approved"
+	}
 	return &ProductionSnapshot{
 		ProductionID: agg.ID, EpisodeID: agg.EpisodeID, SeriesID: agg.SeriesID,
-		Status:       agg.Status,
+		Status:       status,
 		LockedScript: stateMap(agg.State["locked_script_ref"]),
 		StoryLockRef: stateMap(agg.State["story_lock_ref"]),
 		DirectionRef: stateMap(agg.State["direction_lock_ref"]),

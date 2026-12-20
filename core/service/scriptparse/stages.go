@@ -64,7 +64,7 @@ func storyMapPrompt(pipe *ScriptPipeline, existing *ExistingRoster) string {
 	for _, sc := range pipe.SceneIndex {
 		idx = append(idx, fmt.Sprintf("%s %s (L%d-L%d)", sc.SceneID, sc.Heading, sc.SourceStartLine, sc.SourceEndLine))
 	}
-	return fmt.Sprintf("Title: %s\nScene index:\n%s\nPrevious episode:\n%s\nNumbered script:\n%s\nCatalog:\n%s\n%s", pipe.Title, strings.Join(idx, "\n"), formatContinuityContext(pipe.ContinuityBridge), pipe.SourceDocument.NumberedText, formatExistingRosterBlock(existing), localeBlock(pipe.Locale))
+	return fmt.Sprintf("Title: %s\nScene index:\n%s\nPrevious episode:\n%s\nNumbered script:\n%s\nCatalog:\n%s\n%s", pipe.Title, strings.Join(idx, "\n"), formatContinuityContext(pipe), pipe.SourceDocument.NumberedText, formatExistingRosterBlock(existing), localeBlock(pipe.Locale))
 }
 func mergeShotListsBySceneOrder(index []SceneIndexEntry, kept, neu []ShotListItem) []ShotListItem {
 	byScene := map[string][]ShotListItem{}

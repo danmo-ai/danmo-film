@@ -572,6 +572,7 @@ type AuditIssue struct {
 type AuditReport struct {
 	ArtifactID      string       `json:"artifact_id"`
 	SourceVersionID string       `json:"source_version_id,omitempty"`
+	ContentHash     string       `json:"content_hash,omitempty"`
 	Issues          []AuditIssue `json:"issues,omitempty"`
 	ReviewStatus    string       `json:"review_status,omitempty"`
 }

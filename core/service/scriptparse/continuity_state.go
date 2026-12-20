@@ -8,6 +8,8 @@ func ReviewContinuityDeterministic(pipe *ScriptPipeline) error {
 	if pipe == nil || pipe.Continuity == nil {
 		return nil
 	}
+	// A previous episode's cast must never appear as this episode's continuity.
+	SanitizeContinuityRoster(pipe)
 	byScene := map[string]int{}
 	for i := range pipe.Continuity.SceneStates {
 		byScene[pipe.Continuity.SceneStates[i].SceneID] = i

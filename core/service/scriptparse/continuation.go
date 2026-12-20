@@ -344,8 +344,30 @@ func (s *ProductionService) invalidatePixelDependents(agg *port.ProductionRecord
 
 // BindGroupGuideVideo binds an existing Film video asset as this group's motion
 // reference (for example an uploaded white-model clip used to guide blocking and pacing).
-func (s *ProductionService) BindGroupGuideVideo(episodeID, groupID, assetID string) error {
+// UnbindGroupGuideVideo removes the blockout guide from a group. The locked
+// manifest changes with it, so the group must be recompiled before submit; the
+// uploaded Film asset itself is left untouched in the gallery.
+func (s *ProductionService) UnbindGroupGuideVideo(episodeID, groupID string) error {
 	agg, err := s.Records.GetAggregate(port.AggProductionPipeline, "prod_"+episodeID)
+	if err != nil || agg == nil {
+		return fmt.Errorf("episode %s has no production", episodeID)
+	}
+	row, err := s.Records.GetAggregate(port.AggShotGroup, agg.ID+"_group_"+groupID)
+	if err != nil || row == nil {
+		return fmt.Errorf("shot group %s not compiled for episode %s", groupID, episodeID)
+	}
+	state := cloneState(row.State)
+	delete(state, "guide_video_asset_ref")
+	delete(state, "guide_video_duration_sec")
+	delete(state, "guide_video_source_hash")
+	if _, err := s.Records.UpdateAggregate(port.AggShotGroup, row.ID, "", state); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *ProductionService) BindGroupGuideVideo(episodeID, groupID, assetID string) error {
+	agg, pipe, err := s.loadRun(episodeID)
 	if err != nil || agg == nil {
 		return fmt.Errorf("episode %s has no production", episodeID)
 	}
@@ -368,9 +390,48 @@ func (s *ProductionService) BindGroupGuideVideo(episodeID, groupID, assetID stri
 	if err != nil {
 		return fmt.Errorf("guide video path: %w", err)
 	}
+	seriesDetail, err := s.Series.Get(agg.SeriesID)
+	if err != nil {
+		return fmt.Errorf("guide video series: %w", err)
+	}
+	world, err := PrevizWorldFromSeries(s.Workspace, seriesDetail, pipe.SceneSpaces)
+	if err != nil {
+		return fmt.Errorf("guide video world binding is invalid: %w", err)
+	}
+	guideSourceHash := ""
+	if asset.Metadata != nil {
+		if cut, ok := asset.Metadata["previz_cut_count"]; ok && stateInt(cut) != 1 {
+			return fmt.Errorf("guide video must contain exactly one continuous camera take")
+		}
+		if source := stateText(asset.Metadata["previz_source_hash"]); source != "" {
+			expected, hashErr := previzGroupSourceHash(pipe, stateStrings(row.State["shot_ids"]), stateFloat(row.State["duration_sec"]), world)
+			if hashErr != nil {
+				return fmt.Errorf("guide video source hash: %w", hashErr)
+			}
+			if source != expected {
+				return fmt.Errorf("guide video was rendered from an outdated previz source hash")
+			}
+			guideSourceHash = expected
+		}
+	}
 	duration, err := assemble.ProbeMediaDuration(path)
 	if err != nil || duration <= 0 {
 		return fmt.Errorf("guide video must be ffprobe-readable with positive duration: %v", err)
+	}
+	if asset.Metadata != nil {
+		worldID := stateText(asset.Metadata["previz_world_id"])
+		worldHash := stateText(asset.Metadata["previz_world_hash"])
+		if worldID != "" || worldHash != "" {
+			if world == nil {
+				return fmt.Errorf("guide video declares a world but the series has no bound world")
+			}
+			if worldID != "" && worldID != world.WorldID {
+				return fmt.Errorf("guide video world %s does not match bound world %s", worldID, world.WorldID)
+			}
+			if worldHash != "" && worldHash != world.ContentHash {
+				return fmt.Errorf("guide video world hash is stale; rebuild the clip from the current world")
+			}
+		}
 	}
 	expected := stateFloat(row.State["duration_sec"])
 	if expected > 0 && math.Abs(duration-expected) > 1.0/24.0+0.01 {
@@ -379,6 +440,11 @@ func (s *ProductionService) BindGroupGuideVideo(episodeID, groupID, assetID stri
 	state := cloneState(row.State)
 	state["guide_video_asset_ref"] = assetID
 	state["guide_video_duration_sec"] = duration
+	// Record which cut this clip was rendered from so preview/handoff/submit can
+	// flag it after a reparse instead of silently reusing another cut's guide.
+	if guideSourceHash != "" {
+		state["guide_video_source_hash"] = guideSourceHash
+	}
 	if _, err := s.Records.UpdateAggregate(port.AggShotGroup, row.ID, "", state); err != nil {
 		return err
 	}

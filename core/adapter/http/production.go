@@ -3,12 +3,14 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/danmo-ai/danmo-film/core/config"
 	"github.com/danmo-ai/danmo-film/core/domain/activity"
 	"github.com/danmo-ai/danmo-film/core/runtimepaths"
 	"github.com/danmo-ai/danmo-film/core/service/artifacts"
@@ -32,6 +34,8 @@ func (a *App) registerProductions(r *gin.Engine) {
 	g.GET("/episode/:episode_id", a.productionGet)
 	g.POST("/episode/:episode_id/blueprint/run", a.productionRunBlueprint)
 	g.POST("/episode/:episode_id/reparse", a.productionReparse)
+	g.POST("/episode/:episode_id/project", a.productionSyncProjection)
+	g.POST("/episode/:episode_id/revalidate", a.productionRevalidate)
 	g.GET("/episode/:episode_id/blueprint/review", a.productionBlueprintReview)
 	g.POST("/episode/:episode_id/blueprint/approve", a.productionApproveBlueprint)
 	g.POST("/episode/:episode_id/shots/:shot_id/edit", a.productionEditShot)
@@ -252,6 +256,36 @@ func (a *App) productionGet(c *gin.Context) {
 	c.JSON(http.StatusOK, snap)
 }
 
+// productionSyncProjection repairs the workbench projection from the
+// authoritative engine pipeline (e.g. after a job finished while the client was
+// gone). Idempotent and read-only with respect to story content.
+func (a *App) productionSyncProjection(c *gin.Context) {
+	if !a.requireProductionDeps(c) {
+		return
+	}
+	if err := a.productionService().SyncEpisodeProjection(c.Param("episode_id")); err != nil {
+		productionFail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"synced": true, "episode_id": c.Param("episode_id")})
+}
+
+// productionRevalidate re-runs deterministic checks (no LLM) and rebinds the
+// review hashes, so a stale finding that a later fix already resolved does not
+// demand another repair round before the human can confirm.
+func (a *App) productionRevalidate(c *gin.Context) {
+	if !a.requireProductionDeps(c) {
+		return
+	}
+	snap, err := a.productionService().RevalidateProduction(c.Param("episode_id"))
+	if err != nil {
+		productionFail(c, err)
+		return
+	}
+	a.syncWorkbenchProjection(c, c.Param("episode_id"))
+	c.JSON(http.StatusOK, snap)
+}
+
 func (a *App) productionReparse(c *gin.Context) {
 	if !a.requireProductionDeps(c) || !a.requireLLM(c) {
 		return
@@ -383,7 +417,33 @@ func (a *App) productionApproveBlueprint(c *gin.Context) {
 		return
 	}
 	a.syncWorkbenchProjection(c, c.Param("episode_id"))
+	// Auto-compile the newly approved cut so the storyboard never shows groups
+	// from a previous cut. Deterministic and idempotent; a failure must not undo
+	// the approval (the manual recompile action stays available).
+	a.autoCompileApprovedGroups(c.Param("episode_id"))
 	c.JSON(http.StatusOK, snap)
+}
+
+// autoCompileApprovedGroups resolves the same model profile/capability the
+// media endpoints use and compiles the episode's groups. Errors are logged, not
+// returned: approval is already committed.
+func (a *App) autoCompileApprovedGroups(episodeID string) {
+	profile := a.productionService().MediaModelProfile(episodeID)
+	if profile == "" {
+		profile = config.DefaultGenerationModelID(a.Settings)
+	}
+	if profile == "" {
+		log.Printf("auto-compile %s: no media model profile configured; skipped", episodeID)
+		return
+	}
+	opts, err := a.mediaOptions(mediaCompileBody{ModelProfile: profile})
+	if err != nil {
+		log.Printf("auto-compile %s: %v", episodeID, err)
+		return
+	}
+	if _, err := a.productionService().CompileEpisodeGroups(episodeID, opts); err != nil {
+		log.Printf("auto-compile %s: %v", episodeID, err)
+	}
 }
 
 // Media work starts only after the hash-bound blueprint confirmation above.

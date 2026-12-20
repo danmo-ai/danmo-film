@@ -19,10 +19,9 @@ Operational guide for contributors and coding agents.
 
 | Item | Location |
 |------|----------|
-| API entry | `rust-server/` (Rust REST, catalog, Route T, library SoR; :7803) |
+| API entry | `rust-server/` (Rust REST, catalog, blueprint authoring, library SoR; :7803) |
 | Skills | `rust-server/skills/` (`film-story`, `film-direction`, `film-previz`) |
 | Templates | `docs/template-schema.md` |
-| Route T specs | `docs/route-t/` |
 | Frontend | `frontend/` (Vite :5803) |
 | Generation | `rust-server/src/generation.rs` via `model-client` |
 | Film assets | `{workspace}/assets/` (`fas_*`) + `/api/assets` |
@@ -37,7 +36,7 @@ Operational guide for contributors and coding agents.
 Film UI / API  (rust-server :7803)
  ├─ /api/assets/*                 → Film asset store (SoR)
  ├─ /api/long-video/*             → series / episodes / assemble
- ├─ /api/script-parse/*           → Route T story turn, story review turn, direction turn, direction review turn
+ ├─ /api/script-parse/*           → story, story review, direction intent, direction execution, direction review turns
  ├─ /api/productions/*            → blueprint, media, previz
  └─ /api/images|videos|tasks/*    → model-client peer
         ├─ stage fas_* inputs to provider for the job only
@@ -83,7 +82,7 @@ Film is local-file-first. Authoritative project data lives in plain JSON files; 
 
 Deleting a series entity archives it under `library/.history/` instead of hard-deleting: the entity JSON, its look files, and reference images not used by another live entity move together, and the asset index rows are removed. Images still referenced elsewhere stay in the gallery and are listed as `shared_assets` in the archive manifest.
 
-Entity JSON carries `scope` (`series` | `episode`) and `owner_episode_id`. Promotion to the series library is a metadata change; entity files do not move between directories. Episode-scoped entities are only reusable by their owning episode.
+Entity JSON carries `scope` (`series` | `episode`) and `owner_episode_id`. Promotion is an explicit server transaction: it writes the full entity and selected looks to the series master catalog, converts the episode registry entry to a same-id `reuse` reference, and reopens affected blueprint approval. New episodes read series masters plus their own entities, never another episode's private directory. Episode-scoped entities are only reusable by their owning episode.
 
 **No artifact versions.** Saves overwrite the current JSON file atomically. There are no `versions/`, `manifests/`, `current/`, journals, revisions, active version/hash fields, or optimistic revision conflicts. Artifact refs are `kind + series_id + artifact_id`. Logs are append-only JSONL and folded on read.
 

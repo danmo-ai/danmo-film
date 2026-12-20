@@ -222,7 +222,7 @@ const sessionLabel = computed(() => {
   if (blueprintPreview.value) {
     return $tt('video.filmRunSessionCount', {
       turns: packet.value.policy.turns ?? packet.value.turns?.length ?? 4,
-      steps: packet.value.policy.maxStepsPerTurn ?? 40,
+      steps: packet.value.policy.maxStepsPerTurn ?? 160,
     });
   }
   return $tt('video.filmRunBudgetCount', { n: packet.value.policy.maxCalls });

@@ -3,6 +3,18 @@ use serde_json::Value;
 use crate::gate::{GateFinding, RepairTicket, StoryGateResponse};
 
 pub fn run_direction_gate(pipeline: &Value, source_text: &str) -> StoryGateResponse {
+    run_direction_gate_phase(pipeline, source_text, true)
+}
+
+pub fn run_direction_intent_gate(pipeline: &Value, source_text: &str) -> StoryGateResponse {
+    run_direction_gate_phase(pipeline, source_text, false)
+}
+
+fn run_direction_gate_phase(
+    pipeline: &Value,
+    source_text: &str,
+    execution: bool,
+) -> StoryGateResponse {
     let mut findings = Vec::new();
     let shots = pipeline
         .get("shot_list")
@@ -19,7 +31,10 @@ pub fn run_direction_gate(pipeline: &Value, source_text: &str) -> StoryGateRespo
             "needs_llm",
         ));
     }
-    let beat_ids = collect_beat_ids(pipeline);
+    let beat_ids = collect_beat_ids(pipeline)
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    let beat_scenes = beat_scene_map(pipeline);
     let mut covered = std::collections::BTreeSet::new();
     let lines: Vec<&str> = source_text.split('\n').collect();
     for (index, shot) in shots.iter().enumerate() {
@@ -28,10 +43,17 @@ pub fn run_direction_gate(pipeline: &Value, source_text: &str) -> StoryGateRespo
         for field in [
             "shot_id",
             "shot_size",
+            "shot_function",
             "duration_sec",
             "spatial_intent",
             "transition_in",
             "control_mode",
+            "source_start_line",
+            "source_end_line",
+            "excerpt",
+            "dialogue_lines",
+            "cast_bindings",
+            "prop_ids",
         ] {
             if shot.get(field).is_none() || shot.get(field) == Some(&Value::Null) {
                 findings.push(finding(
@@ -48,7 +70,7 @@ pub fn run_direction_gate(pipeline: &Value, source_text: &str) -> StoryGateRespo
             .get("control_mode")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if !mode.is_empty() && mode != "reference" && mode != "keyframe" {
+        if mode != "reference" && mode != "keyframe" {
             findings.push(finding(
                 &format!("GATE_direction_mode_{index}"),
                 "structural.control_mode",
@@ -58,40 +80,200 @@ pub fn run_direction_gate(pipeline: &Value, source_text: &str) -> StoryGateRespo
                 "deterministic_local",
             ));
         }
+        let size = shot.get("shot_size").and_then(Value::as_str).unwrap_or("");
+        if !["wide", "medium", "close", "insert", "empty"].contains(&size) {
+            findings.push(finding(
+                &format!("GATE_direction_size_{index}"),
+                "structural.shot_size",
+                &format!("{path}.shot_size"),
+                "shot_size must be wide, medium, close, insert or empty",
+                "use the t1 shot-size enum",
+                "deterministic_local",
+            ));
+        }
+        let duration = shot
+            .get("duration_sec")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        if duration <= 0.0 || duration > 20.0 {
+            findings.push(finding(
+                &format!("GATE_direction_duration_{index}"),
+                "structural.duration",
+                &format!("{path}.duration_sec"),
+                "shot duration must be greater than 0 and at most 20 seconds",
+                "0 < duration_sec <= 20",
+                "needs_llm",
+            ));
+        }
         if shot.get("spatial").is_none() || shot.get("spatial") == Some(&Value::Null) {
+            let error = shot
+                .get("spatial_compile_error")
+                .and_then(Value::as_str)
+                .unwrap_or("computed spatial geometry is missing");
             findings.push(finding(
                 &format!("GATE_direction_spatial_{index}"),
                 "ownership.computed_spatial",
-                &format!("{path}.spatial"),
-                "computed spatial geometry is missing",
-                "compile.spatial must fill spatial before the direction gate passes",
-                "needs_compile",
+                &format!("{path}.spatial_intent"),
+                error,
+                "compile.spatial must fill valid spatial geometry before the direction gate passes",
+                "needs_llm",
             ));
         }
-        if let Some(ids) = shot.get("source_beat_ids").and_then(Value::as_array) {
-            for id in ids {
-                if let Some(id) = id.as_str() {
-                    covered.insert(id.to_string());
-                }
+        let ids = shot
+            .get("source_beat_ids")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if ids.is_empty() {
+            findings.push(finding(
+                &format!("GATE_direction_beats_{index}"),
+                "coverage.shot_beats",
+                &format!("{path}.source_beat_ids"),
+                "shot has no source beat",
+                "each shot covers at least one known story beat",
+                "needs_llm",
+            ));
+        }
+        for id in ids.iter().filter_map(Value::as_str) {
+            if !beat_ids.contains(id) {
+                findings.push(finding(
+                    &format!("GATE_direction_unknown_beat_{index}_{id}"),
+                    "referential.shot_beat",
+                    &format!("{path}.source_beat_ids"),
+                    &format!("shot references unknown beat {id}"),
+                    "source_beat_ids hit story beats",
+                    "needs_llm",
+                ));
+            }
+            if beat_scenes.get(id).is_some_and(|scene| {
+                shot.get("scene_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|shot_scene| shot_scene != scene)
+            }) {
+                findings.push(finding(
+                    &format!("GATE_direction_beat_scene_{index}_{id}"),
+                    "referential.shot_beat_scene",
+                    &format!("{path}.source_beat_ids"),
+                    "shot and beat belong to different scenes",
+                    "a shot cannot cross a scene boundary",
+                    "needs_llm",
+                ));
+            }
+            covered.insert(id.to_string());
+        }
+        let start = shot
+            .get("source_start_line")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let end = shot
+            .get("source_end_line")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let excerpt = shot.get("excerpt").and_then(Value::as_str).unwrap_or("");
+        if excerpt.trim().is_empty() || !excerpt_matches(&lines, start, end, excerpt) {
+            findings.push(finding(
+                &format!("GATE_direction_excerpt_{index}"),
+                "coverage.shot_excerpt",
+                &format!("{path}.excerpt"),
+                "shot excerpt does not match the source lines",
+                "excerpt must be a non-empty verbatim source span",
+                "needs_llm",
+            ));
+        }
+        if let Some(seam) = shot.get("transition_in") {
+            let kind = seam.get("kind").and_then(Value::as_str).unwrap_or("");
+            let continuity = seam.get("continuity").and_then(Value::as_str).unwrap_or("");
+            if ![
+                "hard_cut",
+                "cut_on_action",
+                "match_cut",
+                "insert",
+                "dissolve",
+                "fade",
+                "sound_bridge",
+            ]
+            .contains(&kind)
+            {
+                findings.push(finding(
+                    &format!("GATE_direction_transition_{index}"),
+                    "structural.transition",
+                    &format!("{path}.transition_in.kind"),
+                    "unknown transition_in.kind",
+                    "use the t1 transition enum",
+                    "deterministic_local",
+                ));
+            }
+            if !["narrative", "pixel_frame", "pixel_video"].contains(&continuity) {
+                findings.push(finding(
+                    &format!("GATE_direction_continuity_{index}"),
+                    "structural.continuity",
+                    &format!("{path}.transition_in.continuity"),
+                    "unknown transition continuity",
+                    "use narrative, pixel_frame or pixel_video",
+                    "deterministic_local",
+                ));
+            }
+            if continuity != "narrative"
+                && (index == 0
+                    || seam
+                        .get("motivation")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .is_empty())
+            {
+                findings.push(finding(
+                    &format!("GATE_direction_pixel_motivation_{index}"),
+                    "continuity.pixel_motivation",
+                    &format!("{path}.transition_in.motivation"),
+                    "pixel continuity requires a previous shot and written motivation",
+                    "only a motivated continuous action or match cut may use pixel continuity",
+                    "needs_llm",
+                ));
             }
         }
-        if let (Some(start), Some(end), Some(excerpt)) = (
-            shot.get("source_start_line").and_then(Value::as_i64),
-            shot.get("source_end_line").and_then(Value::as_i64),
-            shot.get("excerpt").and_then(Value::as_str),
-        ) {
-            if !excerpt_matches(&lines, start, end, excerpt) {
+        check_shot_speech(
+            pipeline,
+            shot,
+            index,
+            &path,
+            (start, end, &lines),
+            &mut findings,
+        );
+        check_shot_props(pipeline, shot, index, &path, &mut findings);
+        check_shot_cast_and_presence(pipeline, shot, index, &path, &mut findings);
+        if execution {
+            for field in ["start_visual", "end_visual", "video_prompt"] {
+                if shot
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+                {
+                    findings.push(finding(
+                        &format!("GATE_direction_execution_{index}_{field}"),
+                        "structural.execution_prompt",
+                        &format!("{path}.{field}"),
+                        &format!("shot execution field {field} is empty"),
+                        "direction execution writes a coherent visual narrative",
+                        "needs_llm",
+                    ));
+                }
+            }
+            if !shot.get("audio_prompt").is_some_and(Value::is_string) {
                 findings.push(finding(
-                    &format!("GATE_direction_excerpt_{index}"),
-                    "coverage.shot_excerpt",
-                    &format!("{path}.excerpt"),
-                    "shot excerpt does not match the source lines",
-                    "excerpt must be the verbatim source span",
+                    &format!("GATE_direction_execution_{index}_audio"),
+                    "structural.execution_prompt",
+                    &format!("{path}.audio_prompt"),
+                    "audio_prompt must be a string; use an empty string for intentional silence",
+                    "direction execution owns shot audio guidance",
                     "needs_llm",
                 ));
             }
         }
     }
+    check_shot_seams(&shots, &mut findings);
     for beat in beat_ids {
         if !covered.contains(&beat) {
             findings.push(finding(
@@ -104,13 +286,16 @@ pub fn run_direction_gate(pipeline: &Value, source_text: &str) -> StoryGateRespo
             ));
         }
     }
+    if execution {
+        check_dialogue_coverage(pipeline, &shots, &mut findings);
+        check_episode_pacing(pipeline, &shots, &mut findings);
+    }
     StoryGateResponse {
         stage: "direction".into(),
         blocking: findings.iter().any(|item| item.blocking),
         findings,
     }
 }
-
 pub fn run_media_gate(pipeline: &Value, groups: &[Value]) -> StoryGateResponse {
     let mut findings = Vec::new();
     let approved = pipeline
@@ -171,14 +356,39 @@ pub fn compile_spatial(pipeline: &mut Value) -> Result<Value, String> {
         .and_then(Value::as_array_mut)
         .ok_or_else(|| "shot_list is required before compile.spatial".to_string())?;
     let mut compiled = 0;
+    let mut errors = Vec::new();
     for shot in shots.iter_mut() {
         if let Some(map) = shot.as_object_mut() {
             map.remove("spatial");
+            map.remove("blocking");
+            map.remove("spatial_compile_error");
         }
-        compile_shot(shot, &spaces)?;
-        compiled += 1;
+        match compile_shot(shot, &spaces) {
+            Ok(()) => compiled += 1,
+            Err(error) => {
+                let shot_id = shot
+                    .get("shot_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("shot")
+                    .to_string();
+                shot["spatial_compile_error"] = serde_json::json!(error.clone());
+                errors.push(serde_json::json!({"shot_id": shot_id, "field_path": "spatial_intent", "error": error}));
+            }
+        }
     }
-    Ok(serde_json::json!({"compiled": compiled}))
+    let table = shots
+        .iter()
+        .map(|shot| {
+            serde_json::json!({
+                "shot_id": shot.get("shot_id").cloned().unwrap_or_default(),
+                "source_beat_ids": shot.get("source_beat_ids").cloned().unwrap_or_default(),
+                "spatial_intent": shot.get("spatial_intent").cloned().unwrap_or_default(),
+                "spatial": shot.get("spatial").cloned().unwrap_or_default(),
+                "blocking": shot.get("blocking").cloned().unwrap_or_default(),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(serde_json::json!({"compiled": compiled, "errors": errors, "shots": table}))
 }
 
 pub fn fill_compiled_spatial(pipeline: &mut Value) {
@@ -192,8 +402,11 @@ pub fn fill_compiled_spatial(pipeline: &mut Value) {
         }
         if let Some(map) = shot.as_object_mut() {
             map.remove("spatial");
+            map.remove("spatial_compile_error");
         }
-        let _ = compile_shot(shot, &spaces);
+        if let Err(error) = compile_shot(shot, &spaces) {
+            shot["spatial_compile_error"] = serde_json::json!(error);
+        }
     }
 }
 
@@ -219,7 +432,22 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
         .and_then(Value::as_str)
         .unwrap_or("");
     let station = anchor(space, station_id)?;
+    if station.2.as_deref() != Some("camera_station") {
+        return Err(format!("anchor {station_id} is not a camera_station"));
+    }
     let target = anchor(space, target_id)?;
+    if target.2.as_deref() != Some("camera_target") {
+        return Err(format!("anchor {target_id} is not a camera_target"));
+    }
+    let end_station_id = intent
+        .get("camera_end_station_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(station_id);
+    let end_station = anchor(space, end_station_id)?;
+    if end_station.2.as_deref() != Some("camera_station") {
+        return Err(format!("anchor {end_station_id} is not a camera_station"));
+    }
     let lens = intent
         .get("lens_mm")
         .and_then(Value::as_f64)
@@ -228,77 +456,223 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
         .get("aspect_ratio")
         .and_then(Value::as_f64)
         .unwrap_or(0.5625);
+    if !lens.is_finite() || lens <= 0.0 || !aspect.is_finite() || aspect <= 0.0 {
+        return Err("lens_mm and aspect_ratio must be positive finite numbers".into());
+    }
     let shot_id = shot
         .get("shot_id")
         .and_then(Value::as_str)
         .unwrap_or("shot");
-    let camera_pose = serde_json::json!({
-        "position": station.1,
-        "target": target.1,
-        "lens_mm": lens,
-        "sensor_width_mm": 36,
-    });
-    let mut entry = Vec::new();
-    let mut subjects = Vec::new();
-    if let Some(marks) = intent.get("entry_marks").and_then(Value::as_array) {
-        for mark in marks {
-            let character_id = mark
-                .get("character_id")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let anchor_id = mark.get("anchor_id").and_then(Value::as_str).unwrap_or("");
-            let placed = anchor(space, anchor_id)?;
-            let side = screen_side(&station.1, &target.1, &placed.1);
-            entry.push(serde_json::json!({
-                "character_id": character_id,
-                "anchor_id": anchor_id,
-                "position": placed.1,
-                "screen_side": side,
-                "facing": "toward",
-                "gaze_ref": mark.get("gaze_ref").cloned().unwrap_or(Value::Null),
-                "hand_props": mark.get("hand_props").cloned().unwrap_or(serde_json::json!([])),
-            }));
-            subjects.push(serde_json::json!({
-                "character_id": character_id,
-                "screen_side": side,
-                "facing": "toward",
-                "gaze_ref": mark.get("gaze_ref").cloned().unwrap_or(Value::Null),
-                "hand_props": mark.get("hand_props").cloned().unwrap_or(serde_json::json!([])),
-                "exit_screen_side": side,
-                "exit_facing": "toward",
-                "exit_hand_props": mark.get("hand_props").cloned().unwrap_or(serde_json::json!([])),
-            }));
-        }
-    }
+    let start_pose = serde_json::json!({"position": station.1, "target": target.1, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
+    let end_pose = serde_json::json!({"position": end_station.1, "target": target.1, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
+    let entry = compile_marks(space, &intent, "entry_marks", &station.1, &target.1)?;
+    let exit = if intent
+        .get("exit_marks")
+        .and_then(Value::as_array)
+        .is_some_and(|marks| !marks.is_empty())
+    {
+        compile_marks(space, &intent, "exit_marks", &end_station.1, &target.1)?
+    } else {
+        compile_marks(space, &intent, "entry_marks", &end_station.1, &target.1)?
+    };
     let axis = axis_from_intent(&intent, space, &station.1);
+    let end_axis = axis_from_intent(&intent, space, &end_station.1);
+    if !axis
+        .get("from_ref")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .is_empty()
+        && axis.get("side") != end_axis.get("side")
+    {
+        return Err("camera start/end cross the declared relationship axis".into());
+    }
+    validate_cast_marks(shot, &entry, &exit)?;
+    validate_framing(shot, &start_pose, &entry, "start")?;
+    validate_framing(shot, &end_pose, &exit, "end")?;
+    let subjects = entry.iter().map(|subject| {
+        let character_id = subject.get("character_id").and_then(Value::as_str).unwrap_or("");
+        let exit_subject = exit.iter().find(|row| row.get("character_id").and_then(Value::as_str) == Some(character_id));
+        serde_json::json!({
+            "character_id": character_id,
+            "screen_side": subject.get("screen_side").cloned().unwrap_or_default(),
+            "facing": "toward",
+            "gaze_ref": subject.get("gaze_ref").cloned().unwrap_or(Value::Null),
+            "hand_props": subject.get("hand_props").cloned().unwrap_or(serde_json::json!([])),
+            "exit_screen_side": exit_subject.and_then(|row| row.get("screen_side")).cloned().unwrap_or_default(),
+            "exit_facing": "toward",
+            "exit_hand_props": exit_subject.and_then(|row| row.get("hand_props")).cloned().unwrap_or(serde_json::json!([])),
+        })
+    }).collect::<Vec<_>>();
     shot["spatial"] = serde_json::json!({
         "space_id": space_id,
         "camera": {
-            "camera_id": format!("CAM_{shot_id}"),
-            "space_id": space_id,
-            "station_anchor_id": station_id,
-            "target_anchor_id": target_id,
-            "station_name": station.0,
-            "target_name": target.0,
-            "start": camera_pose,
-            "end": camera_pose,
-            "movement": shot.get("camera_movement").cloned().unwrap_or(serde_json::json!("static")),
+            "camera_id": format!("CAM_{shot_id}"), "space_id": space_id,
+            "station_anchor_id": station_id, "target_anchor_id": target_id,
+            "station_name": station.0, "target_name": target.0,
+            "start": start_pose, "end": end_pose,
+            "movement": if station_id == end_station_id { "static" } else { "dolly" },
             "frame_aspect": aspect,
         },
-        "axis": axis,
-        "entry": entry,
-        "exit": entry,
+        "axis": axis, "entry": entry, "exit": exit,
     });
     shot["blocking"] = serde_json::json!({
-        "subjects": subjects,
-        "axis_id": axis.get("axis_id").cloned().unwrap_or(serde_json::json!("")),
+        "subjects": subjects, "axis_id": axis.get("axis_id").cloned().unwrap_or(serde_json::json!("")),
         "enters": intent.get("enters").cloned().unwrap_or(serde_json::json!([])),
         "exits": intent.get("exits").cloned().unwrap_or(serde_json::json!([])),
     });
     Ok(())
 }
 
-fn anchor(space: &Value, anchor_id: &str) -> Result<(String, Value), String> {
+fn compile_marks(
+    space: &Value,
+    intent: &Value,
+    field: &str,
+    camera: &Value,
+    target: &Value,
+) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    let Some(marks) = intent.get(field).and_then(Value::as_array) else {
+        return Ok(out);
+    };
+    for mark in marks {
+        let character_id = mark
+            .get("character_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let anchor_id = mark.get("anchor_id").and_then(Value::as_str).unwrap_or("");
+        if character_id.is_empty() {
+            return Err(format!("{field} mark is missing character_id"));
+        }
+        let placed = anchor(space, anchor_id)?;
+        if placed
+            .2
+            .as_deref()
+            .is_some_and(|kind| kind != "character_mark")
+        {
+            return Err(format!("anchor {anchor_id} is not a character_mark"));
+        }
+        let side = screen_side(camera, target, &placed.1);
+        out.push(serde_json::json!({
+            "character_id": character_id, "anchor_id": anchor_id, "position": placed.1,
+            "screen_side": side, "facing": "toward", "gaze_ref": mark.get("gaze_ref").cloned().unwrap_or(Value::Null),
+            "hand_props": mark.get("hand_props").cloned().unwrap_or(serde_json::json!([])),
+        }));
+    }
+    Ok(out)
+}
+
+fn validate_cast_marks(shot: &Value, entry: &[Value], exit: &[Value]) -> Result<(), String> {
+    let cast = shot
+        .get("cast_bindings")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for binding in cast {
+        let id = binding
+            .get("character_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        if !entry
+            .iter()
+            .any(|mark| mark.get("character_id").and_then(Value::as_str) == Some(id))
+        {
+            return Err(format!("cast member {id} has no entry mark"));
+        }
+        if !exit
+            .iter()
+            .any(|mark| mark.get("character_id").and_then(Value::as_str) == Some(id))
+        {
+            return Err(format!("cast member {id} has no exit mark"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_framing(
+    shot: &Value,
+    camera: &Value,
+    marks: &[Value],
+    end: &str,
+) -> Result<(), String> {
+    let size = shot.get("shot_size").and_then(Value::as_str).unwrap_or("");
+    if size == "empty" || size == "insert" || marks.is_empty() {
+        return Ok(());
+    }
+    let visible = marks
+        .iter()
+        .filter(|mark| {
+            mark.get("position")
+                .is_some_and(|position| head_visible(camera, position))
+        })
+        .count();
+    if (size == "wide" && visible != marks.len()) || (size != "wide" && visible == 0) {
+        return Err(format!(
+            "{end} framing shows {visible}/{} cast heads for shot_size={size}",
+            marks.len()
+        ));
+    }
+    Ok(())
+}
+
+fn head_visible(camera: &Value, position: &Value) -> bool {
+    let origin = camera.get("position").cloned().unwrap_or(Value::Null);
+    let target = camera.get("target").cloned().unwrap_or(Value::Null);
+    let lens = camera
+        .get("lens_mm")
+        .and_then(Value::as_f64)
+        .unwrap_or(35.0);
+    let aspect = camera
+        .pointer("/frame_aspect")
+        .and_then(Value::as_f64)
+        .or_else(|| camera.get("aspect_ratio").and_then(Value::as_f64))
+        .unwrap_or(0.5625);
+    let sensor = camera
+        .get("sensor_width_mm")
+        .and_then(Value::as_f64)
+        .unwrap_or(36.0);
+    let forward = [
+        num(&target, "x") - num(&origin, "x"),
+        num(&target, "y") - num(&origin, "y"),
+        num(&target, "z") - num(&origin, "z"),
+    ];
+    let length = dot(forward, forward).sqrt();
+    if length <= 0.0001 {
+        return false;
+    }
+    let forward = forward.map(|value| value / length);
+    let mut right = [forward[1], -forward[0], 0.0];
+    let right_length = dot(right, right).sqrt();
+    if right_length <= 0.0001 {
+        right = [1.0, 0.0, 0.0]
+    } else {
+        right = right.map(|value| value / right_length);
+    }
+    let up = [
+        right[1] * forward[2],
+        -right[0] * forward[2],
+        right[0] * forward[1] - right[1] * forward[0],
+    ];
+    let point = [
+        num(position, "x") - num(&origin, "x"),
+        num(position, "y") - num(&origin, "y"),
+        num(position, "z") + 1.75 - num(&origin, "z"),
+    ];
+    let depth = dot(point, forward);
+    if depth <= 0.0 {
+        return false;
+    }
+    let horizontal = dot(point, right).abs() / depth;
+    let vertical = dot(point, up).abs() / depth;
+    horizontal <= sensor / (2.0 * lens) && vertical <= sensor / aspect / (2.0 * lens)
+}
+
+fn dot(left: [f64; 3], right: [f64; 3]) -> f64 {
+    left[0] * right[0] + left[1] * right[1] + left[2] * right[2]
+}
+fn anchor(space: &Value, anchor_id: &str) -> Result<(String, Value, Option<String>), String> {
     let rows = space
         .get("anchors")
         .and_then(Value::as_array)
@@ -316,7 +690,8 @@ fn anchor(space: &Value, anchor_id: &str) -> Result<(String, Value), String> {
         .and_then(Value::as_str)
         .unwrap_or(anchor_id)
         .to_string();
-    Ok((name, position))
+    let kind = row.get("kind").and_then(Value::as_str).map(str::to_string);
+    Ok((name, position, kind))
 }
 
 fn axis_from_intent(intent: &Value, space: &Value, camera: &Value) -> Value {
@@ -352,7 +727,13 @@ fn character_mark(space: &Value, reference: &str) -> Option<Value> {
     let anchors = space.get("anchors").and_then(Value::as_array)?;
     anchors.iter().find_map(|row| {
         let id = row.get("anchor_id").and_then(Value::as_str).unwrap_or("");
-        if id.contains(character_id) {
+        let declared = row.get("character_id").and_then(Value::as_str);
+        if declared == Some(character_id)
+            || (declared.is_none()
+                && (id == character_id
+                    || id == format!("mark_character_{character_id}")
+                    || id.ends_with(&format!("_{character_id}"))))
+        {
             row.get("position").cloned()
         } else {
             None
@@ -383,6 +764,429 @@ fn num(value: &Value, key: &str) -> f64 {
     value.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
 
+fn check_shot_seams(shots: &[Value], findings: &mut Vec<GateFinding>) {
+    for index in 1..shots.len() {
+        let previous = &shots[index - 1];
+        let current = &shots[index];
+        let previous_exits = previous
+            .pointer("/spatial_intent/exits")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| {
+                row.as_str().map(str::to_string).or_else(|| {
+                    row.get("character_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        let current_enters = current
+            .pointer("/spatial_intent/enters")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| {
+                row.as_str().map(str::to_string).or_else(|| {
+                    row.get("character_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        let current_entry = current
+            .pointer("/spatial/entry")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for id in &previous_exits {
+            if current_entry
+                .iter()
+                .any(|mark| mark.get("character_id").and_then(Value::as_str) == Some(id))
+                && !current_enters.contains(id)
+            {
+                findings.push(finding(
+                    &format!("GATE_direction_reentry_{index}_{id}"),
+                    "continuity.presence_handoff",
+                    &format!("shot_list[{index}].spatial_intent.enters"),
+                    &format!("character {id} returns after an exit without a declared re-entry"),
+                    "declare enters for a character who exited the previous shot",
+                    "needs_llm",
+                ));
+            }
+        }
+        let previous_exit = previous
+            .pointer("/spatial/exit")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let motivated = current
+            .pointer("/transition_in/motivation")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty());
+        for before in previous_exit {
+            let Some(id) = before.get("character_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(after) = current_entry
+                .iter()
+                .find(|mark| mark.get("character_id").and_then(Value::as_str) == Some(id))
+            else {
+                continue;
+            };
+            let side_changed = before.get("screen_side") != after.get("screen_side")
+                || before.get("facing") != after.get("facing");
+            let props_changed = before.get("hand_props") != after.get("hand_props");
+            let position_changed = previous.pointer("/spatial/space_id")
+                == current.pointer("/spatial/space_id")
+                && before.get("position") != after.get("position");
+            if !motivated && (side_changed || props_changed || position_changed) {
+                findings.push(finding(&format!("GATE_direction_seam_{index}_{id}"), "continuity.spatial_handoff", &format!("shot_list[{index}].spatial_intent.entry_marks"), &format!("unmotivated seam mismatch for {id}"), "previous exit and next entry agree on position, screen side, facing and hand props unless the seam is motivated", "needs_llm"));
+            }
+        }
+    }
+}
+
+fn beat_scene_map(pipeline: &Value) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    if let Some(scenes) = pipeline.get("scene_artifacts").and_then(Value::as_object) {
+        for (scene_id, scene) in scenes {
+            if let Some(beats) = scene.pointer("/analysis/beats").and_then(Value::as_array) {
+                for beat in beats {
+                    if let Some(id) = beat.get("beat_id").and_then(Value::as_str) {
+                        out.insert(id.to_string(), scene_id.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn check_shot_cast_and_presence(
+    pipeline: &Value,
+    shot: &Value,
+    index: usize,
+    path: &str,
+    findings: &mut Vec<GateFinding>,
+) {
+    let characters = pipeline
+        .pointer("/entity_registry/characters")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let character_ids = characters
+        .iter()
+        .filter_map(|row| {
+            row.get("character_id")
+                .or_else(|| row.get("id"))
+                .and_then(Value::as_str)
+        })
+        .collect::<Vec<_>>();
+    let bindings = shot
+        .get("cast_bindings")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut bound = std::collections::BTreeSet::new();
+    for (binding_index, binding) in bindings.iter().enumerate() {
+        let character_id = binding
+            .get("character_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let look_id = binding.get("look_id").and_then(Value::as_str).unwrap_or("");
+        if !character_ids.contains(&character_id) {
+            findings.push(finding(
+                &format!("GATE_direction_cast_{index}_{binding_index}"),
+                "referential.shot_cast",
+                &format!("{path}.cast_bindings[{binding_index}].character_id"),
+                "shot cast character is not registered",
+                "cast_bindings hit registry characters",
+                "needs_llm",
+            ));
+            continue;
+        }
+        bound.insert(character_id);
+        let character = characters.iter().find(|row| {
+            row.get("character_id")
+                .or_else(|| row.get("id"))
+                .and_then(Value::as_str)
+                == Some(character_id)
+        });
+        let valid_look = character.is_some_and(|row| {
+            row.get("looks")
+                .and_then(Value::as_array)
+                .is_some_and(|looks| {
+                    looks.iter().any(|look| {
+                        look.get("look_id")
+                            .or_else(|| look.get("id"))
+                            .and_then(Value::as_str)
+                            == Some(look_id)
+                    })
+                })
+        });
+        if look_id.is_empty() || !valid_look {
+            findings.push(finding(
+                &format!("GATE_direction_look_{index}_{binding_index}"),
+                "referential.shot_look",
+                &format!("{path}.cast_bindings[{binding_index}].look_id"),
+                "shot look is missing or belongs to another character",
+                "look_id hits a look owned by character_id",
+                "needs_llm",
+            ));
+        }
+        if let Some(scene_cast) = shot
+            .get("scene_id")
+            .and_then(Value::as_str)
+            .and_then(|scene| {
+                pipeline.pointer(&format!("/scene_artifacts/{scene}/breakdown/cast_present"))
+            })
+            .and_then(Value::as_array)
+        {
+            if !scene_cast.iter().any(|row| {
+                row.as_str() == Some(character_id)
+                    || row.get("character_id").and_then(Value::as_str) == Some(character_id)
+            }) {
+                findings.push(finding(
+                    &format!("GATE_direction_scene_cast_{index}_{binding_index}"),
+                    "referential.shot_scene_cast",
+                    &format!("{path}.cast_bindings[{binding_index}]"),
+                    "shot cast member is not present in the story scene",
+                    "shot cast is a subset of scene cast_present",
+                    "needs_llm",
+                ));
+            }
+        }
+    }
+    if let Some(lines) = shot.get("dialogue_lines").and_then(Value::as_array) {
+        for (line_index, line) in lines.iter().enumerate() {
+            if line
+                .get("visibility")
+                .and_then(Value::as_str)
+                .unwrap_or("on_camera")
+                == "on_camera"
+                && line
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("dialogue")
+                    == "dialogue"
+            {
+                let speaker = line.get("speaker_id").and_then(Value::as_str).unwrap_or("");
+                if !bound.contains(speaker) {
+                    findings.push(finding(
+                        &format!("GATE_direction_speaker_cast_{index}_{line_index}"),
+                        "referential.speaker_cast",
+                        &format!("{path}.dialogue_lines[{line_index}].speaker_id"),
+                        "on-camera speaker has no cast/look binding",
+                        "on-camera speakers are bound in cast_bindings",
+                        "needs_llm",
+                    ));
+                }
+            }
+        }
+    }
+    let prop_ids = shot
+        .get("prop_ids")
+        .and_then(Value::as_array)
+        .map(|rows| rows.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+        .unwrap_or_default();
+    for field in ["entry_marks", "exit_marks"] {
+        if let Some(marks) = shot
+            .pointer(&format!("/spatial_intent/{field}"))
+            .and_then(Value::as_array)
+        {
+            for (mark_index, mark) in marks.iter().enumerate() {
+                let character_id = mark
+                    .get("character_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !bound.contains(character_id) {
+                    findings.push(finding(
+                        &format!("GATE_direction_mark_cast_{index}_{field}_{mark_index}"),
+                        "referential.mark_cast",
+                        &format!("{path}.spatial_intent.{field}[{mark_index}].character_id"),
+                        "spatial mark character has no cast binding",
+                        "spatial marks reference shot cast",
+                        "needs_llm",
+                    ));
+                }
+                if let Some(props) = mark.get("hand_props").and_then(Value::as_array) {
+                    for prop in props.iter().filter_map(Value::as_str) {
+                        if !prop_ids.contains(&prop) {
+                            findings.push(finding(
+                                &format!("GATE_direction_hand_prop_{index}_{field}_{mark_index}"),
+                                "referential.hand_prop",
+                                &format!("{path}.spatial_intent.{field}[{mark_index}].hand_props"),
+                                "hand prop is not listed in shot prop_ids",
+                                "hand props also appear in shot prop_ids",
+                                "needs_llm",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for field in ["enters", "exits"] {
+        if let Some(rows) = shot
+            .pointer(&format!("/spatial_intent/{field}"))
+            .and_then(Value::as_array)
+        {
+            for (row_index, row) in rows.iter().enumerate() {
+                let id = row
+                    .as_str()
+                    .or_else(|| row.get("character_id").and_then(Value::as_str))
+                    .unwrap_or("");
+                if !character_ids.contains(&id) {
+                    findings.push(finding(
+                        &format!("GATE_direction_presence_{index}_{field}_{row_index}"),
+                        "referential.presence",
+                        &format!("{path}.spatial_intent.{field}[{row_index}]"),
+                        "presence event references an unknown character",
+                        "enters/exits contain registry character ids",
+                        "needs_llm",
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn check_dialogue_coverage(pipeline: &Value, shots: &[Value], findings: &mut Vec<GateFinding>) {
+    let Some(scenes) = pipeline.get("scene_artifacts").and_then(Value::as_object) else {
+        return;
+    };
+    for (scene_id, scene) in scenes {
+        let occurrences = scene
+            .pointer("/breakdown/dialogue_occurrences")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for occurrence in occurrences {
+            let id = occurrence
+                .get("occurrence_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let text = occurrence.get("text").and_then(Value::as_str).unwrap_or("");
+            let speaker = occurrence
+                .get("speaker_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let covered = shots.iter().any(|shot| {
+                shot.get("scene_id").and_then(Value::as_str) == Some(scene_id)
+                    && shot
+                        .get("dialogue_lines")
+                        .and_then(Value::as_array)
+                        .is_some_and(|lines| {
+                            lines.iter().any(|line| {
+                                line.get("text").and_then(Value::as_str) == Some(text)
+                                    && line.get("speaker_id").and_then(Value::as_str)
+                                        == Some(speaker)
+                            })
+                        })
+            });
+            if !covered {
+                findings.push(finding(
+                    &format!("GATE_direction_dialogue_coverage_{id}"),
+                    "coverage.dialogue_occurrence",
+                    "shot_list.dialogue_lines",
+                    &format!("story dialogue occurrence {id} is not covered by a shot"),
+                    "every story dialogue occurrence is spoken once in direction",
+                    "needs_llm",
+                ));
+            }
+        }
+    }
+}
+
+fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<GateFinding>) {
+    let Some(target) = pipeline
+        .get("target_duration_sec")
+        .and_then(Value::as_f64)
+        .filter(|value| *value > 0.0)
+    else {
+        return;
+    };
+    let total = shots
+        .iter()
+        .filter_map(|shot| shot.get("duration_sec").and_then(Value::as_f64))
+        .sum::<f64>();
+    if total < target * 0.8 || total > target * 1.1 {
+        findings.push(finding("GATE_direction_episode_duration", "budget.episode_duration", "shot_list.duration_sec", &format!("episode duration {total:.2}s is outside the 80%-110% budget for target {target:.2}s"), "merge or split shots until the episode fits its declared duration budget", "needs_llm"));
+    }
+    let max_shots = (target / 2.0).ceil().max(1.0) as usize;
+    if shots.len() > max_shots {
+        findings.push(finding(
+            "GATE_direction_shot_budget",
+            "budget.shot_count",
+            "shot_list",
+            &format!(
+                "{} shots exceed the short-drama budget of {max_shots}",
+                shots.len()
+            ),
+            "keep at most ceil(target_duration_sec / 2) shots",
+            "needs_llm",
+        ));
+    }
+    let beat_types = pipeline
+        .get("scene_artifacts")
+        .and_then(Value::as_object)
+        .map(|scenes| {
+            scenes
+                .values()
+                .flat_map(|scene| {
+                    scene
+                        .pointer("/analysis/beats")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .filter_map(|beat| {
+                    Some((
+                        beat.get("beat_id")?.as_str()?.to_string(),
+                        beat.get("beat_type")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
+    let mut cursor = 0.0;
+    let mut turns = Vec::new();
+    for shot in shots {
+        let is_turn = shot
+            .get("source_beat_ids")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| {
+                ids.iter().filter_map(Value::as_str).any(|id| {
+                    beat_types
+                        .get(id)
+                        .is_some_and(|kind| kind == "hook" || kind == "turn")
+                })
+            });
+        if is_turn {
+            turns.push(cursor);
+        }
+        cursor += shot
+            .get("duration_sec")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+    }
+    if turns.first().is_none_or(|time| *time > 3.0)
+        || turns.windows(2).any(|pair| pair[1] - pair[0] > 30.0)
+        || turns.last().is_some_and(|time| cursor - *time > 30.0)
+    {
+        findings.push(finding(
+            "GATE_direction_episode_pacing",
+            "budget.episode_pacing",
+            "shot_list.source_beat_ids",
+            "episode needs a hook within 3s and a hook/turn at least every 30s",
+            "bind pacing beats to shots without dropping story coverage",
+            "needs_llm",
+        ));
+    }
+}
 fn collect_beat_ids(pipeline: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(beats) = pipeline.get("scene_beats").and_then(Value::as_array) {
@@ -404,6 +1208,217 @@ fn collect_beat_ids(pipeline: &Value) -> Vec<String> {
         }
     }
     out
+}
+
+fn check_shot_speech(
+    pipeline: &Value,
+    shot: &Value,
+    index: usize,
+    path: &str,
+    source: (i64, i64, &[&str]),
+    findings: &mut Vec<GateFinding>,
+) {
+    let (source_start, source_end, source_lines) = source;
+    let Some(lines) = shot.get("dialogue_lines").and_then(Value::as_array) else {
+        return;
+    };
+    let character_ids = registry_ids(pipeline, "characters", &["character_id", "id"]);
+    for (line_index, line) in lines.iter().enumerate() {
+        let text = line
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let field = format!("{path}.dialogue_lines[{line_index}]");
+        if text.is_empty() {
+            findings.push(finding(
+                &format!("GATE_direction_speech_empty_{index}_{line_index}"),
+                "structural.speech_text",
+                &format!("{field}.text"),
+                "spoken text is empty",
+                "dialogue_lines contain verbatim source text",
+                "needs_llm",
+            ));
+            continue;
+        }
+        if source_start < 1
+            || source_end < source_start
+            || !excerpt_matches(source_lines, source_start, source_end, text)
+        {
+            findings.push(finding(
+                &format!("GATE_direction_speech_source_{index}_{line_index}"),
+                "referential.speech_source",
+                &format!("{field}.text"),
+                "spoken text is not verbatim in the shot source lines",
+                "spoken text stays inside source_start_line/source_end_line",
+                "needs_llm",
+            ));
+        }
+        let kind = line
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("dialogue");
+        if kind != "dialogue" && kind != "voiceover" {
+            findings.push(finding(
+                &format!("GATE_direction_speech_kind_{index}_{line_index}"),
+                "structural.speech_kind",
+                &format!("{field}.kind"),
+                "speech kind must be dialogue or voiceover",
+                "kind is dialogue or voiceover",
+                "needs_llm",
+            ));
+            continue;
+        }
+        let speaker = line
+            .get("speaker_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if kind == "dialogue" {
+            if let Some(occurrences) = shot
+                .get("scene_id")
+                .and_then(Value::as_str)
+                .and_then(|scene| {
+                    pipeline.pointer(&format!(
+                        "/scene_artifacts/{scene}/breakdown/dialogue_occurrences"
+                    ))
+                })
+                .and_then(Value::as_array)
+            {
+                let matching = occurrences
+                    .iter()
+                    .filter(|occurrence| {
+                        occurrence.get("text").and_then(Value::as_str) == Some(text)
+                    })
+                    .collect::<Vec<_>>();
+                if matching.is_empty() {
+                    findings.push(finding(
+                        &format!("GATE_direction_speech_occurrence_{index}_{line_index}"),
+                        "referential.speech_occurrence",
+                        &format!("{field}.text"),
+                        "dialogue does not match a story dialogue occurrence",
+                        "direction reuses story occurrence text and speaker",
+                        "needs_llm",
+                    ));
+                } else if !matching.iter().any(|occurrence| {
+                    occurrence.get("speaker_id").and_then(Value::as_str) == Some(speaker)
+                }) {
+                    findings.push(finding(
+                        &format!("GATE_direction_speech_occurrence_speaker_{index}_{line_index}"),
+                        "referential.speech_occurrence_speaker",
+                        &format!("{field}.speaker_id"),
+                        "dialogue speaker differs from the story occurrence",
+                        "direction preserves the story occurrence speaker",
+                        "needs_llm",
+                    ));
+                }
+            }
+        }
+        if kind == "voiceover" {
+            if !speaker.is_empty() {
+                findings.push(finding(
+                    &format!("GATE_direction_voiceover_speaker_{index}_{line_index}"),
+                    "structural.voiceover_speaker",
+                    &format!("{field}.speaker_id"),
+                    "voiceover must not name a speaker",
+                    "voiceover lines have no speaker_id",
+                    "needs_llm",
+                ));
+            }
+        } else if speaker.is_empty() {
+            findings.push(finding(
+                &format!("GATE_direction_dialogue_speaker_{index}_{line_index}"),
+                "structural.dialogue_speaker",
+                &format!("{field}.speaker_id"),
+                "dialogue is missing speaker_id",
+                "dialogue speaker_id hits a registry character",
+                "needs_llm",
+            ));
+        } else if !character_ids.iter().any(|id| id == speaker) {
+            findings.push(finding(
+                &format!("GATE_direction_dialogue_registry_{index}_{line_index}"),
+                "referential.dialogue_speaker",
+                &format!("{field}.speaker_id"),
+                &format!("dialogue speaker {speaker} is not in the registry"),
+                "speaker_id hits a registry character",
+                "needs_llm",
+            ));
+        }
+        {
+            let visibility = line.get("visibility").and_then(Value::as_str).unwrap_or("");
+            if visibility != "on_camera" && visibility != "off_camera" {
+                findings.push(finding(
+                    &format!("GATE_direction_speech_visibility_{index}_{line_index}"),
+                    "structural.speech_visibility",
+                    &format!("{field}.visibility"),
+                    "speech visibility must be on_camera or off_camera",
+                    "visibility is on_camera or off_camera",
+                    "needs_llm",
+                ));
+            }
+        }
+    }
+}
+
+fn check_shot_props(
+    pipeline: &Value,
+    shot: &Value,
+    index: usize,
+    path: &str,
+    findings: &mut Vec<GateFinding>,
+) {
+    let Some(props) = shot.get("prop_ids") else {
+        return;
+    };
+    let Some(ids) = props.as_array() else {
+        findings.push(finding(
+            &format!("GATE_direction_prop_ids_{index}"),
+            "structural.shot_props",
+            &format!("{path}.prop_ids"),
+            "shot prop_ids must be a list",
+            "prop_ids lists the props visible or held in this shot",
+            "needs_llm",
+        ));
+        return;
+    };
+    let prop_ids = registry_ids(pipeline, "props", &["prop_id", "element_id", "id"]);
+    if prop_ids.is_empty() && ids.is_empty() {
+        return;
+    }
+    for (prop_index, prop) in ids.iter().enumerate() {
+        let prop_id = prop.as_str().unwrap_or("").trim();
+        if prop_id.is_empty() || !prop_ids.iter().any(|id| id == prop_id) {
+            findings.push(finding(
+                &format!("GATE_direction_prop_{index}_{prop_index}"),
+                "referential.shot_prop",
+                &format!("{path}.prop_ids[{prop_index}]"),
+                &format!("shot prop {prop_id} is not in the registry"),
+                "prop_ids hit registry props visible or held in this shot",
+                "needs_llm",
+            ));
+        }
+    }
+}
+
+fn registry_ids(pipeline: &Value, collection: &str, keys: &[&str]) -> Vec<String> {
+    let rows = pipeline
+        .pointer(&format!("/entity_registry/{collection}"))
+        .and_then(Value::as_array)
+        .or_else(|| pipeline.get(collection).and_then(Value::as_array));
+    let Some(rows) = rows else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|row| {
+            keys.iter().find_map(|key| {
+                row.get(*key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string)
+            })
+        })
+        .collect()
 }
 
 fn excerpt_matches(lines: &[&str], start: i64, end: i64, excerpt: &str) -> bool {
@@ -485,5 +1500,123 @@ mod tests {
             .findings
             .iter()
             .any(|item| item.rule == "ownership.computed_spatial"));
+    }
+
+    #[test]
+    fn spatial_compiles_end_camera_and_reports_field_bound_errors() {
+        let mut pipeline = json!({
+            "scene_spaces": [{
+                "space_id": "sp_room", "location_id": "loc_room", "units": "m", "up_axis": "z",
+                "anchors": [
+                    {"anchor_id":"cam_a","kind":"camera_station","position":{"x":0.0,"y":-5.0,"z":1.5}},
+                    {"anchor_id":"cam_b","kind":"camera_station","position":{"x":1.0,"y":-5.0,"z":1.5}},
+                    {"anchor_id":"target","kind":"camera_target","position":{"x":0.0,"y":0.0,"z":1.2}},
+                    {"anchor_id":"mark_lin","kind":"character_mark","character_id":"char_lin","position":{"x":0.0,"y":0.0,"z":0.0}}
+                ]
+            }],
+            "shot_list": [{
+                "shot_id":"S001_SH01", "shot_size":"wide",
+                "cast_bindings":[{"character_id":"char_lin","look_id":"look_lin"}],
+                "spatial_intent":{"space_id":"sp_room","camera_station_id":"cam_a","camera_end_station_id":"cam_b","camera_target_id":"target","entry_marks":[{"character_id":"char_lin","anchor_id":"mark_lin"}]}
+            }]
+        });
+        let result = compile_spatial(&mut pipeline).expect("compile result");
+        assert_eq!(result["compiled"], 1);
+        assert_eq!(
+            pipeline["shot_list"][0]["spatial"]["camera"]["end"]["position"]["x"],
+            1.0
+        );
+        assert_eq!(
+            pipeline["shot_list"][0]["spatial"]["exit"][0]["character_id"],
+            "char_lin"
+        );
+
+        pipeline["shot_list"][0]["spatial_intent"]["camera_station_id"] = json!("missing");
+        let result = compile_spatial(&mut pipeline).expect("compile errors are data");
+        assert_eq!(result["errors"][0]["field_path"], "spatial_intent");
+        assert!(pipeline["shot_list"][0]["spatial_compile_error"]
+            .as_str()
+            .unwrap()
+            .contains("missing"));
+    }
+
+    #[test]
+    fn direction_accepts_legacy_dialogue_and_checks_speech_and_props() {
+        let pipeline = json!({
+            "entity_registry": {
+                "characters": [{"character_id": "char_lin", "looks": [{"look_id": "look_lin"}]}],
+                "props": [{"prop_id": "prp_key"}]
+            },
+            "shot_list": [{
+                "shot_id": "S001_SH01",
+                "scene_id": "S001",
+                "shot_size": "wide",
+                "shot_function": "dialogue",
+                "duration_sec": 3,
+                "spatial_intent": {},
+                "spatial": {},
+                "source_start_line": 1,
+                "source_end_line": 1,
+                "excerpt": "钥匙在这里。",
+                "cast_bindings": [{"character_id": "char_lin", "look_id": "look_lin"}],
+                "transition_in": {"kind": "hard_cut", "continuity": "narrative"},
+                "control_mode": "reference",
+                "source_beat_ids": ["b1"],
+                "start_visual": "林手持钥匙",
+                "end_visual": "林看向门口",
+                "video_prompt": "林举起钥匙后看向门口",
+                "audio_prompt": "钥匙碰撞声",
+                "dialogue_lines": [{
+                    "speaker_id": "char_lin",
+                    "text": "钥匙在这里。",
+                    "visibility": "on_camera"
+                }],
+                "prop_ids": ["prp_key"]
+            }],
+            "scene_beats": [{"beat_id": "b1"}],
+            "scene_artifacts": {"S001": {
+                "breakdown": {"cast_present":["char_lin"],"dialogue_occurrences":[{"occurrence_id":"d1","speaker_id":"char_lin","text":"钥匙在这里。","source_start_line":1,"source_end_line":1}]},
+                "analysis": {"beats":[{"beat_id":"b1","beat_type":"hook"}]}
+            }}
+        });
+        let accepted = run_direction_gate(&pipeline, "钥匙在这里。");
+        assert!(!accepted.blocking, "{:?}", accepted.findings);
+
+        let mut rewritten = pipeline.clone();
+        rewritten["shot_list"][0]["dialogue_lines"][0]["text"] = json!("改写的台词");
+        let rejected_text = run_direction_gate(&rewritten, "钥匙在这里。");
+        assert!(rejected_text
+            .findings
+            .iter()
+            .any(|item| item.rule == "referential.speech_source"));
+
+        let mut unknown_look = pipeline.clone();
+        unknown_look["shot_list"][0]["cast_bindings"][0]["look_id"] = json!("look_missing");
+        let rejected_look = run_direction_gate(&unknown_look, "钥匙在这里。");
+        assert!(rejected_look
+            .findings
+            .iter()
+            .any(|item| item.rule == "referential.shot_look"));
+
+        let mut voiceover = pipeline.clone();
+        voiceover["shot_list"][0]["dialogue_lines"] = json!([{
+            "kind": "voiceover",
+            "speaker_id": "char_lin",
+            "text": "钥匙在这里。",
+            "visibility": "off_camera"
+        }]);
+        let rejected = run_direction_gate(&voiceover, "钥匙在这里。");
+        assert!(rejected
+            .findings
+            .iter()
+            .any(|item| item.rule == "structural.voiceover_speaker"));
+
+        let mut unknown_prop = pipeline.clone();
+        unknown_prop["shot_list"][0]["prop_ids"] = json!(["prp_missing"]);
+        let missing = run_direction_gate(&unknown_prop, "钥匙在这里。");
+        assert!(missing
+            .findings
+            .iter()
+            .any(|item| item.rule == "referential.shot_prop"));
     }
 }

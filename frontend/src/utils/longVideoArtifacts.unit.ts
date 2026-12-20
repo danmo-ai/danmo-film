@@ -5,6 +5,8 @@ import {
   artifactWorkspacesForGroup,
   buildArtifactInventoryProjection,
   buildStoryProjection,
+  dialogueSpeechKind,
+  dialogueSpeechKindLabel,
   dialogueVisibilityLabel,
   formatArtifactJson,
   formatSourceLines,
@@ -155,7 +157,7 @@ assert(story.linkedShotCount === 2, 'unique linked shot count does not double co
 assert(story.orphanShots.map((shot) => shot.shot_id).join(',') === 'shot_3,shot_4', 'unknown and missing beat refs remain visible as orphans');
 assert(story.scenes[0].unlinkedShots[0]?.shot_id === 'shot_3', 'same-scene orphan remains outside the story beats');
 assert(story.scenes[1].unlinkedShots[0]?.shot_id === 'shot_4', 'unreferenced same-scene shot is retained');
-assert(story.dialogues.length === 1 && story.dialogues[0].text === '谁把它放在这里？' && story.dialogues[0].shotId === 'shot_1' && story.dialogues[0].speakerName === '林夏', 'dialogue is projected from shot lines');
+assert(story.dialogues.length === 1 && story.dialogues[0].text === '谁把它放在这里？' && story.dialogues[0].shotId === 'shot_1' && story.dialogues[0].speakerName === '林夏' && story.dialogues[0].kind === 'dialogue', 'dialogue is projected from shot lines and missing kind is dialogue');
 assert(story.issues.length === 0, 'legacy review records are not projected');
 assert(story.issueSummary.total === 0 && story.issueSummary.open === 0, 'legacy findings stay out of the story summary');
 assert(story.scenes[0].continuity?.story_time === '清晨', 'scene continuity time comes from the breakdown');
@@ -181,7 +183,10 @@ assert(formatSourceLines(4, 4) === 'L4', 'single source line');
 assert(formatSourceLines(undefined, 8) === 'L8', 'one-sided line range');
 assert(formatSourceLines() === '', 'missing source lines are not invented');
 assert(dialogueVisibilityLabel('on_camera', 'zh') === '画内', 'on camera dialogue');
+assert(dialogueVisibilityLabel('off_camera', 'en') === 'Off camera', 'off camera dialogue');
 assert(dialogueVisibilityLabel('offscreen', 'en') === 'Offscreen', 'offscreen dialogue');
+assert(dialogueSpeechKind(undefined) === 'dialogue', 'missing speech kind is dialogue');
+assert(dialogueSpeechKindLabel('voiceover', 'zh') === '旁白', 'voiceover speech kind');
 assert(dialogueVisibilityLabel('custom', 'zh') === 'custom', 'unknown values remain visible');
 
 const statuses = ['draft', 'running', 'reviewing', 'repairing', 'ready_for_review', 'accepted', 'decision_required', 'needs_human', 'change_requested', 'stale', 'failed'];

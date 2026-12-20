@@ -217,6 +217,14 @@ func (s *ProductionService) SyncShotEdit(episodeID, shotID string) (*ProductionS
 	if sh == nil {
 		return nil, fmt.Errorf("shot %s not found", shotID)
 	}
+	// Mirror EditShot: a workbench edit re-opens Gate 2. Keeping an approved
+	// workflow here while the record said awaiting_blueprint produced the
+	// contradictory "completed but awaiting approval" snapshot.
+	pipe.Workflow.ShotsApproved, pipe.Workflow.AwaitingReview = false, "blueprint"
+	pipe.Workflow.Stage, pipe.Workflow.Status = StageBlueprint, "awaiting_review"
+	if err := persistLocalStage(pipe, s.engine, StageBlueprint, map[string]any{"decision": "workbench_shot_edit", "shot_id": shotID}); err != nil {
+		return nil, err
+	}
 	lockRef, err := s.storyLockRef(agg)
 	if err != nil {
 		return nil, err

@@ -291,9 +291,10 @@ func ValidateSceneDirectionDraft(pipe *ScriptPipeline, sceneID string, draft Sce
 			return fmt.Errorf("shot %d is multi-character, moving or action and requires spatial_intent with SceneSpace anchors", i+1)
 		}
 		if candidate.SpatialIntent != nil {
-			if err := CompileShotSpatial(pipe, &candidate); err != nil {
-				return fmt.Errorf("shot %d spatial_intent: %w", i+1, err)
-			}
+			// Spatial compile violations are repairable findings, not run-aborting
+			// errors: the deterministic lint records them with a field path and the
+			// draft→review→repair loop fixes gaze/framing before approval.
+			_ = CompileShotSpatial(pipe, &candidate)
 		}
 		text := candidate.VisualAction + " " + candidate.Composition + " " + candidate.CameraMovement
 		for _, token := range []string{"随后切至", "随后切到", "切换至", "切到", "切至", "交替近景", "近景交替", "正反打交替", "镜头交替"} {
@@ -361,9 +362,9 @@ func ApplySceneDirection(pipe *ScriptPipeline, sceneID string, draft SceneDirect
 			return nil, nil, fmt.Errorf("shot %s: %w", sh.ShotID, controlErr)
 		}
 		sh.ControlMode = controlMode
-		if err := CompileShotSpatial(pipe, &sh); err != nil {
-			return nil, nil, fmt.Errorf("shot %s: %w", sh.ShotID, err)
-		}
+		// Spatial violations are repairable findings (lintShotSpatialCompile), not
+		// run-aborting errors; leave Spatial nil until the repair loop fixes intent.
+		_ = CompileShotSpatial(pipe, &sh)
 		if err := normalizeShotBlocking(pipe, &sh); err != nil {
 			return nil, nil, fmt.Errorf("shot %s: %w", sh.ShotID, err)
 		}
@@ -495,7 +496,7 @@ func RunDirectionAudit(ctx context.Context, llm port.LLMProvider, model string, 
 	if err != nil {
 		return calls, err
 	}
-	pipe.AuditReport = &AuditReport{ArtifactID: "DIRECTION_REVIEW_" + pipe.VersionID, SourceVersionID: pipe.VersionID, Issues: auditIssues(data, "DIR"), ReviewStatus: ReviewPending}
+	pipe.AuditReport = &AuditReport{ArtifactID: "DIRECTION_REVIEW_" + pipe.VersionID, SourceVersionID: pipe.VersionID, ContentHash: directionReviewContentHash(pipe), Issues: auditIssues(data, "DIR"), ReviewStatus: ReviewPending}
 	return calls, nil
 }
 

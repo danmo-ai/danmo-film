@@ -40,7 +40,7 @@ pub fn live_groups(episode_id: &str) -> Result<Vec<Value>, String> {
                 == production_id
                 || group.pointer("/state/production_id").is_none())
     });
-    rows.sort_by(|a, b| group_public_id(a).cmp(&group_public_id(b)));
+    rows.sort_by_key(group_public_id);
     Ok(rows)
 }
 
@@ -205,31 +205,61 @@ pub fn assemble_group_prompt(pipe: &Value, group: &Value) -> String {
     for shot_id in shot_ids {
         let Some(id) = shot_id.as_str() else { continue };
         let shot = shot_by_id(pipe, id);
-        let package = shot.filter(|row| shot_has_prompt(row)).or_else(|| package_by_shot(pipe, id));
+        let package = shot
+            .filter(|row| shot_has_prompt(row))
+            .or_else(|| package_by_shot(pipe, id));
         if shot.is_none() && package.is_none() {
             continue;
         }
-        blocks.push(assemble_shot_prompt(id, shot, package));
+        blocks.push(assemble_shot_prompt(id, shot, package, pipe));
     }
     blocks.join("\n\n")
 }
 
-fn assemble_shot_prompt(shot_id: &str, shot: Option<&Value>, package: Option<&Value>) -> String {
+fn assemble_shot_prompt(
+    shot_id: &str,
+    shot: Option<&Value>,
+    package: Option<&Value>,
+    pipe: &Value,
+) -> String {
     let mut lines = vec![format!("镜头 {shot_id}")];
     if let Some(shot) = shot {
         push_fact(&mut lines, "场", text_field(shot, "scene_id"));
-        push_fact(&mut lines, "节拍", join_strings(shot.get("source_beat_ids")));
+        push_fact(
+            &mut lines,
+            "节拍",
+            join_strings(shot.get("source_beat_ids")),
+        );
         if let Some(duration) = shot.get("duration_sec").and_then(Value::as_f64) {
             lines.push(format!("时长：{duration}s"));
         }
         push_fact(&mut lines, "景别", text_field(shot, "shot_size"));
         push_fact(&mut lines, "功能", text_field(shot, "shot_function"));
         push_fact(&mut lines, "控制", text_field(shot, "control_mode"));
-        push_fact(&mut lines, "原文", text_field(shot, "excerpt"));
-        if let Some(intent) = shot.get("spatial_intent") {
-            push_fact(&mut lines, "空间", text_field(intent, "space_id"));
-            push_fact(&mut lines, "机位", text_field(intent, "camera_station_id"));
-            push_fact(&mut lines, "目标", text_field(intent, "camera_target_id"));
+        if let Some(camera) = shot.pointer("/spatial/camera") {
+            let start = camera.get("start").cloned().unwrap_or(json!({}));
+            let end = camera.get("end").cloned().unwrap_or(start.clone());
+            let position = start.get("position").cloned().unwrap_or(json!({}));
+            let target = start.get("target").cloned().unwrap_or(json!({}));
+            let end_position = end.get("position").cloned().unwrap_or(position.clone());
+            lines.push(format!(
+                "摄影机起点：位置 {}，朝向目标 {}，焦距 {}mm，传感器宽 {}mm。",
+                compact_json(&position),
+                compact_json(&target),
+                start.get("lens_mm").and_then(Value::as_f64).unwrap_or(35.0),
+                start
+                    .get("sensor_width_mm")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(36.0)
+            ));
+            if end_position != position {
+                lines.push(format!(
+                    "摄影机终点：位置 {}，连续移动，不切镜。",
+                    compact_json(&end_position)
+                ));
+            } else {
+                lines.push("固定机位。".into());
+            }
         }
         if let Some(seam) = shot.get("transition_in") {
             let kind = text_field(seam, "kind");
@@ -246,10 +276,28 @@ fn assemble_shot_prompt(shot_id: &str, shot: Option<&Value>, package: Option<&Va
                 if text.is_empty() {
                     continue;
                 }
+                let kind = speech_kind(line);
+                if kind == "voiceover" {
+                    lines.push(format!("旁白：{text}"));
+                    continue;
+                }
                 let speaker = {
                     let name = text_field(line, "speaker_name");
                     if name.is_empty() {
-                        text_field(line, "speaker_id")
+                        let speaker_id = text_field(line, "speaker_id");
+                        pipe.pointer("/entity_registry/characters")
+                            .and_then(Value::as_array)
+                            .and_then(|rows| {
+                                rows.iter().find(|row| {
+                                    row.get("character_id")
+                                        .or_else(|| row.get("id"))
+                                        .and_then(Value::as_str)
+                                        == Some(speaker_id.as_str())
+                                })
+                            })
+                            .map(|row| text_field(row, "name"))
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or(speaker_id)
                     } else {
                         name
                     }
@@ -261,6 +309,7 @@ fn assemble_shot_prompt(shot_id: &str, shot: Option<&Value>, package: Option<&Va
                 }
             }
         }
+        push_fact(&mut lines, "道具", join_strings(shot.get("prop_ids")));
         if let Some(blocking) = shot.get("blocking") {
             let summary = blocking_summary(blocking);
             push_fact(&mut lines, "站位", summary);
@@ -585,6 +634,10 @@ fn previz_prompt(pipe: &Value, shot_ids: &[Value], duration: f64, output_size: &
     out
 }
 
+fn compact_json(value: &Value) -> String {
+    serde_json::to_string(value).unwrap_or_default()
+}
+
 fn shot_specs(pipe: &Value, shot_ids: &[Value]) -> Vec<Value> {
     let mut cursor = 0.0;
     let mut out = Vec::new();
@@ -610,9 +663,11 @@ fn shot_specs(pipe: &Value, shot_ids: &[Value]) -> Vec<Value> {
                     .map(|line| {
                         json!({
                             "occurrence_id": line.get("occurrence_id").cloned().unwrap_or(json!("")),
+                            "kind": speech_kind(line),
                             "speaker_ref": line.get("speaker_id").cloned().unwrap_or(json!("")),
                             "speaker_name": line.get("speaker_name").cloned().unwrap_or(json!("")),
                             "text": line.get("text").cloned().unwrap_or(json!("")),
+                            "visibility": line.get("visibility").cloned().unwrap_or(json!("")),
                             "start_sec": line.get("start_sec").cloned(),
                             "end_sec": line.get("end_sec").cloned(),
                             "delivery": line.get("delivery").cloned(),
@@ -653,6 +708,15 @@ fn shot_specs(pipe: &Value, shot_ids: &[Value]) -> Vec<Value> {
     out
 }
 
+fn speech_kind(line: &Value) -> String {
+    let kind = text_field(line, "kind");
+    if kind.is_empty() {
+        "dialogue".into()
+    } else {
+        kind
+    }
+}
+
 fn shot_by_id<'a>(pipe: &'a Value, shot_id: &str) -> Option<&'a Value> {
     pipe.get("shot_list")
         .and_then(Value::as_array)?
@@ -678,12 +742,19 @@ mod tests {
                 "dialogue_lines": [{
                     "speaker_name": "刘明",
                     "text": "假基站！又是假基站！"
+                }, {
+                    "kind": "voiceover",
+                    "text": "两小时后。",
+                    "visibility": "off_camera"
                 }],
+                "prop_ids": ["prp_toolbox"],
+                "excerpt": "原文不应进入配音。",
                 "spatial_intent": {
                     "space_id": "sp_loc_command_center",
                     "camera_station_id": "cam_station_a_ots",
                     "camera_target_id": "target_character_liuming"
                 },
+                "spatial": {"camera":{"start":{"position":{"x":0,"y":-3,"z":1.5},"target":{"x":0,"y":0,"z":1.2},"lens_mm":35,"sensor_width_mm":36},"end":{"position":{"x":0,"y":-3,"z":1.5}},"camera_id":"CAM_INTERNAL_ONLY"}},
                 "start_visual": "刘明侧身举案卷至肩高",
                 "video_prompt": "固定过肩中景，刘明把案卷拍在操作台上",
                 "end_visual": "手指戳向大屏红点",
@@ -695,13 +766,18 @@ mod tests {
         let prompt = assemble_group_prompt(&pipe, &group);
         assert!(prompt.contains("固定过肩中景，刘明把案卷拍在操作台上"));
         assert!(prompt.contains("台词（刘明）：假基站！又是假基站！"));
+        assert!(prompt.contains("旁白：两小时后。"));
+        assert!(prompt.contains("道具：prp_toolbox"));
+        assert!(!prompt.contains("原文不应进入配音。"));
         assert!(prompt.contains("起始画面：刘明侧身举案卷至肩高"));
         assert!(!prompt.contains("S001_SH02: "));
+        assert!(!prompt.contains("CAM_INTERNAL_ONLY"));
+        assert!(!prompt.contains("cam_station_a_ots"));
+        assert!(prompt.contains("摄影机起点"));
         let specs = shot_specs(&pipe, &[json!("S001_SH02")]);
         assert_eq!(specs[0]["dialogue"][0]["text"], "假基站！又是假基站！");
-        assert_eq!(
-            specs[0]["action"],
-            "固定过肩中景，刘明把案卷拍在操作台上"
-        );
+        assert_eq!(specs[0]["dialogue"][0]["kind"], "dialogue");
+        assert_eq!(specs[0]["dialogue"][1]["kind"], "voiceover");
+        assert_eq!(specs[0]["action"], "固定过肩中景，刘明把案卷拍在操作台上");
     }
 }

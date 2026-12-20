@@ -700,7 +700,7 @@ function onUpdateProps(next: LongVideoProp[]) {
 async function onPromotePropToSeries(propId: string) {
   const lv = episode.value;
   const detail = activeSeriesDetail.value;
-  if (!lv?.series_id || !detail || detail.id !== lv.series_id) {
+  if (!lv?.series_id || !lv.episode_id || !detail || detail.id !== lv.series_id) {
     toast.warning($tt('video.longVideoPropPromoteNeedSeries'));
     return;
   }
@@ -708,14 +708,14 @@ async function onPromotePropToSeries(propId: string) {
   const prop = effectiveProps.value.find((item) => item.id === propId);
   if (!prop || prop.scope === 'series') return;
   try {
-    activeSeriesDetail.value = {
-      ...detail,
-      state: promotePropToSeries(detail.state, prop),
-    };
+    if (!(await persistActiveSeries())) throw new Error('Failed to save current series edits');
+    const saved = await api.longVideo.promoteEpisodeEntity(lv.episode_id, {
+      kind: 'prop', entity_id: propId, entity: prop,
+    });
+    activeSeriesDetail.value = saved.series;
     longVideoEpisode.patchEpisode({
       props: (lv.props ?? []).filter((item) => item.id !== propId),
     });
-    await persistActiveSeries();
     toast.success($tt('video.longVideoPropPromoteOk'));
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -749,7 +749,7 @@ const editorTab = computed((): LongVideoEditorTab =>
 const matchedSeriesState = computed((): LongVideoSeriesState | null => {
   const lv = episode.value;
   const detail = activeSeriesDetail.value;
-  if (!lv?.series_id || !detail || detail.id !== lv.series_id) return null;
+  if (!lv?.series_id || !lv.episode_id || !detail || detail.id !== lv.series_id) return null;
   return detail.state ?? null;
 });
 
@@ -861,7 +861,7 @@ function onRestoreSceneFromSeries(sceneId?: string) {
 async function onPromoteCharacterToSeries(characterId: string) {
   const lv = episode.value;
   const detail = activeSeriesDetail.value;
-  if (!lv?.series_id || !detail || detail.id !== lv.series_id || !characterId) return;
+  if (!lv?.series_id || !lv.episode_id || !detail || detail.id !== lv.series_id || !characterId) return;
   const effective = effectiveCharacters.value.find((c) => c.id === characterId);
   if (!effective || effective.source !== 'episode') return;
   try {
@@ -871,12 +871,15 @@ async function onPromoteCharacterToSeries(characterId: string) {
       lv.cast,
       lv.characters,
     );
-    activeSeriesDetail.value = { ...detail, state: result.series };
+    if (!(await persistActiveSeries())) throw new Error('Failed to save current series edits');
+    const saved = await api.longVideo.promoteEpisodeEntity(lv.episode_id, {
+      kind: 'character', entity_id: characterId, entity: effective,
+    });
+    activeSeriesDetail.value = saved.series;
     longVideoEpisode.patchEpisode({
       cast: result.cast,
       characters: result.characters,
     });
-    await persistActiveSeries();
     toast.success($tt('video.longVideoPromoteEntityToSeriesOk'));
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -887,7 +890,7 @@ async function onPromoteCharacterToSeries(characterId: string) {
 async function onPromoteCharacterLookToSeries(characterId: string, lookId: string) {
   const lv = episode.value;
   const detail = activeSeriesDetail.value;
-  if (!lv?.series_id || !detail || detail.id !== lv.series_id || !characterId || !lookId) return;
+  if (!lv?.series_id || !lv.episode_id || !detail || detail.id !== lv.series_id || !characterId || !lookId) return;
   const effective = effectiveCharacters.value.find((c) => c.id === characterId);
   const look = effective?.looks.find((lk) => lk.id === lookId);
   if (!effective || effective.source !== 'series' || !look || effective.series_look_ids.includes(lookId)) {
@@ -896,9 +899,12 @@ async function onPromoteCharacterLookToSeries(characterId: string, lookId: strin
   }
   try {
     const result = promoteCastLookToSeries(detail.state, characterId, look, lv.cast);
-    activeSeriesDetail.value = { ...detail, state: result.series };
+    if (!(await persistActiveSeries())) throw new Error('Failed to save current series edits');
+    const saved = await api.longVideo.promoteEpisodeEntity(lv.episode_id, {
+      kind: 'character', entity_id: characterId, entity: effective, look_id: lookId, look,
+    });
+    activeSeriesDetail.value = saved.series;
     longVideoEpisode.patchEpisode({ cast: result.cast });
-    await persistActiveSeries();
     toast.success($tt('video.longVideoPromoteLookToSeriesOk'));
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -909,7 +915,7 @@ async function onPromoteCharacterLookToSeries(characterId: string, lookId: strin
 async function onPromoteSceneToSeries(sceneId: string) {
   const lv = episode.value;
   const detail = activeSeriesDetail.value;
-  if (!lv?.series_id || !detail || detail.id !== lv.series_id || !sceneId) return;
+  if (!lv?.series_id || !lv.episode_id || !detail || detail.id !== lv.series_id || !sceneId) return;
   const effective = effectiveScenes.value.find((s) => s.id === sceneId);
   if (!effective || effective.source !== 'episode') return;
   try {
@@ -919,12 +925,15 @@ async function onPromoteSceneToSeries(sceneId: string) {
       lv.scene_cast,
       lv.scenes,
     );
-    activeSeriesDetail.value = { ...detail, state: result.series };
+    if (!(await persistActiveSeries())) throw new Error('Failed to save current series edits');
+    const saved = await api.longVideo.promoteEpisodeEntity(lv.episode_id, {
+      kind: 'scene', entity_id: sceneId, entity: effective,
+    });
+    activeSeriesDetail.value = saved.series;
     longVideoEpisode.patchEpisode({
       scene_cast: result.scene_cast,
       scenes: result.scenes,
     });
-    await persistActiveSeries();
     toast.success($tt('video.longVideoPromoteEntityToSeriesOk'));
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -935,7 +944,7 @@ async function onPromoteSceneToSeries(sceneId: string) {
 async function onPromoteSceneLookToSeries(sceneId: string, lookId: string) {
   const lv = episode.value;
   const detail = activeSeriesDetail.value;
-  if (!lv?.series_id || !detail || detail.id !== lv.series_id || !sceneId || !lookId) return;
+  if (!lv?.series_id || !lv.episode_id || !detail || detail.id !== lv.series_id || !sceneId || !lookId) return;
   const effective = effectiveScenes.value.find((s) => s.id === sceneId);
   const look = effective?.looks.find((lk) => lk.id === lookId);
   if (!effective || effective.source !== 'series' || !look || effective.series_look_ids.includes(lookId)) {
@@ -944,9 +953,12 @@ async function onPromoteSceneLookToSeries(sceneId: string, lookId: string) {
   }
   try {
     const result = promoteSceneLookToSeries(detail.state, sceneId, look, lv.scene_cast);
-    activeSeriesDetail.value = { ...detail, state: result.series };
+    if (!(await persistActiveSeries())) throw new Error('Failed to save current series edits');
+    const saved = await api.longVideo.promoteEpisodeEntity(lv.episode_id, {
+      kind: 'scene', entity_id: sceneId, entity: effective, look_id: lookId, look,
+    });
+    activeSeriesDetail.value = saved.series;
     longVideoEpisode.patchEpisode({ scene_cast: result.scene_cast });
-    await persistActiveSeries();
     toast.success($tt('video.longVideoPromoteLookToSeriesOk'));
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -2675,6 +2687,8 @@ async function onReparseConfirm(value: {
       locale: uiLocale.value,
       target_duration_sec: episode.value?.target_duration_sec,
       preferred_shot_sec: episode.value?.segment_duration_sec,
+      director_profile_id: directorProfileFor(episodeId) || undefined,
+      scene_hints: sceneHintsFor(episodeId, scriptText.value),
       max_shot_sec: 20,
     });
     const reparseJobId = reparseStart.job_id;
@@ -3024,6 +3038,7 @@ function storyboardShotsFromResponse(
       camera_movement: s.camera_movement?.trim() || undefined,
       dialogue: s.dialogue?.trim() || undefined,
       dialogue_lines: s.dialogue_lines,
+      prop_ids: s.prop_ids,
       performance_plans: s.performance_plans,
       lighting: s.lighting,
       audio_plan: s.audio_plan,

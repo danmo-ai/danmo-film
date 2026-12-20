@@ -12,7 +12,6 @@ func LintPipeline(pipe *ScriptPipeline) []RuleFinding {
 	if pipe == nil {
 		return nil
 	}
-	previous := append([]RuleFinding{}, pipe.RuleFindings...)
 	var out []RuleFinding
 	n := 0
 	nextID := func() string {
@@ -23,6 +22,10 @@ func LintPipeline(pipe *ScriptPipeline) []RuleFinding {
 	if pipe.SourceDocument != nil {
 		lineCount = len(pipe.SourceDocument.Lines)
 	}
+	out = append(out, lintShotSpatialCompile(pipe, nextID)...)
+	// Capture previous AFTER the spatial lint so findings it resolved/owned are
+	// not resurrected by the merge below.
+	previous := append([]RuleFinding{}, pipe.RuleFindings...)
 
 	protag := 0
 	if pipe.EntityRegistry != nil {

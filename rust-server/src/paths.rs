@@ -44,6 +44,18 @@ pub fn library_root() -> PathBuf {
     workspace_dir().join("library")
 }
 
+pub fn authoring_dir() -> PathBuf {
+    workspace_dir().join("authoring")
+}
+
+pub fn adopt_authoring_dir() {
+    let next = authoring_dir();
+    let previous = workspace_dir().join("route-t");
+    if previous.is_dir() && !next.exists() {
+        let _ = std::fs::rename(previous, next);
+    }
+}
+
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)

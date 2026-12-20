@@ -257,7 +257,7 @@ function onResume(item: FilmTaskItem) {
   openProcessConfirmation(item);
 }
 
-/** Reject reruns the full blueprint session: story, story review, direction, direction review. */
+/** Reject reruns story, story review, direction intent, execution, and direction review. */
 async function rejectReview(item: FilmTaskItem) {
   if (!item.pipeline || actionBusy.value || executionBusy.value) return;
   try {

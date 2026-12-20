@@ -20,7 +20,7 @@ func ContinuitySeed(pipe *ScriptPipeline) {
 			continue
 		}
 		if i == 0 {
-			seedOpeningState(st, seed)
+			seedOpeningState(st, seed, pipe)
 			continue
 		}
 		carryUnspecifiedSceneState(pipe.SceneIndex[i-1].SceneID, st, pipe)
@@ -148,14 +148,17 @@ func continuityStateForScene(pipe *ScriptPipeline, index int) *ContinuityState {
 	return &pipe.Continuity.SceneStates[len(pipe.Continuity.SceneStates)-1]
 }
 
-func seedOpeningState(st *ContinuityState, seed *ContinuityBridge) {
+func seedOpeningState(st *ContinuityState, seed *ContinuityBridge, pipe *ScriptPipeline) {
 	if st.EntryNotes == "" {
 		st.EntryNotes = seed.PreviousEndingSummary
 	}
-	copyMissing(&st.CharacterLookIDs, seed.ExitState.CharacterLookIDs)
-	copyMissing(&st.CharacterStates, seed.ExitState.CharacterStates)
-	copyMissing(&st.PropHolderIDs, seed.ExitState.PropHolderIDs)
-	copyMissing(&st.PropStates, seed.ExitState.PropStates)
+	// Only carry entities this episode knows. A previous episode's cast must not
+	// become an "unknown character" blocker here.
+	chars, props := continuityRoster(pipe)
+	copyMissing(&st.CharacterLookIDs, filteredCopy(seed.ExitState.CharacterLookIDs, chars))
+	copyMissing(&st.CharacterStates, filteredCopy(seed.ExitState.CharacterStates, chars))
+	copyMissing(&st.PropHolderIDs, filteredCopy(seed.ExitState.PropHolderIDs, props))
+	copyMissing(&st.PropStates, filteredCopy(seed.ExitState.PropStates, props))
 }
 
 func carryUnspecifiedSceneState(previousSceneID string, st *ContinuityState, pipe *ScriptPipeline) {
@@ -234,11 +237,103 @@ func formatCurrentSceneState(pipe *ScriptPipeline, sceneID string) string {
 	return "(unknown)"
 }
 
-func formatContinuityContext(bridge *ContinuityBridge) string {
-	if bridge == nil || !bridge.HasState() {
+// continuityRoster returns the character/prop ids this episode actually knows.
+// A bridge from the previous episode can carry entities that are not in this
+// episode at all; seeding them produces "unknown character" blockers that no
+// LLM repair can legally fix. nil maps mean "registry not ready, do not filter".
+// SanitizeContinuityRoster drops character ids this episode does not know from
+// every scene state. Bridge leakage from another episode otherwise surfaces as
+// "unknown character" blockers that no legal repair can fix. Props are left
+// alone: a shot may legitimately reference a prop that is not registered yet.
+func SanitizeContinuityRoster(pipe *ScriptPipeline) {
+	if pipe == nil || pipe.Continuity == nil {
+		return
+	}
+	chars, _ := continuityRoster(pipe)
+	if chars == nil {
+		return
+	}
+	for i := range pipe.Continuity.SceneStates {
+		st := &pipe.Continuity.SceneStates[i]
+		for id := range st.CharacterLookIDs {
+			if !chars[id] {
+				delete(st.CharacterLookIDs, id)
+			}
+		}
+		for id := range st.CharacterStates {
+			if !chars[id] {
+				delete(st.CharacterStates, id)
+			}
+		}
+	}
+}
+
+func continuityRoster(pipe *ScriptPipeline) (map[string]bool, map[string]bool) {
+	if pipe == nil || pipe.EntityRegistry == nil {
+		return nil, nil
+	}
+	chars := map[string]bool{}
+	for _, c := range pipe.EntityRegistry.Characters {
+		if id := strings.TrimSpace(c.CharacterID); id != "" {
+			chars[id] = true
+		}
+	}
+	if len(chars) == 0 {
+		chars = nil
+	}
+	props := map[string]bool{}
+	for _, p := range pipe.EntityRegistry.Props {
+		if id := strings.TrimSpace(p.ElementID); id != "" {
+			props[id] = true
+		}
+	}
+	if len(props) == 0 {
+		props = nil
+	}
+	return chars, props
+}
+
+func filteredCopy(src map[string]string, keep map[string]bool) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for k, v := range src {
+		if keep != nil && !keep[k] {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// formatContinuityContext renders the previous exit state for the story prompt,
+// limited to entities this episode actually has, so the model cannot copy an
+// absent character into the continuity report.
+func formatContinuityContext(pipe *ScriptPipeline) string {
+	if pipe == nil || pipe.ContinuityBridge == nil || !pipe.ContinuityBridge.HasState() {
 		return "(none)"
 	}
-	state, _ := json.Marshal(bridge.ExitState)
+	bridge := pipe.ContinuityBridge
+	chars, props := continuityRoster(pipe)
+	value := struct {
+		PreviousEpisodeID     string            `json:"previous_episode_id"`
+		PreviousEndingSummary string            `json:"previous_ending_summary"`
+		CharacterLookIDs      map[string]string `json:"character_look_ids,omitempty"`
+		CharacterStates       map[string]string `json:"character_states,omitempty"`
+		PropHolderIDs         map[string]string `json:"prop_holder_ids,omitempty"`
+		PropStates            map[string]string `json:"prop_states,omitempty"`
+		LocationID            string            `json:"location_id,omitempty"`
+		LocationLookID        string            `json:"location_look_id,omitempty"`
+	}{
+		PreviousEpisodeID: bridge.PreviousEpisodeID, PreviousEndingSummary: bridge.PreviousEndingSummary,
+		CharacterLookIDs: filteredCopy(bridge.ExitState.CharacterLookIDs, chars),
+		CharacterStates:  filteredCopy(bridge.ExitState.CharacterStates, chars),
+		PropHolderIDs:    filteredCopy(bridge.ExitState.PropHolderIDs, props),
+		PropStates:       filteredCopy(bridge.ExitState.PropStates, props),
+		LocationID:       bridge.ExitState.LocationID, LocationLookID: bridge.ExitState.LocationLookID,
+	}
+	state, _ := json.Marshal(value)
 	return fmt.Sprintf("Previous episode ID: %s\nApproved ending summary: %s\nStructured exit state: %s\nRules: This is read-only opening context. The current numbered script is authoritative for events, dialogue, locations and explicit state changes. Never invent events from the summary, never copy prior script text, and surface conflicts for human review.",
 		bridge.PreviousEpisodeID, bridge.PreviousEndingSummary, state)
 }

@@ -2,6 +2,7 @@ package scriptparse
 
 import (
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -83,6 +84,14 @@ func BuildPrevizPrompt(pipe *ScriptPipeline, g ShotGroupPlan, outputSize string)
 					cam.End.Target.X, cam.End.Target.Y, cam.End.Target.Z))
 			}
 			b.WriteString(fmt.Sprintf("- 运镜：%s；画幅比 %.4f。不要改变运镜路径和起止机位。\n", firstNonEmpty(cam.Movement, "static"), cam.FrameAspect))
+			// Film's own projection uses the sensor on the horizontal axis. A DCC
+			// that auto-fits vertically in portrait renders a different shot.
+			if cam.Start.LensMM > 0 && cam.FrameAspect > 0 {
+				halfW := cam.Start.SensorWidthMM / (2 * cam.Start.LensMM)
+				hfov := 2 * math.Atan(halfW) * 180 / math.Pi
+				vfov := 2 * math.Atan(halfW/cam.FrameAspect) * 180 / math.Pi
+				b.WriteString(fmt.Sprintf("- 传感器适配：水平方向（sensor_fit=HORIZONTAL），本机水平视角 %.1f°、垂直视角 %.1f°。若你的工具在竖屏下默认按垂直适配传感器，必须显式改为水平，否则人物会被裁出画。\n", hfov, vfov))
+			}
 			if sh.Spatial.Axis != nil {
 				axis := sh.Spatial.Axis
 				b.WriteString(fmt.Sprintf("- 关系轴：%s → %s，本镜在 %s 侧；不要越轴。\n", axis.FromName, axis.ToName, axis.Side))

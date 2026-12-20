@@ -36,7 +36,7 @@ const normalizeProseScript = `林婉坐在窗边。
 func TestNormalizeScriptSplitsProseByReference(t *testing.T) {
 	llm := &normalizeTestLLM{reply: `{"scenes":[
 	 {"heading":"内景 茶室 夜","int_ext":"INT","location_text":"茶室","story_time":"夜","source_start_line":1,"source_end_line":4},
-	 {"heading":"外景 巷口 日","int_ext":"EXT","location_text":"巷口","story_time":"日","source_start_line":5,"source_end_line":7}],"open_questions":[]}`}
+	 {"heading":"外景 巷口 日","int_ext":"EXT","location_text":"巷口","story_time":"日","source_start_line":5,"source_end_line":7,"boundary_evidence":"多年后"}],"open_questions":[]}`}
 	result, err := NormalizeScript(context.Background(), llm, "test/model", normalizeProseScript, "测试", "", "zh")
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestValidateSceneHintsRejectsGaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = validateSceneHints(pipe, []SceneHint{{SourceStartLine: 1, SourceEndLine: 3}, {SourceStartLine: 5, SourceEndLine: 7}})
+	_, err = validateSceneHints(pipe, []SceneHint{{SourceStartLine: 1, SourceEndLine: 3}, {SourceStartLine: 5, SourceEndLine: 7, BoundaryEvidence: "多年后"}})
 	if err == nil || !strings.Contains(err.Error(), "contiguous") {
 		t.Fatalf("a dropped line must fail loud, got %v", err)
 	}
@@ -128,4 +128,53 @@ func TestDirectorProfileSelection(t *testing.T) {
 	if err := applyDirectorProfileOverride(pipe, ProcessOpts{DirectorProfileID: "nobody"}); err == nil {
 		t.Fatal("an invalid override must fail loud")
 	}
+}
+
+func TestNormalizeScriptRejectsBoundaryWithoutEvidence(t *testing.T) {
+	llm := &normalizeTestLLM{reply: `{"scenes":[
+	 {"heading":"内景 茶室 夜","int_ext":"INT","location_text":"茶室","source_start_line":1,"source_end_line":4},
+	 {"heading":"内景 茶室 夜","int_ext":"INT","location_text":"茶室","source_start_line":5,"source_end_line":7}],"open_questions":[]}`}
+	if _, err := NormalizeScript(context.Background(), llm, "test/model", normalizeProseScript, "测试", "", "zh"); err == nil {
+		t.Fatal("a boundary with no verbatim transition evidence must be rejected")
+	}
+}
+
+// An independent editor can merge an unjustified cut without changing source
+// coverage: the review pass is part of heading-less prose splitting.
+func TestNormalizeScriptIndependentReviewCanMerge(t *testing.T) {
+	llm := &normalizeReviewLLM{}
+	llm.replies = []string{
+		`{"scenes":[
+		 {"heading":"内景 茶室 夜","int_ext":"INT","location_text":"茶室","source_start_line":1,"source_end_line":4},
+		 {"heading":"内景 茶室 夜","int_ext":"INT","location_text":"茶室","source_start_line":5,"source_end_line":7,"boundary_evidence":"多年后"}],"open_questions":[]}`,
+		`{"scenes":[
+		 {"heading":"内景 茶室 夜","int_ext":"INT","location_text":"茶室","source_start_line":1,"source_end_line":7,"boundary_evidence":""}],"open_questions":["切点无真实转场"]}`,
+	}
+	result, err := NormalizeScript(context.Background(), llm, "test/model", normalizeProseScript, "测试", "", "zh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Pipeline.SceneIndex) != 1 {
+		t.Fatalf("independent review must merge the unjustified split: %+v", result.Pipeline.SceneIndex)
+	}
+	if llm.calls < 2 {
+		t.Fatal("heading-less prose split must include independent review")
+	}
+}
+
+type normalizeReviewLLM struct {
+	normalizeTestLLM
+	replies []string
+}
+
+func (m *normalizeReviewLLM) Chat(_ context.Context, req port.LLMChatRequest) (port.LLMChatResponse, error) {
+	m.calls++
+	m.lastSystem = req.Messages[0].Content
+	m.lastUser = req.Messages[len(req.Messages)-1].Content
+	if len(m.replies) == 0 {
+		return port.LLMChatResponse{}, context.Canceled
+	}
+	reply := m.replies[0]
+	m.replies = m.replies[1:]
+	return port.LLMChatResponse{Content: reply, Done: true}, nil
 }

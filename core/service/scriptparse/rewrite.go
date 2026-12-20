@@ -13,6 +13,7 @@ package scriptparse
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -21,13 +22,14 @@ import (
 
 // SceneHint is one model-proposed scene boundary over the numbered source.
 type SceneHint struct {
-	Heading         string `json:"heading"`
-	IntExt          string `json:"int_ext,omitempty"`
-	LocationText    string `json:"location_text,omitempty"`
-	StoryTime       string `json:"story_time,omitempty"`
-	Synopsis        string `json:"synopsis,omitempty"`
-	SourceStartLine int    `json:"source_start_line"`
-	SourceEndLine   int    `json:"source_end_line"`
+	Heading          string `json:"heading"`
+	IntExt           string `json:"int_ext,omitempty"`
+	LocationText     string `json:"location_text,omitempty"`
+	StoryTime        string `json:"story_time,omitempty"`
+	Synopsis         string `json:"synopsis,omitempty"`
+	SourceStartLine  int    `json:"source_start_line"`
+	SourceEndLine    int    `json:"source_end_line"`
+	BoundaryEvidence string `json:"boundary_evidence,omitempty"`
 }
 
 // ScriptNormalizeResult carries the normalized source and everything a reviewer
@@ -48,12 +50,13 @@ type ScriptNormalizeResult struct {
 }
 
 const scriptSplitSystem = `你是剧本场次划分助手。输入是带行号的剧本或小说原文。只输出严格 JSON：
-{"scenes":[{"heading":"内景 茶室 夜","int_ext":"INT|EXT|I/E","location_text":"茶室","story_time":"夜","synopsis":"本场一句话内容","source_start_line":1,"source_end_line":6}],"open_questions":["需要创作者确认的歧义"]}
+{"scenes":[{"heading":"内景 茶室 夜","int_ext":"INT|EXT|I/E","location_text":"茶室","story_time":"夜","synopsis":"本场一句话内容","source_start_line":1,"source_end_line":6,"boundary_evidence":""}],"open_questions":["需要创作者确认的歧义"]}
 规则：
-- 按真实转场划分：地点改变、时间跳跃、人物进出导致的场面改变、明显的闪回或插叙。
-- 不划分台词内部的停顿，不把一句对白单独切场；拿不准就合并，宁可少分。
+- 只在真实转场时切分：地点改变、时间跳跃、人物进出导致的场面改变、明确的闪回或插叙。同一地点、同一时间的连续叙事永远保持一场。
+- 不从“七天/这七天/几天来”这类概述句推断时间跳跃；不划分台词停顿；拿不准就合并，宁可少分。
+- 第 1 场的 boundary_evidence 留空；之后每场必须给出 boundary_evidence：紧邻切点、能证明转场的原文原句（逐字引用），没有证据就不要切。
 - 行号区间必须连续、不重叠、按顺序覆盖第 1 行到最后一行，不能遗漏任何一行。
-- 绝不改写、增删或概括原文；你只输出行号与场头信息。
+- 绝不改写、增删或概括原文；你只输出行号、场头与证据。
 - heading 使用标准场头（内景/外景 + 地点 + 时间）；地点与时间从原文判断，无法判断就留空。`
 
 const scriptRewriteSystem = `你是剧本整理与改写编辑。按用户指令整理或改写这份剧本。只输出严格 JSON：
@@ -137,6 +140,18 @@ func splitScriptByReference(ctx context.Context, llm port.LLMProvider, model str
 		return nil, nil, err
 	}
 	hints, err := validateSceneHints(pipe, sceneHintMaps(data))
+	if err != nil {
+		return nil, nil, err
+	}
+	// Heading-less prose is exactly where models over-split. Require an
+	// independent editor to re-check every boundary against the source and merge
+	// unjustified cuts, before any scene index is adopted.
+	if len(hints) > 1 && len(splitScenes(pipe.SourceDocument.Lines)) == 0 {
+		hints, err = reviewSceneSplit(ctx, llm, model, pipe, hints, locale)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	return hints, asStringList(data["open_questions"]), err
 }
 
@@ -144,13 +159,14 @@ func sceneHintMaps(data map[string]any) []SceneHint {
 	var hints []SceneHint
 	for _, raw := range asMaps(data["scenes"]) {
 		hints = append(hints, SceneHint{
-			Heading:         asString(raw["heading"]),
-			IntExt:          asString(raw["int_ext"]),
-			LocationText:    asString(raw["location_text"]),
-			StoryTime:       asString(raw["story_time"]),
-			Synopsis:        asString(raw["synopsis"]),
-			SourceStartLine: asInt(raw["source_start_line"]),
-			SourceEndLine:   asInt(raw["source_end_line"]),
+			Heading:          asString(raw["heading"]),
+			IntExt:           asString(raw["int_ext"]),
+			LocationText:     asString(raw["location_text"]),
+			StoryTime:        asString(raw["story_time"]),
+			Synopsis:         asString(raw["synopsis"]),
+			BoundaryEvidence: asString(raw["boundary_evidence"]),
+			SourceStartLine:  asInt(raw["source_start_line"]),
+			SourceEndLine:    asInt(raw["source_end_line"]),
 		})
 	}
 	return hints
@@ -159,6 +175,13 @@ func sceneHintMaps(data map[string]any) []SceneHint {
 // validateSceneHints enforces complete, ordered, non-overlapping coverage of the
 // source. A model that drops a line fails loudly instead of losing story.
 func validateSceneHints(pipe *ScriptPipeline, hints []SceneHint) ([]SceneHint, error) {
+	if err := validateBoundaryEvidence(pipe, hints); err != nil {
+		return nil, err
+	}
+	return validateSceneCoverage(pipe, hints)
+}
+
+func validateSceneCoverage(pipe *ScriptPipeline, hints []SceneHint) ([]SceneHint, error) {
 	if len(hints) == 0 {
 		return nil, fmt.Errorf("scene split returned no scenes")
 	}
@@ -238,4 +261,62 @@ func asStringList(value any) []string {
 		}
 	}
 	return out
+}
+
+// validateBoundaryEvidence is deliberately content-agnostic: no word lists.
+// Each new scene must quote an exact source fragment adjacent to its cut; a
+// boundary without evidence is not accepted. Semantic adequacy is reviewed by
+// the independent editor below, not by heuristics.
+func validateBoundaryEvidence(pipe *ScriptPipeline, hints []SceneHint) error {
+	if len(hints) < 2 || pipe == nil || pipe.SourceDocument == nil {
+		return nil
+	}
+	for i := 1; i < len(hints); i++ {
+		h := hints[i]
+		evidence := strings.TrimSpace(h.BoundaryEvidence)
+		if evidence == "" {
+			return fmt.Errorf("scene %d starts at line %d without boundary_evidence; merge with the previous scene or quote the exact transition sentence", i+1, h.SourceStartLine)
+		}
+		var contextLines []string
+		for ln := max(1, h.SourceStartLine-1); ln <= min(len(pipe.SourceDocument.Lines), h.SourceStartLine+1); ln++ {
+			contextLines = append(contextLines, pipe.SourceDocument.Lines[ln-1])
+		}
+		found := false
+		for _, line := range contextLines {
+			if strings.Contains(line, evidence) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("scene %d boundary_evidence %q is not verbatim text near line %d; merge the scenes or provide an exact quote", i+1, evidence, h.SourceStartLine)
+		}
+	}
+	return nil
+}
+
+const scriptSplitReviewSystem = `你是独立的剧本剪辑审校。输入是带行号原文和一份场次切分提案。
+只输出严格 JSON，结构与提案相同（scenes/open_questions；每场含 boundary_evidence）。
+规则：
+- 审查每个切点是否有真实转场（地点/时间/人物进出/明确闪回）。同一地点、同一时间的连续叙事必须合并。
+- 不接受仅凭概述句（如“七天”“这七天”）制造时间跳跃。
+- 没有 boundary_evidence 或证据不支持转场的切点：与上一场合并。
+- 可以合并，不能新增无依据的切点；不得改写、增删、概括原文。
+- 合并后行号必须连续、按顺序覆盖全部原文。
+- 无法判断的歧义写进 open_questions。`
+
+func reviewSceneSplit(ctx context.Context, llm port.LLMProvider, model string, pipe *ScriptPipeline, hints []SceneHint, locale string) ([]SceneHint, error) {
+	proposal, err := json.Marshal(map[string]any{"scenes": hints})
+	if err != nil {
+		return nil, err
+	}
+	prompt := fmt.Sprintf("## 带行号原文（共 %d 行）\n%s\n\n## 待审场次提案\n%s%s", len(pipe.SourceDocument.Lines), pipe.SourceDocument.NumberedText, proposal, localeBlock(locale))
+	data, _, err := invokeJSON(ctx, llm, model, scriptSplitReviewSystem, appendRunInstruction(ctx, prompt), "script_split_review", tokenBudget(12000), func(data map[string]any) error {
+		_, err := validateSceneHints(pipe, sceneHintMaps(data))
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scene split independent review: %w", err)
+	}
+	return validateSceneHints(pipe, sceneHintMaps(data))
 }

@@ -403,9 +403,9 @@ func normalizeSceneShotDesigns(pipe *ScriptPipeline, sceneID string, designs []S
 			return nil, fmt.Errorf("shot %s: %w", sh.ShotID, err)
 		}
 		sh.ControlMode = mode
-		if err := CompileShotSpatial(pipe, &sh); err != nil {
-			return nil, fmt.Errorf("shot %s: %w", sh.ShotID, err)
-		}
+		// Leave Spatial nil on compile failure; lintShotSpatialCompile records a
+		// repairable blocker and re-compiles once the repair loop fixes the intent.
+		_ = CompileShotSpatial(pipe, &sh)
 		if err := normalizeShotBlocking(pipe, &sh); err != nil {
 			return nil, fmt.Errorf("shot %s: %w", sh.ShotID, err)
 		}

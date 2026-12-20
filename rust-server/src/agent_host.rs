@@ -22,8 +22,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     film_settings,
-    gate::{run_story_gate, StoryGateRequest},
-    gate_stages::{compile_spatial, run_direction_gate},
+    gate::{run_story_gate, StoryCatalog, StoryGateRequest},
+    gate_stages::{compile_spatial, run_direction_gate, run_direction_intent_gate},
     previz_render,
     templates::{read_template_source, template_source},
 };
@@ -36,7 +36,7 @@ pub struct StoryLlmConfig {
     pub api_key: String,
 }
 
-pub const BLUEPRINT_MAX_STEPS: usize = 40;
+pub const BLUEPRINT_MAX_STEPS: usize = 160;
 pub const BLUEPRINT_SYSTEM_PROMPT: &str = "You author the Film episode blueprint in this session. Follow the current turn user message. Read the granted skill, edit the current artifacts, and run the granted tools. Do not approve or accept.";
 
 pub fn story_tool_grants() -> Vec<String> {
@@ -103,7 +103,7 @@ impl SkillProvider for FileSkillProvider {
         let skills = [
             (
                 "film-story",
-                "Author Film story artifacts from Route T templates, then run the story gate.",
+                "Author Film story artifacts from the artifact templates, then run the story gate.",
             ),
             (
                 "film-direction",
@@ -157,7 +157,7 @@ impl SkillProvider for FileSkillProvider {
             skills,
             tool_bindings: vec![],
             spec_version: 1,
-            spec_hash: "film-route-t1".into(),
+            spec_hash: "film-authoring-t1".into(),
         })
     }
 
@@ -275,11 +275,36 @@ impl ChatProvider for StoryChatProvider {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct FilmToolContext {
+    pub episode_id: String,
+    pub catalog: Value,
+    pub source_lock: Value,
+}
+
 struct JsonTool {
     name: &'static str,
     description: &'static str,
     parameters: Value,
     workspace: PathBuf,
+    film: FilmToolContext,
+}
+
+impl JsonTool {
+    fn apply_source_lock(&self, pipeline: &mut Value) {
+        for key in [
+            "schema_version",
+            "contract_version",
+            "script_id",
+            "source_hash",
+            "target_duration_sec",
+            "scene_index",
+        ] {
+            if let Some(value) = self.film.source_lock.get(key) {
+                pipeline[key] = value.clone();
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -311,26 +336,25 @@ impl ToolHandler for JsonTool {
                     resolve_under(&self.workspace, source_path).map_err(RunError::Tool)?;
                 let pipeline =
                     crate::artifacts::load_workspace(&self.workspace).map_err(RunError::Tool)?;
-                let source_text = std::fs::read_to_string(&source_file).unwrap_or_default();
+                let mut pipeline = pipeline;
+                self.apply_source_lock(&mut pipeline);
+                let source_text = std::fs::read_to_string(&source_file)
+                    .map_err(|error| RunError::Tool(error.to_string()))?;
                 let result = if self.name == "gate.direction" {
                     {
-                        let mut pipeline = pipeline;
                         crate::gate_stages::fill_compiled_spatial(&mut pipeline);
-                        json!(run_direction_gate(&pipeline, &source_text))
+                        if arguments.get("phase").and_then(Value::as_str) == Some("intent") {
+                            json!(run_direction_intent_gate(&pipeline, &source_text))
+                        } else {
+                            json!(run_direction_gate(&pipeline, &source_text))
+                        }
                     }
                 } else {
                     let request = StoryGateRequest {
                         pipeline,
                         source_text,
-                        catalog: serde_json::from_value(
-                            arguments.get("catalog").cloned().unwrap_or(json!({})),
-                        )
-                        .unwrap_or_default(),
-                        episode_id: arguments
-                            .get("episode_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
+                        catalog: StoryCatalog::from_value(&self.film.catalog),
+                        episode_id: self.film.episode_id.clone(),
                     };
                     json!(run_story_gate(&request))
                 };
@@ -366,6 +390,7 @@ impl ToolHandler for JsonTool {
             "compile.spatial" => {
                 let mut pipeline =
                     crate::artifacts::load_workspace(&self.workspace).map_err(RunError::Tool)?;
+                self.apply_source_lock(&mut pipeline);
                 let compiled = compile_spatial(&mut pipeline).map_err(RunError::Tool)?;
                 crate::artifacts::write_workspace(&self.workspace, &pipeline)
                     .map_err(RunError::Tool)?;
@@ -387,6 +412,7 @@ pub fn build_story_agent(
     workspace: PathBuf,
     skills_root: PathBuf,
     llm: StoryLlmConfig,
+    film: FilmToolContext,
 ) -> Result<StoryAgent, String> {
     if let Some(parent) = store_path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -404,6 +430,7 @@ pub fn build_story_agent(
         "Return the Film templates",
         json!({"type":"object","properties":{}}),
         workspace.clone(),
+        film.clone(),
     )?;
     register_json_tool(
         &tools,
@@ -412,12 +439,11 @@ pub fn build_story_agent(
         json!({
             "type":"object",
             "properties":{
-                "source_path":{"type":"string"},
-                "episode_id":{"type":"string"},
-                "catalog":{"type":"object"}
+                "source_path":{"type":"string"}
             }
         }),
         workspace.clone(),
+        film.clone(),
     )?;
     register_json_tool(
         &tools,
@@ -426,20 +452,23 @@ pub fn build_story_agent(
         json!({
             "type":"object",
             "properties":{
-                "source_path":{"type":"string"}
+                "source_path":{"type":"string"},
+                "phase":{"type":"string","enum":["intent","execution"]}
             }
         }),
         workspace.clone(),
+        film.clone(),
     )?;
     register_json_tool(
         &tools,
         "compile.spatial",
-        "Compile shot spatial geometry from SceneSpace anchors and write the shot files",
+        "Compile shot spatial geometry, write derived shot state, and return the locked spatial table",
         json!({
             "type":"object",
             "properties":{}
         }),
         workspace.clone(),
+        film.clone(),
     )?;
     register_json_tool(
         &tools,
@@ -447,6 +476,7 @@ pub fn build_story_agent(
         "Read the live previz_handoff.v1 packet for this episode",
         json!({"type":"object","properties":{}}),
         workspace.clone(),
+        film.clone(),
     )?;
     register_json_tool(
         &tools,
@@ -454,11 +484,14 @@ pub fn build_story_agent(
         "Render the prepared shot_config into the group workdir and return projection, frame, and YAVG checks",
         json!({"type":"object","properties":{}}),
         workspace.clone(),
+        film.clone(),
     )?;
-    let mut config = RunConfig::default();
-    config.permission_mode = "auto".into();
-    config.auto_approve = true;
-    config.max_steps = BLUEPRINT_MAX_STEPS;
+    let config = RunConfig {
+        permission_mode: "auto".into(),
+        auto_approve: true,
+        max_steps: BLUEPRINT_MAX_STEPS,
+        ..Default::default()
+    };
     let agent = EmbeddedAgent::with_config(
         Arc::new(store),
         Arc::new(StoryProviderFactory { config: llm }),
@@ -476,12 +509,14 @@ fn register_json_tool(
     description: &'static str,
     parameters: Value,
     workspace: PathBuf,
+    film: FilmToolContext,
 ) -> Result<(), String> {
     let handler = Arc::new(JsonTool {
         name,
         description,
         parameters: parameters.clone(),
         workspace,
+        film,
     });
     let descriptor = ToolDescriptor {
         id: name.into(),
@@ -578,6 +613,15 @@ pub fn direction_submit(
     submit
 }
 
+pub fn direction_execution_submit(
+    workspace: &str,
+    episode_id: &str,
+    goal: &str,
+    llm: &StoryLlmConfig,
+) -> agent_core::SubmitRun {
+    direction_submit(workspace, episode_id, goal, llm)
+}
+
 pub fn story_review_submit(
     workspace: &str,
     episode_id: &str,
@@ -638,6 +682,8 @@ mod tests {
         let story = story_submit("/tmp/ep", "ep1", "story", &llm());
         let story_review = story_review_submit("/tmp/ep", "ep1", "story review", &llm());
         let direction = direction_submit("/tmp/ep", "ep1", "direction", &llm());
+        let direction_execution =
+            direction_execution_submit("/tmp/ep", "ep1", "direction execution", &llm());
         let direction_review =
             direction_review_submit("/tmp/ep", "ep1", "direction review", &llm());
         assert_eq!(story.external_session_id, "blueprint-ep1");
@@ -648,6 +694,15 @@ mod tests {
             story.external_session_id
         );
         assert_ne!(story.external_turn_id, direction.external_turn_id);
+        assert_ne!(
+            direction.external_turn_id,
+            direction_execution.external_turn_id
+        );
+        assert_eq!(direction_execution.skill_grants, vec!["film-direction"]);
+        assert!(direction_execution
+            .tool_grants
+            .iter()
+            .any(|tool| tool == "compile.spatial"));
         assert_ne!(story_review.external_turn_id, story.external_turn_id);
         assert_ne!(
             direction_review.external_turn_id,

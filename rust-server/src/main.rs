@@ -27,6 +27,7 @@ mod previz_render;
 mod production;
 mod repair;
 mod review_rules;
+mod story_context;
 mod templates;
 mod voices;
 mod workbench;
@@ -39,10 +40,16 @@ use axum::{
 };
 use tower_http::cors::CorsLayer;
 
-use crate::{api::AppState, catalog::ModelCatalog, jobs::JobStore, paths::catalog_cache_dir};
+use crate::{
+    api::AppState,
+    catalog::ModelCatalog,
+    jobs::JobStore,
+    paths::{adopt_authoring_dir, catalog_cache_dir},
+};
 
 #[tokio::main]
 async fn main() {
+    adopt_authoring_dir();
     let cache_dir = catalog_cache_dir();
     let catalog = ModelCatalog::with_base_url(
         cache_dir,
@@ -127,6 +134,10 @@ async fn main() {
         .route(
             "/api/long-video/series/{series_id}/entities/delete",
             post(api::delete_series_entity),
+        )
+        .route(
+            "/api/long-video/episodes/{episode_id}/entities/promote",
+            post(api::promote_episode_entity),
         )
         .route(
             "/api/long-video/episodes/{episode_id}/activity/parse-runs/{parse_run_id}",
@@ -418,19 +429,16 @@ async fn main() {
         .route("/api/model-logs", get(api::model_logs))
         .route("/api/model-logs/runs", get(api::model_log_runs))
         .route("/api/model-logs/{call_id}", get(api::model_log))
-        .route("/api/route-t/templates", get(api::get_templates))
-        .route("/api/route-t/templates/{id}", get(api::get_template))
+        .route("/api/templates", get(api::get_templates))
+        .route("/api/templates/{id}", get(api::get_template))
         .route(
-            "/api/route-t/templates/{id}/instantiate",
+            "/api/templates/{id}/instantiate",
             post(api::instantiate_template),
         )
-        .route("/api/route-t/gate/story", post(api::story_gate))
-        .route("/api/route-t/gate/direction", post(api::direction_gate))
-        .route("/api/route-t/gate/media", post(api::media_gate))
-        .route(
-            "/api/route-t/compile/spatial",
-            post(api::compile_spatial_route),
-        )
+        .route("/api/gates/story", post(api::story_gate))
+        .route("/api/gates/direction", post(api::direction_gate))
+        .route("/api/gates/media", post(api::media_gate))
+        .route("/api/compile/spatial", post(api::compile_spatial_route))
         .fallback(api::not_implemented)
         .layer(CorsLayer::permissive())
         .with_state(state);

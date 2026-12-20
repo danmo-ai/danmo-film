@@ -20,16 +20,82 @@ import (
 
 const maxAutoRepairRounds = 2
 
+// findingNeedsHuman marks a finding the automatic loop could not repair. It is
+// still an open finding for the human gate, but it is never picked again by the
+// automatic loop, so one un-patchable defect cannot burn an LLM round per entry.
+const findingNeedsHuman = "needs_human"
+
+// autoRepairMergeKinds are the artifact kinds mergeArtifactFields can write
+// back. Anything else (story_map, generic…) would fail after the LLM call.
+var autoRepairMergeKinds = map[string]bool{
+	"scene_breakdown": true, "scene_analysis": true, "character": true,
+	"entity_registry": true, "location": true, "generation_package": true,
+	"continuity": true, "shot": true,
+}
+
+func humanOnlyRepairPath(path string) bool {
+	trimmed := strings.TrimSpace(path)
+	return strings.HasPrefix(trimmed, "continuity") || strings.HasPrefix(trimmed, "episode_exit")
+}
+
+func needsHumanFindingIDs(pipe *ScriptPipeline) map[string]bool {
+	out := map[string]bool{}
+	if pipe == nil {
+		return out
+	}
+	mark := func(id, status string) {
+		if status == findingNeedsHuman {
+			out[id] = true
+		}
+	}
+	for _, f := range pipe.RuleFindings {
+		mark(f.FindingID, f.Status)
+	}
+	if pipe.AuditReport != nil {
+		for _, iss := range pipe.AuditReport.Issues {
+			mark(iss.IssueID, iss.Status)
+		}
+	}
+	if pipe.StoryReview != nil {
+		for _, iss := range pipe.StoryReview.Issues {
+			mark(iss.IssueID, iss.Status)
+		}
+	}
+	if pipe.Continuity != nil {
+		for _, iss := range pipe.Continuity.Issues {
+			mark(iss.IssueID, iss.Status)
+		}
+	}
+	return out
+}
+
 // openActionableRepairTargets selects findings the repair loop can actually fix:
-// open, blocking or major, and bound to a concrete field path.
+// open, blocking or major, bound to a concrete field path, not already handed to
+// the operator, and living on an artifact kind the patch merge supports.
 func openActionableRepairTargets(pipe *ScriptPipeline) []RepairTarget {
 	var out []RepairTarget
+	skipped := needsHumanFindingIDs(pipe)
 	for _, t := range CollectRepairTargets(pipe) {
 		if t.Severity != "blocker" && t.Severity != "major" {
 			continue
 		}
 		if strings.TrimSpace(t.FieldPath) == "" {
 			continue
+		}
+		if skipped[t.FindingID] {
+			continue
+		}
+		if t.NeedsLLM {
+			if _, _, kind := resolveArtifactJSON(pipe, t); !autoRepairMergeKinds[kind] {
+				continue
+			}
+			// Continuity state and the episode exit are canonical hand-off facts:
+			// the invariant guard rejects an LLM patch after spending the call, and
+			// one such target used to poison the whole batch. Leave them to an
+			// explicit human repair. Shot dialogue timing stays auto-repairable.
+			if humanOnlyRepairPath(t.FieldPath) {
+				continue
+			}
 		}
 		out = append(out, t)
 	}
@@ -43,6 +109,9 @@ func AutoRepairBlueprintFindings(ctx context.Context, llm port.LLMProvider, pipe
 	if pipe == nil || llm == nil || !llm.Available() {
 		return pipe, 0, nil
 	}
+	// Refresh deterministic findings first so spatial compile blockers are owned
+	// by the local camera repair (NeedsLLM=false) instead of stale LLM targets.
+	LintPipeline(pipe)
 	totalCalls := 0
 	for round := 1; round <= maxAutoRepairRounds; round++ {
 		targets := openActionableRepairTargets(pipe)
@@ -59,13 +128,15 @@ func AutoRepairBlueprintFindings(ctx context.Context, llm port.LLMProvider, pipe
 			UserNote: "自动审修：只修复审校列出的字段。禁止改动剧情、台词、说话人、人物关系、因果与结局。",
 		})
 		if err != nil || result == nil || len(result.Patches) == 0 {
-			log.Printf("auto-repair: stopped before applying (err=%v, patches=%v)", err, result != nil && len(result.Patches) > 0)
+			log.Printf("auto-repair: stopped before applying (err=%v, patches=%v); handing these findings to the operator", err, result != nil && len(result.Patches) > 0)
+			markFindingsNeedsHuman(pipe, ids)
 			break
 		}
 		totalCalls += result.LLMCalls
 		candidate, err := ApplyRepairPreview(result.ScriptPipeline)
 		if err != nil {
-			log.Printf("auto-repair: apply failed: %v", err)
+			log.Printf("auto-repair: apply failed: %v; handing these findings to the operator", err)
+			markFindingsNeedsHuman(pipe, ids)
 			break
 		}
 		before := len(targets)
@@ -93,7 +164,9 @@ func (s *ProductionService) autoRepairIfNeeded(ctx context.Context, agg *port.Pr
 		return nil, err
 	}
 	if repaired == pipe {
-		return pipe, nil
+		// A failed attempt may only have marked findings needs_human. Persist that
+		// too, otherwise the next entry repeats the same doomed LLM round.
+		return pipe, s.persistAfterRun(agg, pipe, nil)
 	}
 	// A production-only repair must not throw away the independent story review
 	// and the director audit. Version bumps during repair can reset them; when the
@@ -112,7 +185,45 @@ func (s *ProductionService) autoRepairIfNeeded(ctx context.Context, agg *port.Pr
 		return nil, err
 	}
 	return repaired, nil
-} // markFindingsResolved closes the findings a repair preview just addressed.
+}
+
+// markFindingsNeedsHuman hands the findings the loop could not repair to the
+// operator without pretending they were fixed. They stay open for approval, but
+// openActionableRepairTargets never selects them again.
+func markFindingsNeedsHuman(pipe *ScriptPipeline, findingIDs []string) {
+	if pipe == nil {
+		return
+	}
+	wanted := map[string]bool{}
+	for _, id := range findingIDs {
+		wanted[id] = true
+	}
+	mark := func(id string, status *string) {
+		if wanted[id] && *status != "accepted" && *status != "resolved" {
+			*status = findingNeedsHuman
+		}
+	}
+	for i := range pipe.RuleFindings {
+		mark(pipe.RuleFindings[i].FindingID, &pipe.RuleFindings[i].Status)
+	}
+	if pipe.AuditReport != nil {
+		for i := range pipe.AuditReport.Issues {
+			mark(pipe.AuditReport.Issues[i].IssueID, &pipe.AuditReport.Issues[i].Status)
+		}
+	}
+	if pipe.StoryReview != nil {
+		for i := range pipe.StoryReview.Issues {
+			mark(pipe.StoryReview.Issues[i].IssueID, &pipe.StoryReview.Issues[i].Status)
+		}
+	}
+	if pipe.Continuity != nil {
+		for i := range pipe.Continuity.Issues {
+			mark(pipe.Continuity.Issues[i].IssueID, &pipe.Continuity.Issues[i].Status)
+		}
+	}
+}
+
+// markFindingsResolved closes the findings a repair preview just addressed.
 func markFindingsResolved(pipe *ScriptPipeline, findingIDs []string) {
 	if pipe == nil {
 		return

@@ -24,6 +24,7 @@ const SHOT_FIELDS: &[&str] = &[
     "excerpt",
     "dialogue_lines",
     "cast_bindings",
+    "prop_ids",
     "start_visual",
     "end_visual",
     "video_prompt",

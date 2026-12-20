@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/draw"
@@ -72,9 +73,17 @@ func (a *App) uploadAsset(c *gin.Context) {
 	if kind == "" {
 		kind = ingest.GuessKind(mt, "image")
 	}
+	metadata := map[string]any{}
+	if raw := strings.TrimSpace(c.PostForm("metadata")); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &metadata); err != nil {
+			fail(c, http.StatusBadRequest, fmt.Errorf("metadata must be a JSON object: %w", err))
+			return
+		}
+	}
+	metadata["filename"] = fh.Filename
 	row, err := a.Assets.CreateFromFile(tmp.Name(), port.CreateAssetOpts{
 		Kind: kind, MimeType: mt, SourceProvider: "film-upload",
-		Metadata: map[string]any{"filename": fh.Filename},
+		Metadata: metadata,
 	})
 	if err != nil {
 		fail(c, 500, err)

@@ -60,9 +60,8 @@ Use each vendor’s **open-platform** API Key + native Base URL (Settings defaul
 
 ## Layout
 
-- `rust-server/` — API process (REST, catalog, Route T, library SoR)
+- `rust-server/` — API process (REST, catalog, blueprint authoring, library SoR)
 - `rust-server/skills/` — `film-story`, `film-direction`, `film-previz`
-- `docs/template-schema.md` — Route T artifact templates
-- `docs/route-t/` — stage DAG, gates, settings, and previz skill specs
+- `docs/template-schema.md` — story, direction, and entity artifact templates
 - `frontend/` — Film UI (long-video studio)
 - `cmd/danmo-film/` and `core/` — frozen Go reference; the live API reads episode artifact files and the `pipeline.json` index

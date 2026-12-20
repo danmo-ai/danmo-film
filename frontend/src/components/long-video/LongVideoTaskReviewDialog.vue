@@ -132,7 +132,7 @@ const counts = computed(() => {
     shots: artifacts?.shots ?? local.shots,
   };
 });
-const turns = computed(() => props.item.reviewPacket?.turns ?? ['story', 'story_review', 'direction', 'direction_review']);
+const turns = computed(() => props.item.reviewPacket?.turns ?? ['story', 'story_review', 'direction_intent', 'direction_execution', 'direction_review']);
 const gateFindings = computed(() => props.item.reviewPacket?.findings ?? []);
 const storyGate = computed(() => props.item.reviewPacket?.story ?? gateFromFindings('story'));
 const directionGate = computed(() => props.item.reviewPacket?.direction ?? gateFromFindings('direction'));

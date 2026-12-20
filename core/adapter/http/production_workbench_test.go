@@ -176,4 +176,29 @@ func TestWorkbenchGatesFeedMedia(t *testing.T) {
 	if len(recompiled["groups"].([]any)) == 0 {
 		t.Fatalf("recompile produced no groups: %+v", recompiled)
 	}
+
+	// 6. The external previz hand-off is read-only and carries the same locked
+	// spatial package, without introducing a Blender runner or a second prompt
+	// path. No scene_prompt is exposed to the white-model agent.
+	handoff := mustOK(call(http.MethodGet, "/api/productions/episode/"+episode.ID+"/previz/handoff?output_size=1280x720", nil), "previz handoff")
+	if handoff["contract_version"] != "previz_handoff.v1" || handoff["fps"] != float64(24) {
+		t.Fatalf("handoff contract mismatch: %+v", handoff)
+	}
+	spaces, _ := handoff["scene_spaces"].([]any)
+	if len(spaces) == 0 {
+		t.Fatalf("handoff must include SceneSpace: %+v", handoff)
+	}
+	handoffGroups, _ := handoff["groups"].([]any)
+	if len(handoffGroups) == 0 {
+		t.Fatalf("handoff has no groups: %+v", handoff)
+	}
+	for _, raw := range handoffGroups {
+		group, _ := raw.(map[string]any)
+		if group["previz_prompt"] == "" || group["duration_frames"].(float64) <= 0 {
+			t.Fatalf("handoff group missing prompt or exact frames: %+v", group)
+		}
+		if _, exists := group["scene_prompt"]; exists {
+			t.Fatalf("white-model handoff must not mix in the production prompt: %+v", group)
+		}
+	}
 }

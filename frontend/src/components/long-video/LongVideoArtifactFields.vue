@@ -69,8 +69,10 @@ function renderField(key: string, value: unknown): FieldView {
 function dialogueLine(value: unknown): string {
   if (!value || typeof value !== 'object') return String(value ?? '');
   const row = value as Record<string, unknown>;
+  const kind = String(row.kind || 'dialogue').trim();
   const speaker = String(row.speaker_id || '').trim();
   const text = String(row.text || '').trim();
+  if (kind === 'voiceover') return `旁白：${text}`;
   return speaker ? `${speaker}：${text}` : text;
 }
 </script>

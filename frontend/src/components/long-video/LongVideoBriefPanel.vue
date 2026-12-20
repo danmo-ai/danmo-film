@@ -157,9 +157,9 @@ const editorFootStat = computed(() => {
     : $tt('video.longVideoScriptWordCount', { n: text.split(/\s+/).filter(Boolean).length });
 });
 const expandHint = computed(() => props.scriptText.trim() && suggestScriptExpand(props.scriptText.trim()) ? $tt('video.longVideoScriptExpandHint') : '');
-const parsePhaseOrder = ['source', 'story_scenes', 'story_review', 'direction_scenes', 'direction_review', 'blueprint'];
+const parsePhaseOrder = ['source', 'story_scenes', 'story_review', 'direction_scenes', 'direction_execution', 'direction_review', 'blueprint'];
 function stageLabel(phase: string): string {
-  const keys: Record<string, string> = { source: 'R0', story_scenes: 'R2', story_review: 'R4', direction_scenes: 'R5', direction_review: 'R6', blueprint: 'Blueprint' };
+  const keys: Record<string, string> = { source: 'R0', story_scenes: 'R2', story_review: 'R4', direction_scenes: 'R5', direction_execution: 'R5B', direction_review: 'R6', blueprint: 'Blueprint' };
   return $tt(`video.longVideoPipeStage${keys[phase] || 'R0'}`);
 }
 function onScriptInput(event: Event) { emit('update:scriptText', (event.target as HTMLTextAreaElement).value); }

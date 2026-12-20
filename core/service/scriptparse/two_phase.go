@@ -197,6 +197,11 @@ func RunBlueprintPhase(ctx context.Context, llm port.LLMProvider, opts ProcessOp
 	pipe.Workflow.FactsApproved, pipe.Workflow.ShotsApproved = false, false
 	pipe.Workflow.Error = ""
 	LintPipeline(pipe)
+	// Bind the direction review to the FINAL normalized content (LintPipeline may
+	// recompile spatial), so a later persist/version bump does not invalidate it.
+	if pipe.AuditReport != nil {
+		pipe.AuditReport.ContentHash = directionReviewContentHash(pipe)
+	}
 	recordLocalStage(pipe, StageBlueprint, "awaiting_review")
 	if err := persistLocalStage(pipe, opts.Artifacts, StageBlueprint, map[string]any{"decision": "awaiting_blueprint_review"}); err != nil {
 		return pipe, err

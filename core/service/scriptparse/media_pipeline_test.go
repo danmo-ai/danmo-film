@@ -101,9 +101,14 @@ func (m *mockOmniProvider) IterTaskSSE(_ context.Context, taskID string) (<-chan
 // the final render operate on genuine bytes. WAV keeps the audio bed lossless.
 func makeTestClip(t *testing.T, dir, name string, seconds int) string {
 	t.Helper()
+	return makeTestClipSize(t, dir, name, seconds, 320, 240)
+}
+
+func makeTestClipSize(t *testing.T, dir, name string, seconds, width, height int) string {
+	t.Helper()
 	out := filepath.Join(dir, name)
 	cmd := exec.Command("ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=320x240:rate=24:duration=%d", seconds),
+		"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=%dx%d:rate=24:duration=%d", width, height, seconds),
 		"-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=440:duration=%d", seconds),
 		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
 		"-c:a", "pcm_s16le", "-shortest", out)

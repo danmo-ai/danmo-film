@@ -52,6 +52,17 @@ pub fn voice_presets() -> Value {
     ])
 }
 
+pub fn director_profile_prompt(id: &str) -> &'static str {
+    match id {
+        "hook_fast" => "Strong hook and fast pace: reveal the conflict early, compress repetition, and prefer decisive turns.",
+        "emotional_close" => "Emotional close observation: protect reaction time, eyelines, restrained performance and meaningful pauses within the duration budget.",
+        "action_clean" => "Clean action: preserve geography, screen direction, readable cause/effect and physically executable movement.",
+        "noir_tension" => "Noir tension: use motivated occlusion, controlled information reveal and sustained pressure without obscuring required action.",
+        "slice_of_life" => "Slice of life: favor natural behavior and ambient continuity while retaining the episode hook and turn contract.",
+        _ => "Standard short drama: clear spatial continuity, economical coverage, legible performance and a strong causal chain.",
+    }
+}
+
 pub fn director_profiles() -> Value {
     json!([
         {"id":"default","label":"短剧标准"},

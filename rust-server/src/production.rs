@@ -2,11 +2,12 @@ use serde_json::{json, Value};
 
 use crate::{
     assets,
-    gate::{run_story_gate, StoryCatalog, StoryGateRequest},
+    gate::{run_story_gate, StoryGateRequest},
     gate_stages::{compile_spatial, run_direction_gate, run_media_gate},
     library::{
         find_episode, find_record, list_episode_records, load_latest_pipeline, write_record,
     },
+    story_context,
 };
 
 pub fn production_snapshot(episode_id: &str) -> Result<Value, String> {
@@ -46,11 +47,27 @@ pub fn pipeline_response(episode_id: &str) -> Result<Value, String> {
         find_episode(episode_id)?.ok_or_else(|| "long video episode not found".to_string())?;
     let pipe = load_latest_pipeline(episode_id)?;
     let story = pipe.get("story_map").cloned().unwrap_or(json!({}));
+    let scene_beats = pipe
+        .get("scene_artifacts")
+        .and_then(Value::as_object)
+        .map(|scenes| {
+            scenes
+                .values()
+                .flat_map(|scene| {
+                    scene
+                        .pointer("/analysis/beats")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let mut response = json!({
         "script_pipeline": crate::library::pipeline_for_client(pipe.clone()),
-        "characters": pipe.get("characters").cloned().unwrap_or(json!([])),
-        "scenes": pipe.get("scenes").cloned().unwrap_or(json!([])),
-        "scene_beats": pipe.get("scene_beats").cloned().unwrap_or(json!([])),
+        "characters": pipe.pointer("/entity_registry/characters").cloned().or_else(|| pipe.get("characters").cloned()).unwrap_or(json!([])),
+        "scenes": pipe.pointer("/entity_registry/locations").cloned().or_else(|| pipe.get("scenes").cloned()).unwrap_or(json!([])),
+        "scene_beats": scene_beats,
         "llm_calls": pipe.get("llm_calls").cloned().unwrap_or(json!(0)),
         "parse_run_id": pipe.get("parse_run_id").cloned().unwrap_or(json!("")),
         "episode_id": episode_id,
@@ -211,7 +228,7 @@ pub fn blueprint_review(episode_id: &str) -> Result<Value, String> {
     let story = run_story_gate(&StoryGateRequest {
         pipeline: pipe.clone(),
         source_text: source.clone(),
-        catalog: StoryCatalog::default(),
+        catalog: story_context::saved_gate_catalog(episode_id)?,
         episode_id: episode_id.into(),
     });
     let mut compiled = pipe.clone();
@@ -252,7 +269,7 @@ pub fn blueprint_review(episode_id: &str) -> Result<Value, String> {
         "repair_round": 0,
         "findings": findings,
         "allowed_actions": if blocking { json!([]) } else { json!(["approve"]) },
-        "turns": ["story", "story_review", "direction", "direction_review"],
+        "turns": ["story", "story_review", "direction_intent", "direction_execution", "direction_review"],
         "story": {
             "blocking": story.blocking,
             "findings": story.findings.len(),
@@ -267,7 +284,7 @@ pub fn blueprint_review(episode_id: &str) -> Result<Value, String> {
             "props": registry_len(&pipe, "props"),
             "scenes": pipe.get("scene_index").and_then(Value::as_array).map(|rows| rows.len()).unwrap_or(0),
             "scene_spaces": pipe.get("scene_spaces").and_then(Value::as_array).map(|rows| rows.len()).unwrap_or(0),
-            "beats": pipe.get("global_beats").and_then(Value::as_array).map(|rows| rows.len()).unwrap_or(0),
+            "beats": pipe.get("scene_artifacts").and_then(Value::as_object).map(|scenes| scenes.values().filter_map(|scene| scene.pointer("/analysis/beats").and_then(Value::as_array)).map(|rows| rows.len()).sum::<usize>()).unwrap_or(0),
             "shots": pipe.get("shot_list").and_then(Value::as_array).map(|rows| rows.len()).unwrap_or(0),
         },
     }))
@@ -313,7 +330,7 @@ pub fn approve_blueprint(episode_id: &str) -> Result<Value, String> {
     let story = run_story_gate(&StoryGateRequest {
         pipeline: pipe.clone(),
         source_text: source.clone(),
-        catalog: StoryCatalog::default(),
+        catalog: story_context::saved_gate_catalog(episode_id)?,
         episode_id: episode_id.into(),
     });
     let mut compiled = pipe.clone();
@@ -361,7 +378,7 @@ pub fn run_stage_gates(episode_id: &str) -> Result<Value, String> {
     let story = run_story_gate(&StoryGateRequest {
         pipeline: pipe.clone(),
         source_text: source.clone(),
-        catalog: StoryCatalog::default(),
+        catalog: story_context::saved_gate_catalog(episode_id)?,
         episode_id: episode_id.into(),
     });
     let mut compiled = pipe.clone();

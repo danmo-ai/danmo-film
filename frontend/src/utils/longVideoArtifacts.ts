@@ -55,6 +55,7 @@ export interface StoryDialogueProjection {
   speakerId: string;
   speakerName: string;
   text: string;
+  kind: string;
   visibility: string;
 }
 
@@ -259,6 +260,7 @@ export function dialogueVisibilityLabel(visibility?: string | null, locale = 'zh
   const zh = locale.toLowerCase().startsWith('zh');
   const labels: Record<string, [string, string]> = {
     on_camera: ['画内', 'On camera'],
+    off_camera: ['画外', 'Off camera'],
     offscreen: ['画外', 'Offscreen'],
     voiceover: ['旁白 / 画外音', 'Voiceover'],
     unknown: ['画内外未确认', 'Visibility unknown'],
@@ -266,6 +268,18 @@ export function dialogueVisibilityLabel(visibility?: string | null, locale = 'zh
   const label = labels[value];
   if (label) return label[zh ? 0 : 1];
   return value || (zh ? '未记录' : 'Not recorded');
+}
+
+export function dialogueSpeechKind(kind?: string | null): string {
+  return text(kind) || 'dialogue';
+}
+
+export function dialogueSpeechKindLabel(kind?: string | null, locale = 'zh'): string {
+  const value = dialogueSpeechKind(kind);
+  const zh = locale.toLowerCase().startsWith('zh');
+  if (value === 'voiceover') return zh ? '旁白' : 'Voiceover';
+  if (value === 'dialogue') return zh ? '对白' : 'Dialogue';
+  return value;
 }
 
 function emptyIssueSummary(): StoryIssueSummary {
@@ -423,15 +437,17 @@ export function buildStoryProjection(pipeline?: ScriptPipeline | null): StoryPro
     lines.forEach((line, lineIndex) => {
       const lineText = text(line?.text);
       if (!lineText) return;
-      const speakerId = text(line?.speaker_id);
+      const kind = dialogueSpeechKind(line?.kind);
+      const speakerId = kind === 'voiceover' ? '' : text(line?.speaker_id);
       dialogues.push({
         sceneId,
         sceneHeading: sceneHeadings.get(sceneId) || sceneId,
         shotId: text(shot.shot_id),
         lineIndex,
         speakerId,
-        speakerName: characterNames.get(speakerId) || speakerId,
+        speakerName: kind === 'voiceover' ? '' : (characterNames.get(speakerId) || speakerId),
         text: lineText,
+        kind,
         visibility: text(line?.visibility),
       });
     });

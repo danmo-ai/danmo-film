@@ -2,6 +2,7 @@ package scriptparse
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/danmo-ai/danmo-film/core/port"
@@ -47,7 +48,17 @@ func (s *ProductionService) RunProductionBlueprint(ctx context.Context, episodeI
 
 // runProductionBlueprint is the shared body; the optional progress callback is
 // what turns the run into a persisted, per-step Job.
+// ErrProductionRunInProgress is a benign duplicate: another worker owns this
+// episode's run. Callers must not fail the shared job on it.
+var ErrProductionRunInProgress = errors.New("a blueprint run is already in progress")
+
 func (s *ProductionService) runProductionBlueprint(ctx context.Context, episodeID string, opts ProductionRunOptions, on StageProgressFn) (*ProductionSnapshot, error) {
+	// One blueprint run per episode at a time: two entries would otherwise bump
+	// version ids and rewrite group records on top of each other.
+	if _, loaded := productionRunLocks.LoadOrStore(episodeID, struct{}{}); loaded {
+		return nil, fmt.Errorf("%w for episode %s", ErrProductionRunInProgress, episodeID)
+	}
+	defer productionRunLocks.Delete(episodeID)
 	agg, pipe, err := s.prepareRun(episodeID, opts)
 	if err != nil {
 		return nil, err
@@ -65,6 +76,11 @@ func (s *ProductionService) runProductionBlueprint(ctx context.Context, episodeI
 	// loop first, instead of being labelled needs_human on sight.
 	pipe, err = s.autoRepairIfNeeded(ctx, agg, pipe, opts)
 	if err != nil {
+		return nil, err
+	}
+	// Always persist the (possibly repaired) candidate before any early return;
+	// otherwise the aggregate can point at a revision with no loadable snapshot.
+	if err := s.persistAfterRun(agg, pipe, nil); err != nil {
 		return nil, err
 	}
 	// Rebind the review hashes on EVERY entry, before any early return: a stale
@@ -102,6 +118,12 @@ func (s *ProductionService) runProductionBlueprint(ctx context.Context, episodeI
 				return nil, err
 			}
 			return s.GetProduction(episodeID)
+		}
+		// Persist the (possibly auto-repaired) candidate as the authoritative
+		// blueprint snapshot before binding approval hashes; otherwise a repaired
+		// pipe would never become loadable authority.
+		if err := s.persistAfterRun(agg, pipe, nil); err != nil {
+			return nil, err
 		}
 		// The pending candidate has already passed independent review. Bind the
 		// hashes of the PERSISTED content so the single human confirmation approves

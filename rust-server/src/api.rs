@@ -373,6 +373,22 @@ pub async fn update_series(
         .map_err(|error| fail(StatusCode::BAD_REQUEST, error))
 }
 
+pub async fn promote_episode_entity(
+    Path(episode_id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let result = library::promote_episode_entity(&episode_id, &body)
+        .map_err(|error| fail(StatusCode::BAD_REQUEST, error))?;
+    let has_production = library::find_record("production_pipeline", &format!("prod_{episode_id}"))
+        .map_err(|error| fail(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .is_some();
+    if has_production {
+        crate::edits::reopen_blueprint(&episode_id)
+            .map_err(|error| fail(StatusCode::CONFLICT, error))?;
+    }
+    Ok(Json(result))
+}
+
 pub async fn delete_series(
     Path(series_id): Path<String>,
 ) -> Result<StatusCode, (StatusCode, Json<Value>)> {
@@ -698,14 +714,9 @@ async fn start_authoring_job(
     let jobs = state.jobs.clone();
     let episode = episode_id.to_string();
     let author = force || !authoring::has_shots(episode_id);
-    let instruction = body
-        .get("instruction")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let options = authoring::AuthoringOptions::from_body(body);
     tokio::spawn(async move {
-        authoring::run_blueprint_job(jobs, job_id.clone(), episode, author, instruction).await;
+        authoring::run_blueprint_job(jobs, job_id.clone(), episode, author, options).await;
     });
     Ok((
         StatusCode::ACCEPTED,
@@ -1514,7 +1525,7 @@ pub async fn script_process(
 
 pub async fn script_process_stream(Json(body): Json<Value>) -> Response {
     let stream = async_stream::stream! {
-        yield Ok::<Event, Infallible>(Event::default().event("progress").data(json!({"stage":"blueprint","message":"Route T authoring"}).to_string()));
+        yield Ok::<Event, Infallible>(Event::default().event("progress").data(json!({"stage":"blueprint","message":"Writing the blueprint"}).to_string()));
         match workbench::process_episode(&body).await {
             Ok(result) => {
                 yield Ok(Event::default().event("checkpoint").data(result.to_string()));

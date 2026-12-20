@@ -8,7 +8,9 @@ package scriptparse
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/danmo-ai/danmo-film/core/port"
@@ -96,6 +98,19 @@ func (s *ProductionService) runBlueprintJob(jobID, episodeID string, opts Produc
 		}, on)
 	} else {
 		snap, err = s.runProductionBlueprint(ctx, episodeID, opts, on)
+	}
+	if errors.Is(err, ErrProductionRunInProgress) {
+		// The live run owns this job id; a duplicate/resumed entry must not mark
+		// the shared job failed while the real run is still producing output.
+		log.Printf("parse job %s: episode %s is already running in this process; leaving the job to its owner", jobID, episodeID)
+		return
+	}
+	if err == nil {
+		// Persist the workbench projection server-side: the UI must show the new
+		// plan even when the client that started the job disconnected.
+		if syncErr := s.SyncEpisodeProjection(episodeID); syncErr != nil {
+			log.Printf("parse job %s: workbench projection sync failed: %v", jobID, syncErr)
+		}
 	}
 	if current != "" {
 		status := "completed"

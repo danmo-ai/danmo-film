@@ -481,6 +481,21 @@ func CompileShotSpatial(pipe *ScriptPipeline, sh *ShotListItem) error {
 		end.Target = targetPosition
 		autoFramed = true
 	}
+	// If the end station still frames no head while the start does, hold the
+	// start framing (static finish) instead of shipping an empty end frame.
+	if len(exit) > 0 && visibleHeads(end, exit, aspect) == 0 && len(entry) > 0 && visibleHeads(start, entry, aspect) > 0 {
+		end = start
+		autoFramed = true
+	}
+	// Wide shots must frame EVERY cast head (industry: visibility as a hard
+	// constraint). When the authored station/lens drops heads, solve lens then
+	// pull-back distance instead of aborting; only infeasible cases stay findings.
+	if wideShotSize(sh.ShotSize) && len(entry) > 0 &&
+		(visibleHeads(start, entry, aspect) < len(entry) || (len(exit) > 0 && visibleHeads(end, exit, aspect) < len(exit))) {
+		if solveWideFraming(&start, &end, entry, exit, aspect) {
+			autoFramed = true
+		}
+	}
 	stationLabel := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(station.Name, "A侧", ""), "B侧", ""))
 	if stationLabel == "" {
 		stationLabel = station.AnchorID
@@ -752,21 +767,22 @@ func validateSpatialFraming(plan *ShotSpatialPlan, shotSize string) error {
 		aspect = 9.0 / 16.0 // short-drama default; explicit intent wins
 	}
 	requireAll := wideShotSize(shotSize)
-	for label, camera := range map[string]CameraPose{"start": plan.Camera.Start, "end": plan.Camera.End} {
-		entryVisible := visibleHeads(camera, plan.Entry, aspect)
-		exitVisible := visibleHeads(camera, plan.Exit, aspect)
-		if requireAll && len(plan.Entry) > 0 && entryVisible < len(plan.Entry) {
-			return fmt.Errorf("%s wide camera excludes %d of %d cast heads; move the station back or pick a wider lens", label, len(plan.Entry)-entryVisible, len(plan.Entry))
-		}
-		if requireAll && len(plan.Exit) > 0 && exitVisible < len(plan.Exit) {
-			return fmt.Errorf("%s wide camera excludes %d of %d cast heads at exit", label, len(plan.Exit)-exitVisible, len(plan.Exit))
-		}
-		if entryVisible == 0 && len(plan.Entry) > 0 {
-			return fmt.Errorf("%s camera has no character head inside the frame", label)
-		}
-		if exitVisible == 0 && len(plan.Exit) > 0 {
-			return fmt.Errorf("%s camera has no character head inside the frame at exit", label)
-		}
+	// Start frames the entry cast; end frames the exit cast. Characters who
+	// enter later or leave earlier are legitimately off-frame at the opposite
+	// end, so cross-end visibility is not required (industry enters/exits).
+	startEntry := visibleHeads(plan.Camera.Start, plan.Entry, aspect)
+	if len(plan.Entry) > 0 && startEntry == 0 {
+		return fmt.Errorf("start camera has no character head inside the frame")
+	}
+	if requireAll && len(plan.Entry) > 0 && startEntry < len(plan.Entry) {
+		return fmt.Errorf("start wide camera excludes %d of %d cast heads; move the station back or pick a wider lens", len(plan.Entry)-startEntry, len(plan.Entry))
+	}
+	endExit := visibleHeads(plan.Camera.End, plan.Exit, aspect)
+	if len(plan.Exit) > 0 && endExit == 0 {
+		return fmt.Errorf("end camera has no character head inside the frame at exit")
+	}
+	if requireAll && len(plan.Exit) > 0 && endExit < len(plan.Exit) {
+		return fmt.Errorf("end wide camera excludes %d of %d cast heads at exit; move the station back or pick a wider lens", len(plan.Exit)-endExit, len(plan.Exit))
 	}
 	return nil
 }
@@ -853,4 +869,41 @@ func characterMarkAnchor(space *SceneSpace, characterID, name string) *SpaceAnch
 		}
 	}
 	return nil
+}
+
+// solveWideFraming searches lens then camera pull-back distance so every entry
+// and exit head projects inside the frame with margin. It mutates the poses only
+// when a satisfying combination exists; otherwise returns false (infeasible).
+func solveWideFraming(start, end *CameraPose, entry, exit []CharacterSpatialState, aspect float64) bool {
+	allVisible := func() bool {
+		if visibleHeads(*start, entry, aspect) < len(entry) {
+			return false
+		}
+		if len(exit) > 0 && visibleHeads(*end, exit, aspect) < len(exit) {
+			return false
+		}
+		return true
+	}
+	baseLens := start.LensMM
+	for _, lens := range []float64{baseLens, 32, 28, 24, 21, 18, 16, 14, 12} {
+		if lens <= 0 || lens > baseLens {
+			continue
+		}
+		start.LensMM, end.LensMM = lens, lens
+		if allVisible() {
+			return true
+		}
+	}
+	start.LensMM, end.LensMM = 14, 14
+	baseStart, baseEnd := start.Position, end.Position
+	for _, k := range []float64{1.25, 1.5, 2, 2.5, 3, 4} {
+		start.Position = start.Target.Add(baseStart.Sub(start.Target).Scale(k))
+		end.Position = end.Target.Add(baseEnd.Sub(end.Target).Scale(k))
+		if allVisible() {
+			return true
+		}
+	}
+	start.Position, end.Position = baseStart, baseEnd
+	start.LensMM, end.LensMM = baseLens, baseLens
+	return false
 }
