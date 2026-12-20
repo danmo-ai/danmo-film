@@ -8,9 +8,12 @@
       <LongVideoGroupToolbar
         :shots="shots"
         :generating="batchGenerating"
+        :compiling="compilingGroups"
         :failed-count="failedCount"
+        :needs-compile="groupsNeedCompile"
         @retry-failed="$emit('retry-failed')"
         @generate-all-segments="$emit('generate-all-segments')"
+        @compile-groups="$emit('compile-groups')"
       />
     </div>
 
@@ -53,6 +56,7 @@
           :episode-id="episodeId"
           :characters="characters"
           :scenes="scenes"
+          :scene-bindings="sceneBindings"
           :props-assets="propsAssets"
           :generating="batchGenerating"
           @open-artifact="$emit('open-artifact', $event)"
@@ -92,6 +96,8 @@ const props = defineProps<{
   shots: LongVideoShotState[];
   selection: LongVideoSelection;
   batchGenerating?: boolean;
+  compilingGroups?: boolean;
+  groupsNeedCompile?: boolean;
   failedCount?: number;
   blocked?: boolean;
   blockedReason?: string;
@@ -112,6 +118,7 @@ const props = defineProps<{
   episodeId?: string;
   characters?: LongVideoCharacter[];
   scenes?: LongVideoScene[];
+  sceneBindings?: Record<string, { locationId: string; lookId?: string }>;
   propsAssets?: LongVideoProp[];
 }>();
 
@@ -123,6 +130,7 @@ const emit = defineEmits<{
   (e: 'update-audio-mode', mode: string): void;
   (e: 'retry-failed'): void;
   (e: 'generate-all-segments'): void;
+  (e: 'compile-groups'): void;
   (e: 'select-group', groupId: string): void;
   (e: 'shot-saved'): void;
   (e: 'go-script'): void;

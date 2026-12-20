@@ -1,0 +1,46 @@
+[package]
+name = "danmo-film-rust"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+description = "Danmo Film Rust server: models.dev catalog, Route T story gates, and embedded agent"
+
+[[bin]]
+name = "danmo-film-rust"
+path = "src/main.rs"
+
+[dependencies]
+agent-builtin-tools = { path = "../../danmo-agent/crates/agent-builtin-tools" }
+agent-core = { path = "../../danmo-agent/crates/agent-core" }
+agent-runtime = { path = "../../danmo-agent/crates/agent-runtime" }
+agent-store = { path = "../../danmo-agent/crates/agent-store" }
+agent-tool-registry = { path = "../../danmo-agent/crates/agent-tool-registry" }
+async-trait = "0.1"
+axum = { version = "0.8", features = ["json", "multipart"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+hex = "0.4"
+rusqlite = { version = "0.37", features = ["bundled"] }
+sha2 = "0.10"
+danmo-agent = { path = "../../danmo-agent/crates/agent" }
+model-client = { path = "../../danmo-agent/crates/model-client", features = ["chat", "image", "video", "speech"] }
+model-types = { path = "../../danmo-agent/crates/model-types" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml = "0.9"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tower-http = { version = "0.6", features = ["cors"] }
+tracing = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+async-stream = "0.3"
+futures-core = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+wiremock = "0.6"

@@ -1544,10 +1544,6 @@ export function episodeDeliveryChecklist(
   const pipe = lv.script_pipeline;
   const scriptParsed = Boolean(pipe);
   const blueprintApproved = pipe?.workflow?.status === 'completed';
-  const auditClean = !(pipe?.audit_report?.issues ?? []).some(
-    (i) => i.severity === 'blocker' && i.status !== 'resolved' && i.status !== 'accepted',
-  );
-
   const castLookIds = new Set<string>();
   for (const shot of lv.shots) {
     for (const cl of shot.cast_looks ?? []) {
@@ -1595,7 +1591,6 @@ export function episodeDeliveryChecklist(
     const items: EpisodeDeliveryChecklistItem[] = [
       { id: 'script_parsed', ok: scriptParsed, labelKey: 'video.deliveryChecklistScript' },
       { id: 'blueprint_approved', ok: blueprintApproved, labelKey: 'video.deliveryChecklistBlueprint' },
-      { id: 'blueprint_audit', ok: auditClean, labelKey: 'video.deliveryChecklistAudit' },
       { id: 'cast_refs', ok: castRefsOk, labelKey: 'video.deliveryChecklistCastRefs' },
       { id: 'scenes_bound', ok: scenesBound, labelKey: 'video.deliveryChecklistScenes' },
       { id: 'group_takes', ok: takesOk, labelKey: 'video.deliveryChecklistGroupTakes' },
@@ -1615,7 +1610,6 @@ export function episodeDeliveryChecklist(
   const items: EpisodeDeliveryChecklistItem[] = [
     { id: 'script_parsed', ok: scriptParsed, labelKey: 'video.deliveryChecklistScript' },
     { id: 'blueprint_approved', ok: blueprintApproved, labelKey: 'video.deliveryChecklistBlueprint' },
-    { id: 'blueprint_audit', ok: blueprintApproved && auditClean, labelKey: 'video.deliveryChecklistAudit' },
     { id: 'cast_refs', ok: castRefsOk, labelKey: 'video.deliveryChecklistCastRefs' },
     { id: 'scenes_bound', ok: scenesBound, labelKey: 'video.deliveryChecklistScenes' },
     { id: 'keyframes', ok: keyframesOk, labelKey: 'video.deliveryChecklistKeyframes' },

@@ -1,0 +1,707 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use agent_builtin_tools::builtin_tool_definitions;
+use agent_core::{
+    ModelSelection, RunResolveContext, SkillReadRequest, SkillResource, SkillSnapshot, Workspace,
+    WorkspaceContext, WorkspaceResolver,
+};
+use agent_runtime::{ChatProvider, RunConfig, RunError, ToolHandler, ToolResult};
+use agent_store::SqliteRunStore;
+use agent_tool_registry::{ToolCatalog, ToolDescriptor};
+use async_trait::async_trait;
+use danmo_agent::{
+    AgentError, EmbeddedAgent, ProviderPreparation, RunProviderFactory, SkillProvider,
+};
+use model_client::{AuthStyle, Credential, LlmClient, ProviderModelMetadata, Resolver};
+use model_types::{ChatRequest, ChatResponse, GenerationOptions, ModelProfile, Tool};
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    film_settings,
+    gate::{run_story_gate, StoryGateRequest},
+    gate_stages::{compile_spatial, run_direction_gate},
+    previz_render,
+    templates::{read_template_source, template_source},
+};
+
+#[derive(Clone)]
+pub struct StoryLlmConfig {
+    pub provider_id: String,
+    pub model_id: String,
+    pub base_url: String,
+    pub api_key: String,
+}
+
+pub const BLUEPRINT_MAX_STEPS: usize = 40;
+pub const BLUEPRINT_SYSTEM_PROMPT: &str = "You author the Film episode blueprint in this session. Follow the current turn user message. Read the granted skill, edit the current artifacts, and run the granted tools. Do not approve or accept.";
+
+pub fn story_tool_grants() -> Vec<String> {
+    vec![
+        "read_file".into(),
+        "write".into(),
+        "edit".into(),
+        "gate.story".into(),
+        "template.list".into(),
+        "read_skill".into(),
+    ]
+}
+
+pub fn direction_tool_grants() -> Vec<String> {
+    vec![
+        "read_file".into(),
+        "write".into(),
+        "edit".into(),
+        "gate.direction".into(),
+        "compile.spatial".into(),
+        "template.list".into(),
+        "read_skill".into(),
+    ]
+}
+
+pub struct StoryAgent {
+    pub agent: EmbeddedAgent,
+}
+
+struct LocalWorkspace {
+    context: WorkspaceContext,
+}
+
+impl Workspace for LocalWorkspace {
+    fn context(&self) -> &WorkspaceContext {
+        &self.context
+    }
+    fn resolve_path(&self, path: &str, _mutable: bool) -> Result<PathBuf, String> {
+        resolve_under(&self.context.root, path)
+    }
+}
+
+struct StaticWorkspaceResolver {
+    root: PathBuf,
+}
+
+impl WorkspaceResolver for StaticWorkspaceResolver {
+    fn resolve(&self, _context: &RunResolveContext) -> Option<Arc<dyn Workspace>> {
+        Some(Arc::new(LocalWorkspace {
+            context: WorkspaceContext {
+                root: self.root.clone(),
+            },
+        }))
+    }
+}
+
+struct FileSkillProvider {
+    root: PathBuf,
+}
+
+#[async_trait]
+impl SkillProvider for FileSkillProvider {
+    async fn resolve(&self, context: &RunResolveContext) -> Result<SkillSnapshot, AgentError> {
+        let skills = [
+            (
+                "film-story",
+                "Author Film story artifacts from Route T templates, then run the story gate.",
+            ),
+            (
+                "film-direction",
+                "Author shot intent, compile spatial geometry, then run the direction gate.",
+            ),
+            (
+                "film-previz",
+                "Render the optional white-model guide for one approved shot group.",
+            ),
+        ]
+        .into_iter()
+        .filter(|(id, _)| {
+            context.skill_grants.iter().any(|grant| grant == id)
+                && self.root.join(id).join("SKILL.md").exists()
+        })
+        .map(|(id, description)| agent_core::SkillDescriptor {
+            id: id.into(),
+            path: format!("{id}/SKILL.md"),
+            name: id.into(),
+            description: description.into(),
+            tool_ids: match id {
+                "film-previz" => vec![
+                    "read_file".into(),
+                    "write".into(),
+                    "edit".into(),
+                    "previz.handoff".into(),
+                    "previz.render".into(),
+                ],
+                "film-direction" => vec![
+                    "read_file".into(),
+                    "write".into(),
+                    "edit".into(),
+                    "gate.direction".into(),
+                    "compile.spatial".into(),
+                    "template.list".into(),
+                ],
+                _ => vec![
+                    "read_file".into(),
+                    "write".into(),
+                    "edit".into(),
+                    "gate.story".into(),
+                    "template.list".into(),
+                ],
+            },
+        })
+        .collect::<Vec<_>>();
+        if skills.is_empty() {
+            return Ok(SkillSnapshot::default());
+        }
+        Ok(SkillSnapshot {
+            skills,
+            tool_bindings: vec![],
+            spec_version: 1,
+            spec_hash: "film-route-t1".into(),
+        })
+    }
+
+    async fn read(&self, request: SkillReadRequest) -> Result<SkillResource, AgentError> {
+        let skill_id = request.path.split('/').next().unwrap_or("");
+        if !request
+            .scope
+            .skill_grants
+            .iter()
+            .any(|grant| grant == skill_id)
+        {
+            return Err(AgentError::InvalidRun(format!(
+                "skill {skill_id} is not granted for this turn"
+            )));
+        }
+        let path = self.root.join(&request.path);
+        let content = std::fs::read_to_string(&path)
+            .map_err(|error| AgentError::InvalidRun(error.to_string()))?;
+        Ok(SkillResource { content })
+    }
+}
+
+struct StoryProviderFactory {
+    config: StoryLlmConfig,
+}
+
+#[async_trait]
+impl RunProviderFactory for StoryProviderFactory {
+    async fn provider_for(
+        &self,
+        _run: &agent_core::SubmitRun,
+        _snapshot: Option<&Value>,
+    ) -> Result<ProviderPreparation, AgentError> {
+        if self.config.api_key.trim().is_empty() && self.config.provider_id != "danmo-make" {
+            return Err(AgentError::Provider(
+                "story LLM API key is not configured".into(),
+            ));
+        }
+        let (metadata_value, options, auth_style) = film_settings::saved_chat_resolve(
+            &self.config.provider_id,
+            &self.config.model_id,
+            &self.config.base_url,
+        )
+        .map_err(AgentError::Provider)?;
+        let (context_window, max_output_tokens) =
+            film_settings::chat_model_limits(&metadata_value).map_err(AgentError::Provider)?;
+        let max_input_tokens = metadata_value
+            .pointer("/model/limit/input")
+            .and_then(Value::as_u64)
+            .filter(|value| *value > 0)
+            .unwrap_or(context_window);
+        let supports_tools = metadata_value
+            .pointer("/model/capabilities/tool_call")
+            .and_then(Value::as_bool);
+        let supports_vision = metadata_value
+            .pointer("/model/modalities/input")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.as_str()
+                        .is_some_and(|value| value == "image" || value.starts_with("image/"))
+                })
+            });
+        let metadata: ProviderModelMetadata = serde_json::from_value(metadata_value)
+            .map_err(|error| AgentError::Provider(format!("saved model metadata: {error}")))?;
+        let resolved = Resolver::builtin()
+            .resolve_metadata(metadata, options)
+            .map_err(|error| AgentError::Provider(error.to_string()))?;
+        let mut builder = LlmClient::builder(resolved);
+        if !self.config.api_key.trim().is_empty() {
+            builder = builder.credential(chat_credential(auth_style, &self.config.api_key));
+        }
+        let client = builder
+            .build()
+            .map_err(|error| AgentError::Provider(error.to_string()))?;
+        Ok(ProviderPreparation {
+            provider: Arc::new(StoryChatProvider { client }),
+            profile: ModelProfile {
+                context_window,
+                max_input_tokens,
+                max_output_tokens,
+                supports_vision,
+                supports_tools,
+                ..Default::default()
+            },
+            generation: GenerationOptions::default(),
+            snapshot: None,
+        })
+    }
+}
+
+fn chat_credential(auth_style: AuthStyle, api_key: &str) -> Credential {
+    match auth_style {
+        AuthStyle::XApiKey => Credential::x_api_key(api_key.to_string()),
+        AuthStyle::XGoogApiKey => Credential::x_goog_api_key(api_key.to_string()),
+        AuthStyle::Bearer => Credential::bearer(api_key.to_string()),
+    }
+}
+
+struct StoryChatProvider {
+    client: LlmClient,
+}
+
+#[async_trait]
+impl ChatProvider for StoryChatProvider {
+    async fn chat(
+        &self,
+        request: ChatRequest,
+        cancellation: CancellationToken,
+    ) -> Result<ChatResponse, RunError> {
+        self.client
+            .chat_cancellable(request, &cancellation)
+            .await
+            .map_err(|error| RunError::Llm(error.to_string()))
+    }
+}
+
+struct JsonTool {
+    name: &'static str,
+    description: &'static str,
+    parameters: Value,
+    workspace: PathBuf,
+}
+
+#[async_trait]
+impl ToolHandler for JsonTool {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn schema(&self) -> Tool {
+        Tool {
+            name: self.name.into(),
+            description: Some(self.description.into()),
+            parameters: self.parameters.clone(),
+        }
+    }
+    async fn execute(
+        &self,
+        arguments: Value,
+        _context: &agent_core::ToolContext,
+        _cancellation: CancellationToken,
+    ) -> Result<ToolResult, RunError> {
+        let content = match self.name {
+            "template.list" => read_template_source(&template_source()).map_err(RunError::Tool)?,
+            "gate.story" | "gate.direction" => {
+                let source_path = arguments
+                    .get("source_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("script.txt");
+                let source_file =
+                    resolve_under(&self.workspace, source_path).map_err(RunError::Tool)?;
+                let pipeline =
+                    crate::artifacts::load_workspace(&self.workspace).map_err(RunError::Tool)?;
+                let source_text = std::fs::read_to_string(&source_file).unwrap_or_default();
+                let result = if self.name == "gate.direction" {
+                    {
+                        let mut pipeline = pipeline;
+                        crate::gate_stages::fill_compiled_spatial(&mut pipeline);
+                        json!(run_direction_gate(&pipeline, &source_text))
+                    }
+                } else {
+                    let request = StoryGateRequest {
+                        pipeline,
+                        source_text,
+                        catalog: serde_json::from_value(
+                            arguments.get("catalog").cloned().unwrap_or(json!({})),
+                        )
+                        .unwrap_or_default(),
+                        episode_id: arguments
+                            .get("episode_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    };
+                    json!(run_story_gate(&request))
+                };
+                serde_json::to_string_pretty(&result)
+                    .map_err(|error| RunError::Tool(error.to_string()))?
+            }
+            "previz.handoff" => {
+                let context = read_previz_context(&self.workspace).map_err(RunError::Tool)?;
+                let episode_id = context
+                    .get("episode_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let output_size = context
+                    .get("output_size")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let packet =
+                    crate::previz_handoff::live(episode_id, output_size).map_err(RunError::Tool)?;
+                serde_json::to_string_pretty(&packet)
+                    .map_err(|error| RunError::Tool(error.to_string()))?
+            }
+            "previz.render" => {
+                let context = read_previz_context(&self.workspace).map_err(RunError::Tool)?;
+                let group_id = context
+                    .get("group_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let result = previz_render::render_group(&self.workspace, group_id)
+                    .map_err(RunError::Tool)?;
+                serde_json::to_string_pretty(&result)
+                    .map_err(|error| RunError::Tool(error.to_string()))?
+            }
+            "compile.spatial" => {
+                let mut pipeline =
+                    crate::artifacts::load_workspace(&self.workspace).map_err(RunError::Tool)?;
+                let compiled = compile_spatial(&mut pipeline).map_err(RunError::Tool)?;
+                crate::artifacts::write_workspace(&self.workspace, &pipeline)
+                    .map_err(RunError::Tool)?;
+                serde_json::to_string_pretty(&compiled)
+                    .map_err(|error| RunError::Tool(error.to_string()))?
+            }
+            other => return Err(RunError::Tool(format!("unknown tool {other}"))),
+        };
+        Ok(ToolResult {
+            content,
+            parts: vec![],
+            meta: json!({}),
+        })
+    }
+}
+
+pub fn build_story_agent(
+    store_path: &Path,
+    workspace: PathBuf,
+    skills_root: PathBuf,
+    llm: StoryLlmConfig,
+) -> Result<StoryAgent, String> {
+    if let Some(parent) = store_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let store = SqliteRunStore::open(store_path).map_err(|error| error.to_string())?;
+    let tools = ToolCatalog::default();
+    for (descriptor, handler) in builtin_tool_definitions() {
+        tools
+            .register_handler(descriptor, handler)
+            .map_err(|error| error.to_string())?;
+    }
+    register_json_tool(
+        &tools,
+        "template.list",
+        "Return the Film templates",
+        json!({"type":"object","properties":{}}),
+        workspace.clone(),
+    )?;
+    register_json_tool(
+        &tools,
+        "gate.story",
+        "Run the deterministic story gate against the session artifact files",
+        json!({
+            "type":"object",
+            "properties":{
+                "source_path":{"type":"string"},
+                "episode_id":{"type":"string"},
+                "catalog":{"type":"object"}
+            }
+        }),
+        workspace.clone(),
+    )?;
+    register_json_tool(
+        &tools,
+        "gate.direction",
+        "Run the deterministic direction gate against the session artifact files",
+        json!({
+            "type":"object",
+            "properties":{
+                "source_path":{"type":"string"}
+            }
+        }),
+        workspace.clone(),
+    )?;
+    register_json_tool(
+        &tools,
+        "compile.spatial",
+        "Compile shot spatial geometry from SceneSpace anchors and write the shot files",
+        json!({
+            "type":"object",
+            "properties":{}
+        }),
+        workspace.clone(),
+    )?;
+    register_json_tool(
+        &tools,
+        "previz.handoff",
+        "Read the live previz_handoff.v1 packet for this episode",
+        json!({"type":"object","properties":{}}),
+        workspace.clone(),
+    )?;
+    register_json_tool(
+        &tools,
+        "previz.render",
+        "Render the prepared shot_config into the group workdir and return projection, frame, and YAVG checks",
+        json!({"type":"object","properties":{}}),
+        workspace.clone(),
+    )?;
+    let mut config = RunConfig::default();
+    config.permission_mode = "auto".into();
+    config.auto_approve = true;
+    config.max_steps = BLUEPRINT_MAX_STEPS;
+    let agent = EmbeddedAgent::with_config(
+        Arc::new(store),
+        Arc::new(StoryProviderFactory { config: llm }),
+        Arc::new(tools),
+        config,
+    )
+    .with_workspace_resolver(Arc::new(StaticWorkspaceResolver { root: workspace }))
+    .with_skill_provider(Arc::new(FileSkillProvider { root: skills_root }));
+    Ok(StoryAgent { agent })
+}
+
+fn register_json_tool(
+    tools: &ToolCatalog,
+    name: &'static str,
+    description: &'static str,
+    parameters: Value,
+    workspace: PathBuf,
+) -> Result<(), String> {
+    let handler = Arc::new(JsonTool {
+        name,
+        description,
+        parameters: parameters.clone(),
+        workspace,
+    });
+    let descriptor = ToolDescriptor {
+        id: name.into(),
+        name: name.into(),
+        description: description.into(),
+        parameters,
+        risk_level: "low".into(),
+        kind: agent_core::ToolKind::Read,
+        access: vec![],
+        trust: agent_core::ToolTrust::TrustedLocal,
+        executor_url: format!("local://{name}"),
+        scope: String::new(),
+        version: 1,
+        enabled: true,
+        source: "film".into(),
+    };
+    tools
+        .register_handler(descriptor, handler)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn read_previz_context(workspace: &Path) -> Result<Value, String> {
+    let path = workspace.join("previz-context.json");
+    let bytes = std::fs::read(&path).map_err(|error| format!("previz context missing: {error}"))?;
+    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+}
+
+fn resolve_under(root: &Path, path: &str) -> Result<PathBuf, String> {
+    let candidate = if Path::new(path).is_absolute() {
+        PathBuf::from(path)
+    } else {
+        root.join(path)
+    };
+    let normalized = candidate.canonicalize().unwrap_or(candidate.clone());
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if !normalized.starts_with(&root) && !candidate.starts_with(root) {
+        return Err(format!("path escapes workspace: {path}"));
+    }
+    Ok(candidate)
+}
+
+fn blueprint_submit(
+    workspace: &str,
+    episode_id: &str,
+    goal: &str,
+    llm: &StoryLlmConfig,
+) -> agent_core::SubmitRun {
+    agent_core::SubmitRun {
+        command_id: uuid::Uuid::new_v4().to_string(),
+        external_session_id: format!("blueprint-{episode_id}"),
+        external_turn_id: uuid::Uuid::new_v4().to_string(),
+        parent_run_id: String::new(),
+        agent_id: "film-story".into(),
+        agent_mode: "agent".into(),
+        model: ModelSelection::new(llm.provider_id.clone(), llm.model_id.clone()),
+        generation: GenerationOptions::default(),
+        project_id: workspace.into(),
+        skill_grants: vec!["film-story".into()],
+        plan_mode: false,
+        goal: goal.into(),
+        attachments: vec![],
+        system_prompt: BLUEPRINT_SYSTEM_PROMPT.into(),
+        runtime_environment: String::new(),
+        checkpoint: String::new(),
+        checkpoint_todos: vec![],
+        checkpoint_file_changes: vec![],
+        context: format!("workspace={workspace}; episode_id={episode_id}"),
+        max_steps: BLUEPRINT_MAX_STEPS,
+        tool_grants: story_tool_grants(),
+        turn_path: vec![],
+    }
+}
+
+pub fn story_submit(
+    workspace: &str,
+    episode_id: &str,
+    goal: &str,
+    llm: &StoryLlmConfig,
+) -> agent_core::SubmitRun {
+    blueprint_submit(workspace, episode_id, goal, llm)
+}
+
+pub fn direction_submit(
+    workspace: &str,
+    episode_id: &str,
+    goal: &str,
+    llm: &StoryLlmConfig,
+) -> agent_core::SubmitRun {
+    let mut submit = blueprint_submit(workspace, episode_id, goal, llm);
+    submit.agent_id = "film-direction".into();
+    submit.skill_grants = vec!["film-direction".into()];
+    submit.tool_grants = direction_tool_grants();
+    submit
+}
+
+pub fn story_review_submit(
+    workspace: &str,
+    episode_id: &str,
+    goal: &str,
+    llm: &StoryLlmConfig,
+) -> agent_core::SubmitRun {
+    story_submit(workspace, episode_id, goal, llm)
+}
+
+pub fn direction_review_submit(
+    workspace: &str,
+    episode_id: &str,
+    goal: &str,
+    llm: &StoryLlmConfig,
+) -> agent_core::SubmitRun {
+    direction_submit(workspace, episode_id, goal, llm)
+}
+
+pub fn previz_submit(
+    workspace: &str,
+    episode_id: &str,
+    group_id: &str,
+    goal: &str,
+    llm: &StoryLlmConfig,
+) -> agent_core::SubmitRun {
+    let mut submit = blueprint_submit(workspace, episode_id, goal, llm);
+    submit.external_session_id = format!("previz-{episode_id}-{group_id}");
+    submit.agent_id = "film-previz".into();
+    submit.skill_grants = vec!["film-previz".into()];
+    submit.system_prompt = "You execute the embedded film-previz skill for one approved shot group. Read the live handoff, call previz.render, and write validation.json. Do not change locked camera, SceneSpace, story, or approval. The server binds the guide after you return. Binding is not acceptance. Do not submit paid generation.".into();
+    submit.tool_grants = vec![
+        "read_file".into(),
+        "write".into(),
+        "edit".into(),
+        "previz.handoff".into(),
+        "previz.render".into(),
+        "read_skill".into(),
+    ];
+    submit.context = format!("workspace={workspace}; episode_id={episode_id}; group_id={group_id}");
+    submit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn llm() -> StoryLlmConfig {
+        StoryLlmConfig {
+            provider_id: "dashscope".into(),
+            model_id: "qwen4-max".into(),
+            base_url: "https://example.test/v1".into(),
+            api_key: String::new(),
+        }
+    }
+
+    #[test]
+    fn blueprint_turns_grant_one_stage() {
+        let story = story_submit("/tmp/ep", "ep1", "story", &llm());
+        let story_review = story_review_submit("/tmp/ep", "ep1", "story review", &llm());
+        let direction = direction_submit("/tmp/ep", "ep1", "direction", &llm());
+        let direction_review =
+            direction_review_submit("/tmp/ep", "ep1", "direction review", &llm());
+        assert_eq!(story.external_session_id, "blueprint-ep1");
+        assert_eq!(direction.external_session_id, story.external_session_id);
+        assert_eq!(story_review.external_session_id, story.external_session_id);
+        assert_eq!(
+            direction_review.external_session_id,
+            story.external_session_id
+        );
+        assert_ne!(story.external_turn_id, direction.external_turn_id);
+        assert_ne!(story_review.external_turn_id, story.external_turn_id);
+        assert_ne!(
+            direction_review.external_turn_id,
+            direction.external_turn_id
+        );
+        assert_eq!(story.skill_grants, vec!["film-story"]);
+        assert_eq!(story_review.skill_grants, vec!["film-story"]);
+        assert_eq!(direction.skill_grants, vec!["film-direction"]);
+        assert_eq!(direction_review.skill_grants, vec!["film-direction"]);
+        assert!(story_review.tool_grants.iter().any(|tool| tool == "write"));
+        assert!(story_review
+            .tool_grants
+            .iter()
+            .any(|tool| tool == "gate.story"));
+        assert!(!story_review
+            .tool_grants
+            .iter()
+            .any(|tool| tool == "gate.direction"));
+        assert!(direction_review
+            .tool_grants
+            .iter()
+            .any(|tool| tool == "compile.spatial"));
+        assert!(direction_review
+            .tool_grants
+            .iter()
+            .any(|tool| tool == "gate.direction"));
+        assert_eq!(story.system_prompt, story_review.system_prompt);
+        assert_eq!(story.system_prompt, direction.system_prompt);
+        assert_eq!(story.system_prompt, direction_review.system_prompt);
+        assert_eq!(story.system_prompt, BLUEPRINT_SYSTEM_PROMPT);
+        assert!(!story
+            .tool_grants
+            .iter()
+            .any(|tool| tool == "compile.spatial"));
+        assert!(direction
+            .tool_grants
+            .iter()
+            .any(|tool| tool == "compile.spatial"));
+        assert!(direction
+            .tool_grants
+            .iter()
+            .any(|tool| tool == "template.list"));
+        assert!(story.tool_grants.iter().any(|tool| tool == "gate.story"));
+        assert!(!story
+            .tool_grants
+            .iter()
+            .any(|tool| tool == "gate.direction"));
+        assert!(direction
+            .tool_grants
+            .iter()
+            .any(|tool| tool == "gate.direction"));
+        assert!(!direction
+            .tool_grants
+            .iter()
+            .any(|tool| tool == "gate.story"));
+    }
+}

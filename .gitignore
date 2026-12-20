@@ -9,4 +9,5 @@ db/
 frontend/dist/
 .venv/
 /danmo-film
+rust-server/target/
 

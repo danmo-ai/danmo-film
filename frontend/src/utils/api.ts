@@ -14,6 +14,7 @@ import type {
   LongVideoSeriesEpisodeSummary,
   LongVideoSeriesState,
   LongVideoSeriesSummary,
+  PrevizWorldSummary,
   LongVideoShotState,
   NovelAuditResult,
   NovelBibleResult,
@@ -50,7 +51,7 @@ import type {
 } from '@/types';
 import { DQ_STORAGE, getItem } from '@/utils/storage';
 import { ScriptParseError, type ScriptParseQualityIssue } from '@/utils/scriptParseError';
-import type { MediaGroupView, MediaGroupPreview, GroupMediaBoard, EdlTimeline, OmniGenerationSemantic } from '@/utils/omniRequestCompile';
+import type { MediaGroupView, MediaGroupPreview, GroupMediaBoard, EdlTimeline, OmniGenerationSemantic, PrevizHandoff } from '@/utils/omniRequestCompile';
 
 export type { ProductionRunOptions, ArtifactInventoryInput, ProductionReviewPacket } from '@/types';
 
@@ -62,32 +63,6 @@ export interface JobDonePayload {
   asset_ids: string[];
   result?: Record<string, unknown>;
 }
-
-export type FilmGenModel = {
-  id: string;
-  label?: string;
-  enabled?: boolean;
-};
-
-/** One Video Provider instance (LLM-style); vendor is the adapter preset. */
-export type FilmGenProfile = {
-  id: string;
-  label?: string;
-  /** Adapter kind: danmo-make | volcengine | dashscope | minimax */
-  vendor: string;
-  base_url: string;
-  api_key?: string;
-  enabled?: boolean;
-  models: FilmGenModel[];
-};
-
-export type FilmLlmModel = {
-  id: string;
-  label?: string;
-  enabled?: boolean;
-  /** Protocol dialect (thinking wire shape), not sampling. */
-  reasoning_dialect?: string;
-};
 
 export type FilmLlmModelParams = {
   context_window?: number;
@@ -101,7 +76,7 @@ export type FilmLlmModelParams = {
 
 /** Per-model video capability (providers.video_model_params), keyed by bare model id. */
 /** Verified omni capability catalog entry (providers.video_model_params).
- * Mirrors Go config.OmniCapabilityRow — capabilities are config-owned facts. */
+ * Capabilities are config-owned facts. */
 export type FilmVideoModelParams = {
   omni_multishot?: boolean;
   reference_group?: boolean;
@@ -130,19 +105,6 @@ export type FilmImageModelParams = {
   max_reference_images?: number;
 };
 
-export type FilmLlmProfile = {
-  id: string;
-  label?: string;
-  protocol: string;
-  base_url: string;
-  api_key?: string;
-  auth_style?: string;
-  enabled?: boolean;
-  default_dialect?: string;
-  preset_id?: string;
-  models: FilmLlmModel[];
-};
-
 export type FilmEnabledLlmModel = {
   /** Create-page value: provider_id/model_id */
   ref: string;
@@ -161,55 +123,99 @@ export type FilmEnabledLlmModel = {
   thinking_budget?: number;
 };
 
-export type FilmLlmPreset = {
+export type FilmCatalogProvider = {
   id: string;
-  label: string;
-  protocol: string;
+  name: string;
+  types?: string[];
+  model_count?: number;
+};
+
+export type FilmCatalogModel = {
+  id: string;
+  name: string;
+  type: string;
+  family?: string;
+  status?: string;
+  release_date?: string;
+  modalities?: unknown;
+  capabilities?: unknown;
+  limit?: unknown;
+};
+
+export type FilmVendorMap = {
+  catalog_provider_id: string;
+  film_vendor: string;
+  media: string;
+  plan: boolean;
+  supported: boolean;
   base_url: string;
-  auth_style?: string;
-  default_dialect?: string;
-  protocol_locked?: boolean;
-  models: Array<{
+  note: string;
+};
+
+export type FilmModelType = 'chat' | 'image' | 'video' | 'speech';
+
+export type FilmProviderModelMetadata = {
+  provider: {
     id: string;
-    label?: string;
-    enabled?: boolean;
-    reasoning_dialect?: string;
-    context_window?: number;
-    max_output_tokens?: number;
-  }>;
+    name?: string;
+    api?: string | null;
+    env?: string[];
+  };
+  model: {
+    id: string;
+    name?: string;
+    release_date?: string;
+    modalities?: { input?: string[]; output?: string[] };
+    capabilities?: Record<string, unknown>;
+    limit?: Record<string, unknown>;
+    extra?: Record<string, unknown>;
+  };
+};
+
+export type FilmModelSetting = {
+  enabled: boolean;
+  type: FilmModelType | string;
+  metadata?: FilmProviderModelMetadata | null;
+};
+
+export type FilmProviderSettings = {
+  name: string;
+  catalog_provider_id: string;
+  base_url: string;
+  media_base_url?: string;
+  api_key?: string;
+  protocol?: string;
+  auth_style?: string;
+  dialect?: string;
+  env?: string[];
+  film_vendor?: string;
+  enabled?: boolean;
+  models: Record<string, FilmModelSetting>;
 };
 
 export type FilmSettingsPayload = {
-  providers: {
-    llm_profiles?: FilmLlmProfile[];
-    llm_default_model?: string;
-    llm_default_context_window?: number;
-    llm_default_max_output_tokens?: number;
-    llm_default_temperature?: number;
-    llm_default_top_p?: number;
-    llm_default_thinking_mode?: string;
-    llm_model_params?: Record<string, FilmLlmModelParams>;
-    /** Video capability catalog by bare model id (modes / protocol / limits). */
-    video_model_params?: Record<string, FilmVideoModelParams>;
-    /** Image capability catalog by bare model id. */
-    image_model_params?: Record<string, FilmImageModelParams>;
-    generation_profiles?: FilmGenProfile[];
-    /** Create-page default: profile_id/model_id */
-    generation_default_model?: string;
-    /** Audio (TTS) provider instances — same shape as generation_profiles. */
-    audio_profiles?: FilmGenProfile[];
-    /** Audio create default: profile_id/model_id */
-    audio_default_model?: string;
-    /** Image provider instances (multi-profile, same shape as generation_profiles). */
-    image_profiles?: FilmGenProfile[];
-    /** Keyframe / image create default: profile_id/model_id */
-    image_default_model?: string;
+  version?: number;
+  defaults: {
+    chat?: string;
+    image?: string;
+    video?: string;
+    speech?: string;
+  };
+  providers: Record<string, FilmProviderSettings>;
+  model_params?: {
+    llm?: Record<string, FilmLlmModelParams>;
+    video?: Record<string, FilmVideoModelParams>;
+    image?: Record<string, FilmImageModelParams>;
   };
 };
 
 export type FilmSettingsResponse = FilmSettingsPayload & {
   paths?: Record<string, string>;
 };
+
+export function providerModelLabel(modelId: string, model?: FilmModelSetting): string {
+  return String(model?.metadata?.model?.name || modelId);
+}
 
 const API_BASE = '';
 
@@ -335,7 +341,7 @@ export type LongVideoParseRunDetail = {
 
 export type ModelCallLog = {
   id: string;
-  kind: 'llm' | 'image' | 'video' | string;
+  kind: 'llm' | 'image' | 'video' | 'audio' | string;
   operation: string;
   provider: string;
   model: string;
@@ -361,7 +367,6 @@ export type ModelCallLog = {
   updated_at: string;
 };
 
-/** One pipeline execution (a script parse) seen through its internal calls. */
 export type ModelCallRunStep = {
   name: string;
   calls: number;
@@ -952,25 +957,6 @@ export const api = {
       return response.data;
     },
 
-    async fetchLlmProviderModels(body: {
-      profile_id?: string;
-      protocol?: string;
-      base_url?: string;
-      api_key?: string;
-    }): Promise<{ items: Array<{ id: string; label: string }> }> {
-      const response = await client.post('/api/settings/llm/fetch-models', body);
-      return response.data;
-    },
-
-    async listLlmPresets(): Promise<{
-      items: FilmLlmPreset[];
-      reasoning_dialects: Array<{ id: string; label: string }>;
-      protocols: Array<{ value: string; label: string }>;
-    }> {
-      const response = await client.get('/api/settings/llm/presets');
-      return response.data;
-    },
-
     async getSettings(): Promise<SettingsData> {
       const response = await client.get('/api/settings');
       return response.data;
@@ -1023,6 +1009,47 @@ export const api = {
 
     async pickWorkspaceDirectory(): Promise<{ path: string }> {
       const response = await client.post('/api/settings/pick-workspace-directory');
+      return response.data;
+    },
+
+    async listCatalogProviders(type: string, refresh = false): Promise<{
+      source: string;
+      providers: FilmCatalogProvider[];
+    }> {
+      const response = await client.get('/api/model-catalog/providers', {
+        params: { type, refresh },
+      });
+      return response.data;
+    },
+
+    async listCatalogModels(providerId: string, type: string, refresh = false): Promise<{
+      provider_id: string;
+      models: FilmCatalogModel[];
+      note?: string;
+      live_refresh_required?: boolean;
+    }> {
+      const response = await client.get(`/api/model-catalog/providers/${encodeURIComponent(providerId)}/models`, {
+        params: { type, refresh },
+      });
+      return response.data;
+    },
+
+    async catalogFilmMap(providerId: string, media: string): Promise<FilmVendorMap> {
+      const response = await client.get(`/api/model-catalog/film-map/${encodeURIComponent(providerId)}`, {
+        params: { media },
+      });
+      return response.data;
+    },
+
+    async refreshProviderModels(body: {
+      provider_id?: string;
+      media: string;
+      base_url?: string;
+      media_base_url?: string;
+      api_key?: string;
+      film_vendor?: string;
+    }): Promise<{ items: Array<{ id: string; label: string }> }> {
+      const response = await client.post('/api/settings/refresh-models', body);
       return response.data;
     },
 
@@ -1123,9 +1150,10 @@ export const api = {
   },
 
   gen: {
-    async uploadAsset(file: File): Promise<unknown> {
+    async uploadAsset(file: File, metadata?: Record<string, unknown>): Promise<unknown> {
       const fd = new FormData();
       fd.append('file', file);
+      if (metadata) fd.append('metadata', JSON.stringify(metadata));
       const response = await client.post('/api/assets', fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
@@ -1563,6 +1591,24 @@ export const api = {
       await client.delete(`/api/long-video/episodes/${encodeURIComponent(episodeId)}`);
     },
 
+    async listPrevizWorlds(): Promise<PrevizWorldSummary[]> {
+      const response = await client.get('/api/long-video/worlds');
+      return (response.data?.items || []) as PrevizWorldSummary[];
+    },
+
+    async createPrevizWorld(worldId: string): Promise<PrevizWorldSummary> {
+      const response = await client.post('/api/long-video/worlds', { world_id: worldId });
+      return response.data as PrevizWorldSummary;
+    },
+
+    async bindSeriesPrevizWorld(seriesId: string, worldId: string): Promise<unknown> {
+      const response = await client.put(
+        `/api/long-video/series/${encodeURIComponent(seriesId)}/previz-world`,
+        { world_id: worldId },
+      );
+      return response.data;
+    },
+
     async listSeries(limit = 100): Promise<LongVideoSeriesSummary[]> {
       const response = await client.get('/api/long-video/series', { params: { limit } });
       return (response.data?.items || []) as LongVideoSeriesSummary[];
@@ -1714,7 +1760,6 @@ export const api = {
       const response = await client.get(`/api/model-logs/${encodeURIComponent(id)}`);
       return response.data as ModelCallLog;
     },
-    /** LLM runs: one row per pipeline execution, with its internal calls. */
     async runs(params?: { limit?: number; job_id?: string }): Promise<ModelCallRun[]> {
       const response = await client.get('/api/model-logs/runs', { params: { limit: 300, ...params } });
       return (response.data?.runs ?? []) as ModelCallRun[];
@@ -2122,11 +2167,27 @@ export const api = {
       return response.data;
     },
 
+    async runGroupPreviz(episodeId: string, groupId: string, outputSize = ''): Promise<ProductionJobStart> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/media/groups/${encodeURIComponent(groupId)}/previz/run`,
+        { output_size: outputSize },
+      );
+      return response.data as ProductionJobStart;
+    },
+
     /** Bind an uploaded video asset as the group's motion/layout guide. */
     async bindGroupGuideVideo(episodeId: string, groupId: string, assetId: string): Promise<unknown> {
       const response = await client.post(
         `/api/productions/episode/${encodeURIComponent(episodeId)}/media/groups/${encodeURIComponent(groupId)}/guide-video`,
         { asset_id: assetId },
+      );
+      return response.data;
+    },
+
+    /** Remove the group's blockout guide binding; the asset stays in the gallery. */
+    async unbindGroupGuideVideo(episodeId: string, groupId: string): Promise<unknown> {
+      const response = await client.delete(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/media/groups/${encodeURIComponent(groupId)}/guide-video`,
       );
       return response.data;
     },
@@ -2261,6 +2322,14 @@ export const api = {
         {},
       );
       return response.data as { id?: string; status?: string; error?: string; asset_ids?: string[] };
+    },
+
+    async previzHandoff(episodeId: string, params?: { model_profile?: string; output_size?: string }): Promise<PrevizHandoff> {
+      const response = await client.get(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/previz/handoff`,
+        { params },
+      );
+      return response.data as PrevizHandoff;
     },
 
     async mediaCandidates(episodeId: string): Promise<{ groups: GroupMediaBoard[]; candidates: GroupMediaBoard[] }> {

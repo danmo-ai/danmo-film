@@ -819,6 +819,17 @@ export interface LongVideoShotState {
   audio_track_asset_id?: string;
   quality_tier?: string;
   execution_ir?: ShotExecutionIR;
+  scene_id?: string;
+  source_beat_ids?: string[];
+  excerpt?: string | null;
+  source_start_line?: number | null;
+  source_end_line?: number | null;
+  start_visual?: string;
+  end_visual?: string;
+  cast_bindings?: ScriptShotCastBinding[];
+  review_status?: string;
+  shot_file?: string;
+  package_file?: string;
 }
 
 export interface LongVideoGenerationTake {
@@ -915,7 +926,10 @@ export interface ScriptSceneBreakdown {
   scene_id: string;
   heading?: string;
   int_ext?: string;
+  story_day?: string;
   story_time?: string;
+  location_id?: string;
+  location_look_id?: string;
   cast_present?: string[];
   mentioned_not_present?: string[];
   elements?: ScriptBreakdownElement[];
@@ -983,16 +997,9 @@ export interface ScriptShotCastBinding {
 }
 
 export interface ScriptDialogueLine {
-  occurrence_id?: string;
   text: string;
   speaker_id?: string;
-  speaker_name?: string;
-  start_sec?: number;
-  end_sec?: number;
-  delivery?: string;
-  performance?: string;
-  voice_id?: string;
-  estimated_sec?: number;
+  visibility?: string;
 }
 
 export interface ScriptPerformancePlan {
@@ -1091,6 +1098,18 @@ export interface ScriptShotListItem {
   shot_function?: 'establishing' | 'narrative' | 'dialogue' | 'emotion' | 'action' | 'insert' | 'long_take';
   spatial_intent?: ShotSpatialIntent;
   spatial?: ShotSpatialPlan;
+  blocking?: ShotBlocking;
+  transition_in?: ShotTransition;
+  control_mode?: 'reference' | 'keyframe';
+  source_start_line?: number | null;
+  source_end_line?: number | null;
+  excerpt?: string | null;
+  start_visual?: string;
+  end_visual?: string;
+  video_prompt?: string;
+  audio_prompt?: string;
+  negative_prompt?: string;
+  artifact_path?: string;
 }
 
 export interface ScriptGenerationPackage {
@@ -1112,6 +1131,8 @@ export interface ScriptGenerationPackage {
   prop_ids?: string[];
   review_items?: string[];
   review_status?: ScriptReviewStatus;
+  input_manifest_hash?: string | null;
+  artifact_path?: string;
 }
 
 export interface EpisodeExitState {
@@ -1284,7 +1305,8 @@ export interface ScriptEntityRegistry {
     review_status?: ScriptReviewStatus;
   }>;
   props?: Array<{
-    element_id: string;
+    prop_id?: string;
+    element_id?: string;
     name: string;
     description?: string;
     category?: string;
@@ -1306,10 +1328,24 @@ export interface ScriptRunPreviewBlock {
   bytes: number;
 }
 
+export interface ScriptRunPreviewTurn {
+  id: string;
+  stage: string;
+  label: string;
+  skill: string;
+  tools: string[];
+  goal: string;
+  maxSteps: number;
+}
+
 export interface ScriptRunPreview {
   contractVersion: string;
-  kind: 'parse_to_facts' | 'parse_to_shots' | string;
+  kind: 'parse_to_facts' | 'parse_to_shots' | 'blueprint' | string;
   sourceHash: string;
+  model?: string;
+  episodeId?: string;
+  script?: { chars: number; excerpt: string };
+  turns?: ScriptRunPreviewTurn[];
   blocks: ScriptRunPreviewBlock[];
   systemPrompts?: ScriptRunPreviewBlock[];
   calls?: Array<{
@@ -1326,6 +1362,9 @@ export interface ScriptRunPreview {
     allowRepair: boolean;
     maxRepairs: number;
     noAutoCommit: boolean;
+    turns?: number;
+    maxStepsPerTurn?: number;
+    repairInLoop?: boolean;
   };
   lastError?: string;
   resumeStage?: string;
@@ -1336,7 +1375,7 @@ export interface ScriptPipeline {
   contract_version?: string;
   scene_spaces?: SceneSpace[];
   script_id: string;
-  version_id: string;
+  version_id?: string;
   source_hash: string;
   locale?: string;
   title?: string;
@@ -1353,6 +1392,7 @@ export interface ScriptPipeline {
     genre?: string;
     logline: string;
     mood?: string;
+    director_profile_id?: string;
     style_anchor?: string;
     visual_style_id?: string;
     core_conflict?: string;
@@ -1458,6 +1498,8 @@ export interface LongVideoSeriesState {
   style_anchor?: string;
   /** Series-level default audio/TTS model ref (profile_id/model_id). */
   audio_model?: string;
+  /** Shared read-only previz world bound to this series. */
+  world_id?: string;
   /** Fixed visual style preset selected for the series. */
   visual_style_id?: string;
   script_parse_llm_model?: string;
@@ -1485,6 +1527,24 @@ export interface LongVideoSeriesState {
       exit_state?: EpisodeExitState;
     }
   >;
+}
+
+export interface PrevizWorldSeriesBinding {
+  series_id: string;
+  title: string;
+}
+
+export interface PrevizWorldSummary {
+  world_id: string;
+  root: string;
+  blend: string;
+  manifest?: string;
+  status: 'pending' | 'ready' | 'invalid' | 'stale';
+  content_hash?: string;
+  version?: string;
+  compatibility?: string;
+  updated_at?: string;
+  bound_series?: PrevizWorldSeriesBinding[];
 }
 
 export interface LongVideoSeriesSummary {
@@ -1523,7 +1583,7 @@ export interface LongVideoSeriesEpisodeSummary {
   updated_at: string;
 }
 
-// ---- novel adaptation contracts (shared with Go core/port/production.go) ----
+// ---- novel adaptation contracts ----
 
 export interface ArtifactRef {
   kind: string;
@@ -1627,7 +1687,7 @@ export interface NovelWriteEpisode {
   replace_episode_id?: string;
 }
 
-// ---- three-layer production contracts (Go scriptparse.ProductionSnapshot) ----
+// ---- three-layer production contracts ----
 
 export type {
   ArtifactInventoryInput,
@@ -1635,9 +1695,10 @@ export type {
   ArtifactInventoryProjection,
 } from '../utils/longVideoArtifacts';
 
-/** Mirror of Go scriptparse.RepairTarget — one review finding. */
+/** One review finding. */
 export interface ProductionReviewFinding {
   finding_id: string;
+  stage?: string;
   source: string; // rule|continuity|audit
   severity?: string;
   action?: string;
@@ -1656,7 +1717,7 @@ export interface ProductionReviewPacket {
   artifact_kind: string;
   artifact_id: string;
   version: string;
-  content_hash: string;
+  content_hash?: string;
   status: string;
   reviewed: boolean;
   repair_round: number;
@@ -1668,6 +1729,18 @@ export interface ProductionReviewPacket {
   affected_refs?: string[];
   allowed_actions?: string[];
   reviewed_hash?: string;
+  turns?: string[];
+  story?: { blocking: boolean; findings: number };
+  direction?: { blocking: boolean; findings: number };
+  artifacts?: {
+    characters: number;
+    locations: number;
+    props: number;
+    scenes: number;
+    scene_spaces: number;
+    beats: number;
+    shots: number;
+  };
 }
 
 export interface ProductionRunOptions {
@@ -1710,7 +1783,7 @@ export interface ProductionSnapshot {
 
 /** Immutable impact reports and hash-verified refs remain available in review contexts. */
 export interface ShotProductionEditPayload {
-  narrative_purpose?: string;
+  excerpt?: string;
   shot_size?: string;
   shot_function?: string;
   camera_angle?: string;
@@ -1761,7 +1834,7 @@ export interface ProductionReferenceBinding {
   description?: string;
 }
 
-// ---- Media QA / semantic review (Go scriptparse.preview_media + media_review) ----
+// ---- Media QA / semantic review ----
 
 export interface QACheck {
   kind: string;
@@ -1792,7 +1865,7 @@ export interface MediaReviewResult {
   packet: ProductionReviewPacket;
 }
 
-// ---- Voice / music production path (Go scriptparse.voice_music) ----
+// ---- Voice / music production path ----
 
 /** One live vendor voice from GET /api/productions/voices. */
 export interface VoiceItem {
@@ -1828,7 +1901,7 @@ export interface MusicBedBinding {
   gain: number;
 }
 
-// ---- Locked script re-entry impact (Go scriptparse.locked_vnext) ----
+// ---- Locked script re-entry impact ----
 
 export interface SceneChange {
   scene_id: string;

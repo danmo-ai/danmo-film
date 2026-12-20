@@ -18,22 +18,14 @@ export type FilmTaskKind = 'generation' | 'parse' | 'previz' | 'review';
 /** `needsAction` only ever appears on confirmations rendered outside the task center. */
 export type FilmTaskSection = 'running' | 'closed' | 'needsAction';
 
-export interface FilmTaskReviewFinding {
-  id: string;
-  problem: string;
-  hint?: string;
-  severity: string;
-}
-
 export interface FilmTaskReviewCounts {
   characters: number;
   locations: number;
+  props: number;
   scenes: number;
+  sceneSpaces: number;
+  beats: number;
   shots: number;
-  packages: number;
-  issues: number;
-  blockers: number;
-  shotIssues: number;
 }
 
 export interface FilmTaskShotReviewRow {
@@ -42,76 +34,40 @@ export interface FilmTaskShotReviewRow {
   cast: string;
   dialogue: string;
   duration: string;
-  missingPack: boolean;
   missingCast: boolean;
-  prompt: string;
+  action: string;
 }
 
-export function filmTaskReviewFindings(pipe: ScriptPipeline | null | undefined): FilmTaskReviewFinding[] {
-  if (!pipe) return [];
-  const rows: FilmTaskReviewFinding[] = [];
-  const reports = [
-    pipe.rule_findings ?? [],
-    pipe.continuity_report?.issues ?? [],
-    pipe.audit_report?.issues ?? [],
-    pipe.story_review?.issues ?? [],
-  ];
-  for (const findings of reports) {
-    for (const finding of findings) {
-      if (finding.status === 'resolved' || finding.status === 'accepted') continue;
-      const id = 'finding_id' in finding
-        ? finding.finding_id
-        : ('issue_id' in finding ? finding.issue_id : '') || finding.problem;
-      rows.push({
-        id,
-        problem: finding.problem,
-        hint: finding.repair_instruction,
-        severity: finding.severity || 'warning',
-      });
-    }
-  }
-  return rows;
-}
 
 export function filmTaskShotReviewRows(pipe: ScriptPipeline | null | undefined): FilmTaskShotReviewRow[] {
-  const packs = new Map((pipe?.generation_packages ?? []).map((pack) => [pack.shot_id, pack]));
   const castNames = new Map(
     (pipe?.entity_registry?.characters ?? [])
       .filter((character) => character.character_id)
       .map((character) => [character.character_id, character.name]),
   );
   return (pipe?.shot_list ?? []).map((shot) => {
-    const pack = packs.get(shot.shot_id);
-    const emptyOk = /empty|establishing|空镜/i.test(
-      `${shot.narrative_purpose || ''} ${shot.visual_action || ''} ${shot.basis || ''}`,
-    );
+    const emptyOk = shot.shot_function === 'establishing';
     return {
       shotId: shot.shot_id,
-      purpose: shot.narrative_purpose || shot.visual_action || shot.basis || '—',
-      cast: (shot.cast_bindings ?? []).map((binding) => binding.name || castNames.get(binding.character_id) || binding.character_id).filter(Boolean).join('、')
-        || (shot.characters_on_screen ?? []).join('、') || '—',
-      dialogue: shot.dialogue
-        || (shot.dialogue_lines ?? []).map((line) => line.text).filter(Boolean).join(' / ') || '—',
+      purpose: shot.shot_function || shot.start_visual || '—',
+      cast: (shot.cast_bindings ?? []).map((binding) => castNames.get(binding.character_id) || binding.character_id).filter(Boolean).join('、') || '—',
+      dialogue: (shot.dialogue_lines ?? []).map((line) => line.text).filter(Boolean).join(' / ') || '—',
       duration: shot.duration_sec != null ? `${shot.duration_sec}s` : '—',
-      missingPack: !pack || !(pack.start_visual || pack.keyframe_prompt || pack.video_prompt),
-      missingCast: !(shot.cast_bindings?.length || shot.characters_on_screen?.length) && !emptyOk,
-      prompt: pack?.keyframe_prompt || pack?.video_prompt || pack?.start_visual || '—',
+      missingCast: !(shot.cast_bindings?.length) && !emptyOk,
+      action: shot.start_visual || shot.video_prompt || '—',
     };
   });
 }
 
 export function filmTaskReviewCounts(pipe: ScriptPipeline | null | undefined): FilmTaskReviewCounts {
-  const findings = filmTaskReviewFindings(pipe);
-  const shots = filmTaskShotReviewRows(pipe);
   return {
     characters: pipe?.entity_registry?.characters?.length ?? 0,
     locations: pipe?.entity_registry?.locations?.length ?? 0,
+    props: pipe?.entity_registry?.props?.length ?? 0,
     scenes: pipe?.scene_index?.length ?? Object.keys(pipe?.scene_artifacts ?? {}).length,
-    shots: shots.length,
-    packages: pipe?.generation_packages?.length ?? 0,
-    issues: findings.length,
-    blockers: findings.filter((finding) => finding.severity === 'blocker').length,
-    shotIssues: shots.filter((shot) => shot.missingPack || shot.missingCast).length,
+    sceneSpaces: pipe?.scene_spaces?.length ?? 0,
+    beats: Object.values(pipe?.scene_artifacts ?? {}).reduce((count, artifact) => count + (artifact.analysis?.beats?.length ?? 0), 0),
+    shots: pipe?.shot_list?.length ?? 0,
   };
 }
 
@@ -261,9 +217,19 @@ export async function bindEpisodeLookReferences(
 ): Promise<void> {
   const castLooks = (pipe?.shot_list ?? []).flatMap((shot) => shot.cast_bindings ?? []);
   const locationLooks = [...new Set(
-    (pipe?.shot_list ?? []).map((shot) => `${shot.location_id ?? ''}|${shot.location_look_id ?? ''}`),
+    Object.values(pipe?.scene_artifacts ?? {}).map((artifact) => `${artifact.breakdown?.location_id ?? ''}|${artifact.breakdown?.location_look_id ?? ''}`),
   )].filter((key) => key !== '|');
-  const propIds = new Set((pipe?.shot_list ?? []).flatMap((shot) => shot.prop_ids ?? []));
+  const sceneIds = new Set(Object.keys(pipe?.scene_artifacts ?? {}));
+  const handPropIds = new Set(
+    (pipe?.shot_list ?? []).flatMap((shot) => (shot.spatial_intent?.entry_marks ?? []).flatMap((mark) => mark.hand_props ?? []))
+      .map((item) => item.split(':')[0])
+      .filter(Boolean),
+  );
+  const propIds = new Set(
+    props
+      .filter((prop) => handPropIds.has(prop.id) || (prop.scene_ids ?? []).some((sceneId) => sceneIds.has(sceneId)))
+      .map((prop) => prop.id),
+  );
   // Character image bindings stay on the existing reference endpoint; only
   // scene/prop inputs use the optional-image contract.
   const bindings = [
@@ -318,7 +284,7 @@ export function applyShotsApprovalToEpisode(
   return {
     ...episode,
     script_pipeline: result.script_pipeline,
-    episode_exit: result.script_pipeline.episode_exit ?? episode.episode_exit,
+    episode_exit: episode.episode_exit,
     shots: Array.isArray(result.shots)
       ? mergeParsedShotsWithPrevious(episode.shots ?? [], result.shots as LongVideoShotState[])
       : episode.shots,

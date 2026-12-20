@@ -247,6 +247,20 @@
             {{ $tt('video.longVideoStyleSuggestion') }}: {{ styleSuggestion }}
           </p>
         </DqPrefRow>
+        <DqPrefRow :label="$tt('video.longVideoSeriesWorld')">
+          <DqSelect
+            :id="ids.world"
+            :model-value="worldId || undefined"
+            size="sm"
+            clearable
+            class="lv-settings-group__control"
+            :placeholder="$tt('video.longVideoSeriesWorldUnbound')"
+            @update:model-value="$emit('update:worldId', String($event ?? ''))"
+          >
+            <DqOption v-for="opt in (worldOptions || [])" :key="opt.value" :label="opt.label" :value="opt.value" />
+          </DqSelect>
+          <p class="lv-settings-style-preview">{{ worldHint || $tt('video.longVideoSeriesWorldHint') }}</p>
+        </DqPrefRow>
         <DqPrefRow v-if="$slots.save" no-label class="lv-settings-group__footer">
           <span class="lv-settings-group__footer-hint">{{ $tt('video.longVideoSeriesSaveSettingsHint') }}</span>
           <slot name="save" />
@@ -285,6 +299,11 @@ const props = withDefaults(
     audioModelOptions?: Array<{ value: string; label: string }>;
     scriptParseLlmModel?: string;
     scriptParseLlmModelOptions?: Array<{ value: string; label: string }>;
+    /** Shared read-only previz world bound to the series. */
+    worldId?: string;
+    worldOptions?: Array<{ value: string; label: string }>;
+    /** Replaces the default explanation when set (bound world status, missing world). */
+    worldHint?: string;
   }>(),
   {
     inline: false,
@@ -297,6 +316,9 @@ const props = withDefaults(
     visualStyleOptions: () => [],
     audioModel: '',
     audioModelOptions: () => [],
+    worldId: '',
+    worldOptions: () => [],
+    worldHint: '',
   },
 );
 
@@ -310,6 +332,7 @@ defineEmits<{
   (e: 'update:visualStyleId', value: string): void;
   (e: 'update:audioModel', value: string): void;
   (e: 'update:scriptParseLlmModel', value: string): void;
+  (e: 'update:worldId', value: string): void;
   (e: 'open-episode-settings'): void;
 }>();
 
@@ -324,6 +347,7 @@ const ids = {
   style: 'lv-settings-style',
   audio: 'lv-settings-audio',
   parseLlm: 'lv-settings-parse-llm',
+  world: 'lv-settings-world',
 } as const;
 
 const panelAriaLabel = computed(() =>

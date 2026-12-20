@@ -1,6 +1,5 @@
 /**
- * models_registry.json parameters — inference and utilities aligned with
- * backend/core/registry_format.typed_parameters.
+ * models_registry.json parameters — inference and utilities for typed model parameters.
  */
 
 export type InferredParamType = 'int' | 'float' | 'enum' | 'bool' | 'object' | 'skip';

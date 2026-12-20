@@ -681,7 +681,7 @@ onBeforeUnmount(() => {
       <div class="cut-version">
         <span>{{ historyLabel }}</span>
         <code :title="currentHash">{{ currentRef?.path || '等待服务端版本' }}</code>
-        <small v-if="currentHash">hash {{ currentHash.slice(0, 12) }}</small>
+        <small v-if="currentHash">{{ currentHash }}</small>
       </div>
       <div class="cut-actions" aria-label="剪辑版本操作">
         <DqButton
@@ -855,7 +855,7 @@ onBeforeUnmount(() => {
             >保存版本后渲染</DqButton>
             <hr />
             <h3>最终确认</h3>
-            <p class="muted">终审只接受当前 timeline hash 与 render manifest hash 同时匹配的成片。</p>
+            <p class="muted">终审只接受当前已保存并完成渲染的剪辑版本。</p>
             <div v-if="finalReviewInvalid && renderResult" class="stale-warning">剪辑已变化，旧终审不能沿用。</div>
             <label class="field-label">审核人<input v-model="reviewer" placeholder="输入审核人" /></label>
             <label class="field-label">备注<textarea v-model="reviewNote" rows="3" placeholder="可选，记录本版确认意见" /></label>

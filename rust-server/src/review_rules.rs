@@ -1,0 +1,100 @@
+//! Review-turn rules borrowed from the frozen Go story and direction audits.
+//! The review turn reads these rules, edits the current artifacts, and re-runs
+//! the stage gate. Findings stay inside that loop.
+
+pub fn story_review_goal(episode_id: &str) -> String {
+    format!(
+        "Review and repair the story artifacts for episode {episode_id}. Read script.txt and the story artifact files in this session workspace. script.txt is the episode script copy. pipeline.json is the episode index. Use template.list to get the templates if a template field is needed. Apply the story review rules below, edit the story artifact files that violate them, then run gate.story and keep repairing until the story gate has no blocking findings. Do not write shot files. Do not approve.\n\n{}",
+        story_review_rules()
+    )
+}
+
+pub fn direction_review_goal(episode_id: &str) -> String {
+    format!(
+        "Review and repair the direction artifacts for episode {episode_id}. Read script.txt and the artifact files in this session workspace. script.txt is the episode script copy. Use template.list to get the templates if a template field is needed. Shot files are artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.json. Dialogue and generation prompts live on that shot file. Apply the direction review rules below, edit shot production fields that violate them, then run compile.spatial and gate.direction and keep repairing until the direction gate has no blocking findings. Do not rewrite story canon. Do not approve.\n\n{}",
+        direction_review_rules()
+    )
+}
+
+pub fn story_review_rules() -> &'static str {
+    r#"Story review rules:
+- Independently review the complete story for occurrence grounding, dialogue/speaker consistency, whole-story coherence, cross-scene state, and entity semantic ownership.
+- Review the FULL entity registry, including every character identity_baseline, visual_identity, looks, and every location.
+- Flag and repair narrative actions, current objectives, temporary states, clothing, environment, props, or scene content that leaked into the wrong field.
+- Dialogue occurrence text stays verbatim with the script. Speaker ids must match the registry.
+- Cross-scene state must stay consistent with the previous scene exit: story day/time, location, cast present, looks, and held props.
+- Locked scene_index fields stay unchanged. Do not invent canon the script does not support. If a required fact is absent from the script, leave the field empty or stop with needs_human.
+- Do not approve by repeating the generation rationale. Repair the artifact, then re-run gate.story.
+
+Entity semantic ownership
+These are cross-language semantic rules, not keyword filters. Judge meaning.
+- identity_baseline: stable identity/function/relationship only. Never current actions, objectives, emotions, episode events, current location, clothing, or environmental description. Example: "网络安全工程师，主角的搭档" is valid; "正排查网络异常" and "在指挥中心" belong to scene facts, never this field.
+- visual_identity: durable physical appearance only (build, face, hair when stable, distinguishing permanent features). Never current actions, clothing, temporary styling, accessories, background, lighting, camera, props, or set dressing.
+- looks: episode/series wardrobe and styling state only. Keep clothing, hair changes, accessories, and temporary appearance changes here; never scene actions, location descriptions, or unrelated objects.
+- locations: unpopulated environment description only. Never people, portraits, character actions, dialogue, or person-owned props. Set dressing belongs to the location only when it belongs to the place itself. Location looks may carry permanent facts: atmosphere, base_lighting, fixed_props (permanent fixtures only), spatial_anchors (unpopulated spatial markers). Temporary conditions (weather, puddles, moved props) belong to scene weather/set_dressing, never the location.
+- No duplication across fields: if a fact belongs to looks or a scene, remove it from identity fields rather than paraphrasing it.
+- If evidence does not support a field, leave it empty. Do not invent visual details to make a prompt richer."#
+}
+
+pub fn direction_review_rules() -> &'static str {
+    r#"Direction review rules:
+- Independently review only production risks: beat coverage, timing capacity, space/camera/performance conflict, audio mode, static frame vs dynamic video boundary, and environment-only locations.
+- Every story beat must be covered by shot source_beat_ids. Do not drop coverage while repairing.
+- Shot duration must be able to carry the dialogue and action in that shot.
+- Camera station, target, axis, entry/exit marks, performance, and lighting must agree with the selected SceneSpace and the shot's visual action.
+- audio_plan.mode stays one of native_audio, post_tts_lipsync_pending, silent, and matches whether the shot carries spoken dialogue.
+- A static frame description and a dynamic video action must not contradict each other.
+- Locations stay environment-only. Do not put people or character action into location text.
+- Story facts, dialogue occurrences, and entity ids stay as the story turn left them. Repair only shot intent and production fields.
+- After every repair, run compile.spatial, then gate.direction."#
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn story_review_rules_keep_the_go_audit_checks() {
+        let rules = story_review_rules();
+        for needle in [
+            "occurrence grounding",
+            "dialogue/speaker consistency",
+            "whole-story coherence",
+            "cross-scene state",
+            "entity semantic ownership",
+            "identity_baseline",
+            "visual_identity",
+            "needs_human",
+        ] {
+            assert!(
+                rules.contains(needle),
+                "missing story review rule: {needle}"
+            );
+        }
+        let goal = story_review_goal("ep1");
+        assert!(goal.contains("gate.story"));
+        assert!(goal.contains("Do not write shot files"));
+    }
+
+    #[test]
+    fn direction_review_rules_keep_the_go_audit_checks() {
+        let rules = direction_review_rules();
+        for needle in [
+            "beat coverage",
+            "timing capacity",
+            "space/camera/performance conflict",
+            "audio mode",
+            "static frame vs dynamic video",
+            "environment-only locations",
+            "compile.spatial",
+            "gate.direction",
+        ] {
+            assert!(
+                rules.contains(needle),
+                "missing direction review rule: {needle}"
+            );
+        }
+        let goal = direction_review_goal("ep1");
+        assert!(goal.contains("Do not rewrite story canon"));
+    }
+}

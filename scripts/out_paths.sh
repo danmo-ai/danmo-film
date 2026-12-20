@@ -24,7 +24,7 @@ dq_ensure_out_layout() {
     "$DQ_RUN_DIR"
 }
 
-# Free a TCP listen port so `make dev` is not blocked by a leftover go run / vite.
+# Free a TCP listen port so `make dev` is not blocked by a leftover API or Vite process.
 dq_free_listen_port() {
   local port="$1"
   local pids

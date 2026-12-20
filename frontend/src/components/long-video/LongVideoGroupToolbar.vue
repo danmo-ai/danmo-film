@@ -10,6 +10,16 @@
       {{ $tt('video.longVideoBatchRetryFailed', { n: failedCount }) }}
     </DqButton>
     <DqButton
+      v-if="needsCompile"
+      type="default"
+      size="sm"
+      :loading="compiling"
+      :disabled="generating || compiling"
+      @click="$emit('compile-groups')"
+    >
+      {{ $tt('video.longVideoCompileGroups') }}
+    </DqButton>
+    <DqButton
       type="default"
       size="sm"
       :loading="generating"
@@ -30,12 +40,16 @@ import type { LongVideoShotState } from '@/types';
 const props = defineProps<{
   shots: LongVideoShotState[];
   generating?: boolean;
+  compiling?: boolean;
   failedCount?: number;
+  /** True when compiled group records lag behind the current cut. */
+  needsCompile?: boolean;
 }>();
 
 defineEmits<{
   (e: 'generate-all-segments'): void;
   (e: 'retry-failed'): void;
+  (e: 'compile-groups'): void;
 }>();
 
 const { t: $tt } = useI18n();

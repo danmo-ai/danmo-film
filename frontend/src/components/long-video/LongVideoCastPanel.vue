@@ -719,7 +719,7 @@ import { useI18n } from 'vue-i18n';
 import { Close, Delete, Loading, PictureFilled, Plus } from '@danqing/dq-shell';
 import LongVideoEntityRelatedTasks from './LongVideoEntityRelatedTasks.vue';
 import LongVideoDeleteEntityDialog from './LongVideoDeleteEntityDialog.vue';
-import { api, taskIdFromSubmitResponse, type FilmGenProfile } from '@/utils/api';
+import { api, providerModelLabel, taskIdFromSubmitResponse } from '@/utils/api';
 import { waitForJobAsset } from '@/utils/jobWait';
 import { isTtsAudioModel } from '@/utils/audioModels';
 import { confirm, toast } from '@/utils/feedback';
@@ -900,7 +900,16 @@ const derivedIdentityViews = computed(() => {
 
 // ---- Production voice binding: audio profile → live vendor voices → bind ----
 
-const audioProfiles = ref<FilmGenProfile[]>([]);
+type AudioConnection = {
+  id: string;
+  label?: string;
+  vendor: string;
+  base_url: string;
+  enabled?: boolean;
+  models: Array<{ id: string; label?: string; enabled?: boolean }>;
+};
+
+const audioProfiles = ref<AudioConnection[]>([]);
 const audioProfileId = ref('');
 const audioModelId = ref('');
 const voices = ref<VoiceItem[]>([]);
@@ -1023,16 +1032,27 @@ async function loadAudioProfiles() {
   if (!props.episodeId) return;
   try {
     const settings = await api.settings.getFilmSettings();
-    audioProfiles.value = (settings.providers.audio_profiles ?? [])
-      .filter((p) => p.enabled !== false)
-      .map((p) => ({
-        ...p,
-        models: (p.models ?? []).filter((m) => m.enabled !== false && isTtsAudioModel(m.id)),
+    audioProfiles.value = Object.entries(settings.providers || {})
+      .filter(([, provider]) => provider.enabled !== false)
+      .map(([id, provider]) => ({
+        id,
+        label: provider.name || id,
+        vendor: provider.film_vendor || '',
+        base_url: provider.media_base_url || provider.base_url || '',
+        enabled: true,
+        models: Object.entries(provider.models || {})
+          .filter(([, model]) => model.enabled && (model.type === 'speech' || model.type === 'audio'))
+          .map(([modelId, model]) => ({
+            id: modelId,
+            label: providerModelLabel(modelId, model),
+            enabled: true,
+          }))
+          .filter((model) => isTtsAudioModel(model.id)),
       }))
-      .filter((p) => (p.models ?? []).length > 0);
+      .filter((provider) => provider.models.length > 0);
     const preferred = String(
       props.defaultAudioModel
-        || (props.seriesScoped ? '' : settings.providers.audio_default_model || ''),
+        || (props.seriesScoped ? '' : settings.defaults?.speech || ''),
     ).trim();
     if (preferred && applyPreferredAudioModel(preferred)) return;
     if (!audioProfileId.value && audioProfiles.value.length) onAudioProfile(audioProfiles.value[0]!.id);

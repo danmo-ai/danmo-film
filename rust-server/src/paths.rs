@@ -1,0 +1,51 @@
+use std::path::PathBuf;
+
+pub fn user_data_dir() -> PathBuf {
+    if let Ok(path) = std::env::var("DANMO_FILM_USER_DATA_DIR") {
+        return PathBuf::from(path);
+    }
+    home().join(".danmo-film")
+}
+
+pub fn workspace_dir() -> PathBuf {
+    if let Ok(path) = std::env::var("DANMO_FILM_WORKSPACE") {
+        return PathBuf::from(path);
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if cwd.file_name().and_then(|name| name.to_str()) == Some("rust-server") {
+        return cwd.parent().unwrap_or(&cwd).join("db");
+    }
+    cwd.join("db")
+}
+
+pub fn settings_file() -> PathBuf {
+    user_data_dir().join("config").join("settings.json")
+}
+
+pub fn catalog_cache_dir() -> PathBuf {
+    if let Ok(path) = std::env::var("FILM_CATALOG_CACHE") {
+        return PathBuf::from(path);
+    }
+    home()
+        .join(".danmo-film")
+        .join("cache")
+        .join("models-dev-v2")
+}
+
+pub fn film_db() -> PathBuf {
+    workspace_dir().join("film.db")
+}
+
+pub fn assets_root() -> PathBuf {
+    workspace_dir().join("assets")
+}
+
+pub fn library_root() -> PathBuf {
+    workspace_dir().join("library")
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}

@@ -19,25 +19,27 @@ Operational guide for contributors and coding agents.
 
 | Item | Location |
 |------|----------|
-| API entry | `cmd/danmo-film/main.go` (Go, Gin :7803) |
+| API entry | `rust-server/` (Rust REST, catalog, Route T, library SoR; :7803) |
+| Skills | `rust-server/skills/` (`film-story`, `film-direction`, `film-previz`) |
+| Templates | `docs/template-schema.md` |
+| Route T specs | `docs/route-t/` |
 | Frontend | `frontend/` (Vite :5803) |
-| Ports | `core/port/` (`LLMProvider`, `GenerationProvider`) |
-| LLM adapters | `core/adapter/llm/` (OpenAI / Responses / Anthropic / mock) |
-| Video adapters | `core/adapter/gen/` (Make, Volcengine Seedance, DashScope 万相, MiniMax Hailuo) |
-| Film assets | `core/store/sqlite/` + `/api/assets` |
-| Script-parse | `core/service/scriptparse/` |
+| Generation | `rust-server/src/generation.rs` via `model-client` |
+| Film assets | `{workspace}/assets/` (`fas_*`) + `/api/assets` |
 | Settings | `~/.danmo-film/config/settings.json` + `/api/settings` |
 | Workspace assets | `{workspace}/assets/` (`fas_*`) |
 | Dev ports | API **7803**, UI **5803** |
+| Go tree | `cmd/danmo-film/` and `core/` stay in-repo as a frozen reference; the live API does not start or read them |
 
 ## Architecture
 
 ```
-Film UI / API
- ├─ /api/assets/*              → FilmAssetStore (SoR)
- ├─ /api/long-video/*          → episodes + assemble (Film ffmpeg)
- ├─ /api/script-parse/*        → port.LLMProvider (OpenAI-compatible or Anthropic)
- └─ /api/images|videos|tasks/* → port.GenerationProvider peer
+Film UI / API  (rust-server :7803)
+ ├─ /api/assets/*                 → Film asset store (SoR)
+ ├─ /api/long-video/*             → series / episodes / assemble
+ ├─ /api/script-parse/*           → Route T story turn, story review turn, direction turn, direction review turn
+ ├─ /api/productions/*            → blueprint, media, previz
+ └─ /api/images|videos|tasks/*    → model-client peer
         ├─ stage fas_* inputs to provider for the job only
         ├─ submit create/edit
         └─ ingest result bytes → fas_* (never upload finals back)
@@ -55,6 +57,9 @@ Film is local-file-first. Authoritative project data lives in plain JSON files; 
       seasons/<NN>/season.json
       seasons/<NN>/episodes/<episodeId>/
         episode.json
+        pipeline.json
+        artifacts/
+        entities/
         scripts/ records/ reviews/
       entities/                         # series-wide + episode-only entities
         characters/<chr_id>.json
@@ -82,28 +87,20 @@ Entity JSON carries `scope` (`series` | `episode`) and `owner_episode_id`. Promo
 
 **No artifact versions.** Saves overwrite the current JSON file atomically. There are no `versions/`, `manifests/`, `current/`, journals, revisions, active version/hash fields, or optimistic revision conflicts. Artifact refs are `kind + series_id + artifact_id`. Logs are append-only JSONL and folded on read.
 
-**Video** presets: `danmo-make` | `volcengine` | `dashscope` | `minimax` → `providers.generation_profiles`.  
-**Image** presets: `danmo-make` | `volcengine` | `dashscope` | `minimax` | `openai` → `providers.image_profiles`.  
-**Audio** presets: `volcengine` (Ark SeedAudio) | `dashscope-token-plan` (Qwen Token Plan) | `dashscope` | `minimax` | `danmo-make` → `providers.audio_profiles`.  
-All three are **multi-instance profiles** (same shape as LLM): `id` / `label` / `vendor` / credentials / models. Same vendor may be added twice (Plan vs API) and distinguished by label. Create page uses `profile_id/model_id`; `gen.Router` routes `CreateVideo` via video profiles, `CreateImage` via image profiles and `CreateAudio` via audio profiles. Fail loud — no silent cross-vendor fallback. **Model lists are live refresh only** (no local curated catalogs): Make `GET /api/models?installed=true&media=`; DashScope Token Plan `GET …/compatible-mode/v1/models` (full subscription set; no type filter unless rows carry media); open-platform may use `GET /api/v1/models`; Volcengine / MiniMax / OpenAI `GET …/models`. Untyped rows are shown as-is — user enables what they need.
+Settings file `~/.danmo-film/config/settings.json` is version 2: `defaults` plus a `providers` map. Each connection stores `catalog_provider_id`, endpoint fields (`base_url`, `media_base_url`, `protocol`, `auth_style`), `film_vendor`, credentials, and models keyed by id with `enabled`, `type` (`chat` / `image` / `video` / `speech`) and model-client `metadata` (`ProviderModelMetadata`). Saving a catalog model converts the models.dev record into model-client `ProviderModelMetadata` for chat, image, video, and speech alike. Enabled chat models are resolved with the connection protocol and auth style, and the host maps catalog provider plus canonical model onto a dialect that is saved on the model. Enabled media models save the model-client `protocol_id`. Submit reads those saved fields. An unknown protocol fails the save. Submit reads those saved limits and fails if a chat model has no context/output. Add providers from the models.dev catalog; enable models after live refresh. Same catalog provider may be added twice (Plan vs API) and distinguished by name. Create page uses `provider_id/model_id`. Fail loud — no silent cross-vendor fallback. Live refresh: Make `GET /api/models?installed=true&media=`; DashScope Token Plan `GET …/compatible-mode/v1/models`; open-platform may use `GET /api/v1/models`; Volcengine / MiniMax / OpenAI `GET …/models`. Refreshing the models.dev index cache rewrites `providers-index.json` from upstream, then appends the local `danmo-make` provider entry.
 
 ## Video providers
 
-**Unified port + per-vendor adapters.** Domain code depends only on `port.GenerationProvider` ([`core/port/generation.go`](core/port/generation.go)). Each cloud vendor implements that interface under [`core/adapter/gen/`](core/adapter/gen/); [`gen.Resolve`](core/adapter/gen/resolve.go) returns a **Router** that dispatches by `profile_id/model_id` (same shape as LLM).
+**Settings version 2 + `model-client`.** Submit reads the saved connection and model metadata (`protocol_id`, limits, credentials). Unknown protocol or missing chat context/output fails loud. Jobs route by `provider_id/model_id`.
 
 ```
-Film UI / API  →  port.GenerationProvider  →  gen.Resolve → Router
-                                              ├─ video profiles → Make / Volcengine / DashScope / MiniMax
-                                              ├─ image profiles → Make / Volcengine / DashScope / MiniMax / OpenAI Images
-                                              └─ audio profiles → Make / Volcengine SeedAudio / DashScope Qwen TTS / MiniMax
+Film UI / API  →  rust-server generation  →  model-client
+                                              ├─ video → Make / Volcengine / DashScope / MiniMax
+                                              ├─ image → Make / Volcengine / DashScope / MiniMax / OpenAI Images
+                                              └─ speech → Make / Volcengine SeedAudio / DashScope Qwen TTS / MiniMax
 ```
 
-| Layer | Role |
-|-------|------|
-| Port | `ID`, `Health`, `ListModels`, `CreateImage` / `CreateOmniVideo` / `CreateAudio`, `GetTask`, `IterTaskSSE`, `StageInput`, `DownloadResult` |
-| Factory | `Resolve(settings)` → `gen.Router` (or single vendor if `FILM_GENERATION_PROVIDER` set); unknown → error |
-| Router | Video / image / audio profile maps; `profile_id/model_id`; task ids `profile_id:native_id` (multi-account safe) |
-| Adapter | Vendor native async (or sync-image) HTTP API; `ListModels` from vendor refresh (no curated catalogs); stage inputs; poll / download |
+Vendor calls use the native async (or sync-image) HTTP API. Model lists come from live refresh. Film stages `fas_*` inputs for the job only, then downloads result bytes into the local asset library.
 
 ### Shot continuity, grouping and control modes
 
@@ -118,38 +115,40 @@ Every shot carries narrative content plus structured continuity fields:
 
 `control_mode` is only `reference` (default) or `keyframe` (an authored first-frame still). `continue_tail` / `extend_tail` are **derived** from `transition_in.continuity` and are always single-shot. `lintShotSeams` enforces the hand-off: previous exit = next entry for screen side, facing and hand props, no unmotivated axis crossing, no unmotivated pixel seam. `lintEpisodePacing` checks the short-drama contract (hook within 3s, a `turn`/`hook` typed beat at least every 30s) using `beat_type` from the story bundle.
 
-**Series scope is authoritative, never an LLM choice** (`roster.go`): the parser always receives the series library as a reference catalog, plus the episode's own previous entities when the reparse checkboxes allow it. `RematchRegistryToExistingRoster` inherits the catalog entry's scope — reusing an episode-scoped entity never promotes it — and `forceEpisodeScopeForNewEntities` forces every newly created entity to `episode`. Promotion to the series library is only the manual 提升到全剧 action. Duplicate catalog names resolve to the series-scoped entry instead of disabling reuse, and props are matched by name too, so re-parsing stops minting duplicate entities.
+**Series scope is authoritative, never an LLM choice**: the parser always receives the series library as a reference catalog, plus the episode's own previous entities when the reparse checkboxes allow it. `RematchRegistryToExistingRoster` inherits the catalog entry's scope — reusing an episode-scoped entity never promotes it — and `forceEpisodeScopeForNewEntities` forces every newly created entity to `episode`. Promotion to the series library is only the manual 提升到全剧 action. Duplicate catalog names resolve to the series-scoped entry instead of disabling reuse, and props are matched by name too, so re-parsing stops minting duplicate entities.
 
-**Approval binds stable content, not workflow status** (`loadRunForReview`, `stableReviewContent`, `verifyBlueprintApproval`): bound assets are excluded, review/approval status fields are excluded from the fingerprint, and every media entry rechecks the exact approved hash. A changed blueprint cannot be authorized by stale workflow booleans. Parse jobs carry process owners and resume the persisted pipeline after restart instead of remaining forever running.
-**Every blueprint goes through the internal draft → review → repair loop** (`auto_repair.go`): open blocker/major findings with a field path are repaired through the existing field-scoped repair preview + story-invariant guard, then re-linted, for at most 2 rounds and only while the finding count shrinks. `needs_human` is the outcome when the loop stops making progress, not the default reaction to any finding. A failed auto-repair never fails the run and never touches story canon.
-**LLM prefix-cache policy** (mirrors danmo-novel): variable content (run instruction, validation feedback) is appended at the END of the prompt so the base payload stays a byte-identical prefix across retries. The Anthropic adapter marks the static system brief and the base user payload with explicit `cache_control: ephemeral` breakpoints (`anthropicCacheBreakpoints`); OpenAI/DeepSeek-style providers cache automatically by prefix. The direction execution pass omits the numbered scene source because the locked shot table plus scene facts already carry the dialogue verbatim — less duplicated input beats any cache. Cache read/creation tokens are recorded on every model call for observability.
-**Model log runs aggregate internal rounds** (`GET /api/model-logs/runs`): every LLM call carries `run_id` / `step` / `attempt` read from the request context (`port.WithLLMRunScope`, `WithLLMStep`, `WithLLMAttempt`). `RunProcess` stamps the parse run id, `newStoryRunner` stamps the stage, and `invokeChat`/`invokeWithReview` stamp the pass and retry. The model-log page shows one row per run and expands it into these rounds. Calls without a run id (legacy rows, non-parse operations) are folded by scope + operation inside a 2-minute silence window and flagged `inferred`.
-**Reparse is diff-based and contract-bound** (`reuse_diff.go`): scenes reuse content only when source bytes AND `contract_version` match (pipeline + spatial schema + prompt contract). A spatial/prompt change cannot revive old shots. Same-contract unchanged scenes produce **zero content-generation calls**; changed scenes are regenerated. `OnlySceneIDs = nil` means every scene.
-**Direction is LLM → deterministic spatial compile → LLM** (`bundles.go`, `spatial.go`): pass A writes editorial intent and selects existing SceneSpace anchors. `CompileShotSpatial` computes the actual camera path, ordered-axis A/B side, screen side, facing and handoff geometry. Pass B writes execution prose against that locked table and may not override it. Unstructured prose is automatically split by source-line reference before story generation. Impossible runtime targets fail before direction. Complex scenes without valid SceneSpace fail before direction.
+**Current artifact files**: story, scene, beat, shot, and entity products are separate JSON files matching `docs/template-schema.md`. Episode story products live under `artifacts/scenes/<scene_id>/beats/<beat_id>/shots/<shot_id>/shot.json`. Shot dialogue and generation prompts live on that shot file. `pipeline.json` keeps the episode index. Loaders assemble those files for the workbench. Saves rewrite the artifact files. The Go snapshot tree under `pipelines/` is reference data only.
+**Repair stays inside the agent loop**: story and direction turns write, run the stage gate, and fix findings before the turn ends. Each stage is followed by a writable review turn that applies the review rules in that turn's goal, edits the current artifacts, and re-runs the stage gate. The confirmation surface shows remaining findings and does not offer a separate repair-and-rerun action. Blocking findings still prevent approval.
+**Rollback invalidates everything after the edit**: changing a shot, SceneSpace, repaired blueprint, rewritten blueprint, or bound world reopens approval and supersedes shot groups, takes, guide bindings, and the compiled timeline. Those stages run again after the blueprint is approved. The previz packet exports `render_conventions` (metric Z-up, `sensor_fit=HORIZONTAL`, FOV rule, cut-away walls, 1.75 m proxies) because a DCC's portrait AUTO sensor fit would crop the cast.
 
-**Script normalization for existing scripts** (`rewrite.go`, `POST /api/script-parse/normalize`): prose without scene headings is split **by line reference** — the model returns ranges, the server slices the original lines, and contiguous complete coverage is enforced, so canon cannot drift. An explicit instruction runs a rewrite with dialogue-drift reporting. The resulting `scene_hints` are accepted by the parse / blueprint / reparse entries and are dropped as soon as the script text changes. The workbench exposes this as the "整理 / 切场剧本" tool (`LongVideoScriptTools.vue`).
+**Blueprint approval confirms that stage's artifacts**: approve reruns the story and direction gates, sets production status to `blueprint_approved`, and records the same confirmation on the episode pipeline. The episode workbench is where those artifacts are inspected. The series confirmation dialog shows the stage summary and current gate findings. Reopening the blueprint clears that confirmation. Previz bind and media submit check that status and refuse superseded groups. A job that finishes after a rollback stores its bytes and does not attach them. `fas_*` asset ids remain content-addressed.
+**LLM prefix-cache policy** (mirrors danmo-novel): variable content (run instruction, validation feedback) is appended at the END of the prompt so the base payload stays a byte-identical prefix across retries. The Anthropic adapter marks the static system brief and the base user payload with explicit `cache_control: ephemeral` breakpoints (`anthropicCacheBreakpoints`); OpenAI/DeepSeek-style providers cache automatically by prefix. The direction execution pass omits the numbered scene source because the locked shot table plus scene facts already carry the dialogue verbatim — less duplicated input beats any cache. **Reparse is diff-based and contract-bound**: scenes reuse content only when source bytes AND `contract_version` match (pipeline + spatial schema + prompt contract). A spatial/prompt change cannot revive old shots. Same-contract unchanged scenes produce **zero content-generation calls**; changed scenes are regenerated. `OnlySceneIDs = nil` means every scene.
+**Direction is LLM → deterministic spatial compile → LLM**: pass A writes editorial intent and selects existing SceneSpace anchors. `CompileShotSpatial` computes the actual camera path, ordered-axis A/B side, screen side, facing and handoff geometry. Pass B writes execution prose against that locked table and may not override it. Unstructured prose is automatically split by source-line reference before story generation. Impossible runtime targets fail before direction. Complex scenes without valid SceneSpace fail before direction.
 
-**Director profiles** (`director_profiles.go`, `GET /api/script-parse/director-profiles`): functional presets — `default`, `hook_fast`, `emotional_close`, `action_clean`, `noir_tension`, `slice_of_life` — chosen by the story layer as `director_profile_id` and overridable per run (`ProcessOpts.DirectorProfileID`). The preset prompt is injected into both direction passes. They are deliberately functional rather than named after real directors: a name is a weak instruction and a content-filter risk.
-**Generation groups are atomic** (`shot_group_blocks.go`, `core/port/omni_compile.go`): one group = one continuous editorial camera take. Internal cuts, alternating close-ups and shot/reverse-shot are separate shots and separate paid attempts. Provider multi-shot capability never enables editorial prompt packing. Costs are controlled by asset reuse, independent scheduling and reducing rework, not by hiding cuts in a generated clip.
+**Script normalization for existing scripts** (`POST /api/script-parse/normalize`): prose without scene headings is split **by line reference** — the model returns ranges, the server slices the original lines, and contiguous complete coverage is enforced, so canon cannot drift. An explicit instruction runs a rewrite with dialogue-drift reporting. The resulting `scene_hints` are accepted by the parse / blueprint / reparse entries and are dropped as soon as the script text changes. The workbench exposes this as the "整理 / 切场剧本" tool (`LongVideoScriptTools.vue`).
 
-**SceneSpace is the shared spatial SoR** (`spatial.go`, `spatial_lint.go`): metric Z-up geometry, fixed entities/anchors, moving parent frames, character spatial states, ordered axes and camera keyframes. `spatial_intent` selects existing anchors only; A/B and screen projection are computed. `lintShotAtomicity` rejects internal cuts and scene/location jumps, `lintSpatialHandoff` rejects unmotivated same-space teleports, and `validateAcceptedSpatialSequence` reruns the seam checks at the EDL boundary. The scene panel edits/imports SceneSpace JSON and reopens affected approvals/media.
+**Director profiles** (`GET /api/script-parse/director-profiles`): functional presets — `default`, `hook_fast`, `emotional_close`, `action_clean`, `noir_tension`, `slice_of_life` — chosen by the story layer as `director_profile_id` and overridable per run (`ProcessOpts.DirectorProfileID`). The preset prompt is injected into both direction passes. They are deliberately functional rather than named after real directors: a name is a weak instruction and a content-filter risk.
+**Generation groups are atomic**: one group = one continuous editorial camera take. Internal cuts, alternating close-ups and shot/reverse-shot are separate shots and separate paid attempts. Provider multi-shot capability never enables editorial prompt packing. Costs are controlled by asset reuse, independent scheduling and reducing rework, not by hiding cuts in a generated clip.
 
-**White-model previz is a prompt hand-off, not a renderer**: the workbench computes two final prompts per shot group — `scene_prompt` (video generation) and `previz_prompt` (`BuildPrevizPrompt`). Film never invokes Blender, never runs a local previz job, and owns no Blender runner. The operator copies `previz_prompt` to a professional 3D/AI agent, renders the blockout externally, then uploads the clip as the group's `guide_video_asset_ref`. One clip = one shot; the guide informs motion, blocking and pacing, never appearance. Spatial control levels remain explicit: L0 text, L1 image/frames, L2 uploaded guide video, L3 native 3D/camera trajectory.
-The external brief carries metric Z-up geometry and the same conventions the old renderer needed: entity `position` is the base centre (z is the standing elevation), `kind=wall` should be built as a floor-plus-posts cutaway so a wide camera still sees the cast, character proxies stay upright, and every `wide` shot must frame all cast heads.
+**SceneSpace is the shared spatial SoR**: metric Z-up geometry, fixed entities/anchors, moving parent frames, character spatial states, ordered axes and camera keyframes. `spatial_intent` selects existing anchors only; A/B and screen projection are computed. `lintShotAtomicity` rejects internal cuts and scene/location jumps, `lintSpatialHandoff` rejects unmotivated same-space teleports, and `validateAcceptedSpatialSequence` reruns the seam checks at the EDL boundary. The scene panel edits/imports SceneSpace JSON and reopens affected approvals/media.
+
+**White-model previz is an embedded `film-previz` skill**: after blueprint approval, the workbench 生成白模 action submits one Embedded Agent session that grants only `film-previz`. The skill follows the `previz_handoff.v1` contract: live handoff, prepared `shot_config`, read-only shared world, metric Z-up, `sensor_fit=HORIZONTAL`, cut-away walls, 1.75 m upright proxies, one group = one continuous take. `previz.render` checks projection with `world_to_camera_view`, writes `####` frames, and the server rechecks the live group id, blueprint approval, ffprobe, and upload metadata before binding `guide_video_asset_ref`. Binding is not acceptance. One clip = one shot; the guide informs motion, blocking and pacing, never appearance. Manual upload remains available. Spatial control levels remain explicit: L0 text, L1 image/frames, L2 guide video, L3 native 3D/camera trajectory.
+The renderer keeps metric Z-up geometry: entity `position` is the base centre (z is the standing elevation), `kind=wall` is a floor-plus-posts cutaway, character proxies stay upright, and `sensor_fit=HORIZONTAL`.
+**Media generation stays on deterministic APIs**: compile, submit, ingest, and EDL are server operations. There is no `film-media` skill.
 **Presence is modeled, not assumed**: `blocking.enters` / `blocking.exits` record on-screen arrivals and departures. `lintPresenceHandoff` flags a character who exits in one shot and is back in the next without a declared re-entry, and the compiled prompt states the exit explicitly ("本镜之后不再出现").
 
-**Guide video** (`guide_video_asset_ref`, `POST /media/groups/:id/guide-video`): a validated Film video asset binds as a typed `motion` reference. It guides motion, blocking and pacing while appearance stays governed by the entity registry, participates in the locked manifest hash, and is compared with generated frames during spatial QA. A spatial QA pass is required for automatic adoption; human acceptance remains authoritative.
-**Pixel continuity** (`continuation.go`):
+**Guide video** (`guide_video_asset_ref`, `POST /api/productions/episode/:episode_id/media/groups/:id/guide-video`): a validated Film video asset binds as a typed `motion` reference. It guides motion, blocking and pacing while appearance stays governed by the entity registry, participates in the locked manifest hash, and is compared with generated frames during spatial QA. A spatial QA pass is required for automatic adoption; human acceptance remains authoritative.
+**Pixel continuity**:
 - only for a continuous action cut in half, a split oner, or a match cut, with a written motivation;
 - the group depends on `depends_on_group_id`'s accepted take; every other group generates independently;
 - the tail frame is taken at `duration - 1/12s` instead of the blurred last frame, and is rejected when black or blown out (`assemble.CheckFrameUsable`); the tail clip defaults to 2s;
 - the group records `continuation_source_take_id`; when the upstream group accepts a different take, dependent groups go `stale` and recompiling re-extracts and re-locks them.
 
-**The EDL runs on measured take durations** (`edl/compiler.go`), never on planned shot sums. Ingest probes real durations with ffprobe; missing metadata is probed on demand and fails loud when unmeasurable. Planned shot durations are relative shares inside a group, and dialogue/subtitle/ambience timings scale into the measured window, so a longer or shorter take can no longer desync picture and sound or silently lose its ending.
+**The EDL runs on measured take durations**, never on planned shot sums. Ingest probes real durations with ffprobe; missing metadata is probed on demand and fails loud when unmeasurable. Planned shot durations are relative shares inside a group, and dialogue/subtitle/ambience timings scale into the measured window, so a longer or shorter take can no longer desync picture and sound or silently lose its ending.
 
 Media reuse after a locked revision compares **scene-ordinal-free per-shot content hashes** (`ShotReuseManifestHash`, stored per group as `shot_reuse_hashes`), not re-derived group hashes: repacking for a different model or renumbering scenes on a pure reorder no longer invalidates unchanged shots. Groups published before this field existed are conservatively invalidated once and recompiled.
 
-**Not in repo yet:** Kling / 可灵. To add: new `kling.go` implementing `GenerationProvider`, a `Resolve` case, settings block + UI — same pattern; no new abstraction layer. Prefer the vendor’s open-platform pay-as-you-go async API unless a subscription channel speaks that same protocol.
+**Not in repo yet:** Kling / 可灵. To add: a `model-client` protocol plus catalog mapping — same settings path; no new abstraction layer. Prefer the vendor’s open-platform pay-as-you-go async API unless a subscription channel speaks that same protocol.
 
 ### Token plan vs pay-as-you-go
 
@@ -165,12 +164,12 @@ Vendors often sell **both** a subscription / Token Plan **and** metered API (som
 
 ## Audio providers
 
-Audio jobs are typed `port.AudioRequest` (text + vendor voice id) routed through `providers.audio_profiles` exactly like video/image. Voices come from the versioned voice registry, never a silent cross-vendor default.
+Audio jobs carry text plus a vendor voice id and route through enabled speech models on the version 2 provider connections. Voices come from the versioned voice registry, never a silent cross-vendor default.
 
-- **Volcengine** (`volcengine`): Ark SeedAudio `POST /api/v3/contents/generations` (model `doubao-seed-audio-1-5-261128`), synchronous result URL. TTS sends the line as the text prompt and the vendor voice as `speaker://<id>` / `file://<id>` `reference_audio`. Voice catalog is the documented 豆包语音合成模型 2.0 static list (`volcengine_voices.go`); Ark has no live voice-list endpoint.
+- **Volcengine** (`volcengine`): Ark SeedAudio `POST /api/v3/contents/generations` (model `doubao-seed-audio-1-5-261128`), synchronous result URL. TTS sends the line as the text prompt and the vendor voice as `speaker://<id>` / `file://<id>` `reference_audio`. Voice catalog is the documented 豆包语音合成模型 2.0 static list (`rust-server/src/voices_catalog.json`); Ark has no live voice-list endpoint.
 - **Qwen Token Plan** (`dashscope-token-plan`): DashScope `POST /api/v1/services/audio/tts/SpeechSynthesizer`, base URL `https://token-plan.cn-beijing.maas.aliyuncs.com`. The regular `dashscope` audio preset targets the open-platform host; model ids stay vendor-owned and live-refreshed.
-- Settings has a dedicated **Audio generation** section (profiles, default model, live model refresh) mirroring video/image; `audio_default_model` is `profile_id/model_id`.
-- Series settings pin a per-series `audio_model` (`profile_id/model_id`); the series value is authoritative for its episodes and the cast panel uses it for new voice bindings. If unset, the first enabled audio model is shown/used. The app-level `audio_default_model` remains the fallback only for standalone (non-series) contexts.
+- Settings **Models** lists speech models on each connection; default speech model is `defaults.speech` as `provider_id/model_id`.
+- Series settings pin a per-series `audio_model` (`provider_id/model_id`); the series value is authoritative for its episodes and the cast panel uses it for new voice bindings. If unset, the first enabled speech model is shown/used. The app-level `defaults.speech` remains the fallback only for standalone (non-series) contexts.
 
 ## Commands
 
@@ -189,4 +188,4 @@ make test
 3. Make / cloud = clip + LLM APIs only. Film owns assemble, edit timeline, and assets.
 4. Provider `StageInput` is ephemeral job staging — not ownership transfer.
 5. Product name: **Danmo Film** / `danmo-film-*`.
-6. Domain/service code talks only to `core/port`; adapters live under `core/adapter`.
+6. Live API code lives in `rust-server/`; vendor protocols go through `model-client`.

@@ -1,0 +1,383 @@
+use serde_json::{json, Value};
+
+use crate::{
+    gate_stages::compile_spatial,
+    library::{
+        find_episode, find_record, list_episode_records, load_latest_pipeline, save_pipeline,
+        write_json, write_record,
+    },
+    logs,
+    production::{pipeline_response, production_snapshot},
+};
+
+const SHOT_FIELDS: &[&str] = &[
+    "scene_id",
+    "source_beat_ids",
+    "shot_size",
+    "shot_function",
+    "duration_sec",
+    "spatial_intent",
+    "transition_in",
+    "control_mode",
+    "source_start_line",
+    "source_end_line",
+    "excerpt",
+    "dialogue_lines",
+    "cast_bindings",
+    "start_visual",
+    "end_visual",
+    "video_prompt",
+    "audio_prompt",
+    "negative_prompt",
+];
+
+pub fn edit_shot(episode_id: &str, shot_id: &str, edit: &Value) -> Result<Value, String> {
+    if edit.get("blocking").is_some() {
+        return Err("blocking is derived; edit spatial_intent and SceneSpace instead".into());
+    }
+    let mut pipe = load_latest_pipeline(episode_id)?;
+    let shots = pipe
+        .get_mut("shot_list")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| "pipeline has no shot_list".to_string())?;
+    let shot = shots
+        .iter_mut()
+        .find(|row| row.get("shot_id").and_then(Value::as_str) == Some(shot_id))
+        .ok_or_else(|| format!("shot {shot_id} not found"))?;
+    if let Some(duration) = edit.get("duration_sec").and_then(Value::as_f64) {
+        if duration <= 0.0 {
+            return Err("duration_sec must be positive".into());
+        }
+    }
+    if let Some(mode) = edit.get("control_mode").and_then(Value::as_str) {
+        if mode != "reference" && mode != "keyframe" {
+            return Err("control_mode must be reference or keyframe".into());
+        }
+    }
+    for field in SHOT_FIELDS {
+        if let Some(value) = edit.get(*field) {
+            shot[*field] = value.clone();
+        }
+    }
+    if edit.get("spatial_intent").is_some() {
+        shot.as_object_mut().map(|obj| obj.remove("spatial"));
+        shot.as_object_mut().map(|obj| obj.remove("blocking"));
+    }
+    let spatial_changed = edit.get("spatial_intent").is_some();
+    if spatial_changed {
+        compile_spatial(&mut pipe)?;
+    }
+    save_pipeline(episode_id, &pipe)?;
+    reopen_blueprint(episode_id)?;
+    production_snapshot(episode_id)
+}
+
+pub fn edit_shot_pipeline(episode_id: &str, shot_id: &str, edit: &Value) -> Result<Value, String> {
+    edit_shot(episode_id, shot_id, edit)?;
+    pipeline_response(episode_id)
+}
+
+pub fn upsert_scene_space(
+    episode_id: &str,
+    location_id: &str,
+    space: &Value,
+) -> Result<Value, String> {
+    let mut pipe = load_latest_pipeline(episode_id)?;
+    let mut spaces = pipe
+        .get("scene_spaces")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut stored = space.clone();
+    if stored
+        .get("location_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .is_empty()
+    {
+        stored["location_id"] = json!(location_id);
+    }
+    let space_id = stored
+        .get("space_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if let Some(existing) = spaces.iter_mut().find(|row| {
+        row.get("location_id").and_then(Value::as_str) == Some(location_id)
+            || (!space_id.is_empty()
+                && row.get("space_id").and_then(Value::as_str) == Some(space_id.as_str()))
+    }) {
+        *existing = stored.clone();
+    } else {
+        spaces.push(stored.clone());
+    }
+    pipe["scene_spaces"] = json!(spaces);
+    if pipe
+        .get("shot_list")
+        .and_then(Value::as_array)
+        .map(|rows| !rows.is_empty())
+        .unwrap_or(false)
+    {
+        let _ = compile_spatial(&mut pipe);
+    }
+    save_pipeline(episode_id, &pipe)?;
+    reopen_blueprint(episode_id)?;
+    Ok(json!({
+        "saved": true,
+        "space_id": stored.get("space_id").cloned().unwrap_or(json!("")),
+        "location_id": location_id,
+    }))
+}
+
+pub fn bind_voice(episode_id: &str, body: &Value) -> Result<Value, String> {
+    let character_id = body
+        .get("character_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let model_ref = body.get("model_ref").and_then(Value::as_str).unwrap_or("");
+    let vendor_voice_id = body
+        .get("vendor_voice_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let timbre = body.get("timbre").and_then(Value::as_str).unwrap_or("");
+    if character_id.is_empty() || model_ref.is_empty() || vendor_voice_id.is_empty() {
+        return Err("voice binding requires character_id, model_ref and vendor_voice_id".into());
+    }
+    let mut pipe = load_latest_pipeline(episode_id)?;
+    let characters = pipe
+        .get_mut("characters")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| "pipeline has no characters".to_string())?;
+    let character = characters
+        .iter_mut()
+        .find(|row| {
+            row.get("character_id").and_then(Value::as_str) == Some(character_id)
+                || row.get("id").and_then(Value::as_str) == Some(character_id)
+        })
+        .ok_or_else(|| format!("character {character_id} not found in the episode registry"))?;
+    let voice_id = format!("voice_{character_id}");
+    character["voice_id"] = json!(voice_id);
+    character["vendor_voice_id"] = json!(vendor_voice_id);
+    character["voice_model_ref"] = json!(model_ref);
+    if !timbre.is_empty() {
+        character["timbre"] = json!(timbre);
+    }
+    save_pipeline(episode_id, &pipe)?;
+    let episode =
+        find_episode(episode_id)?.ok_or_else(|| "long video episode not found".to_string())?;
+    let series_id = episode
+        .value
+        .get("series_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    Ok(json!({
+        "voice_ref": {
+            "kind": "production.voice",
+            "series_id": series_id,
+            "artifact_id": voice_id,
+        }
+    }))
+}
+
+pub fn bind_music_bed(episode_id: &str, body: &Value) -> Result<Value, String> {
+    let asset_id = body.get("asset_id").and_then(Value::as_str).unwrap_or("");
+    if asset_id.is_empty() {
+        return Err("asset_id is required".into());
+    }
+    if crate::assets::get(asset_id)?.is_none() {
+        return Err(format!("asset {asset_id} not found"));
+    }
+    let mut record = find_record("production_pipeline", &format!("prod_{episode_id}"))?
+        .ok_or_else(|| format!("episode {episode_id} has no production"))?;
+    record["state"]["music_bed"] = json!({
+        "asset_id": asset_id,
+        "gain": body.get("gain").and_then(Value::as_f64).unwrap_or(1.0),
+    });
+    write_record(episode_id, &record)?;
+    Ok(json!({ "status": "bound" }))
+}
+
+pub fn bind_preview_frame(episode_id: &str, body: &Value) -> Result<Value, String> {
+    let shot_id = body.get("shot_id").and_then(Value::as_str).unwrap_or("");
+    let asset_id = body.get("asset_id").and_then(Value::as_str).unwrap_or("");
+    if shot_id.is_empty() || asset_id.is_empty() {
+        return Err("shot_id and asset_id are required".into());
+    }
+    let mut edit = json!({ "preview_frame_asset_id": asset_id });
+    if body.get("as_first_frame").and_then(Value::as_bool) == Some(true) {
+        edit["start_frame_asset_ref"] = json!(asset_id);
+        edit["control_mode"] = json!("keyframe");
+    }
+    edit_shot(episode_id, shot_id, &edit)
+}
+
+pub async fn review_group(
+    episode_id: &str,
+    group_id: &str,
+    model_ref: &str,
+) -> Result<Value, String> {
+    crate::media_runtime::require_blueprint_approved(episode_id)?;
+    let group = crate::media_runtime::require_live_group(episode_id, group_id)?;
+    let takes = group
+        .pointer("/state/take_refs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if takes.is_empty() {
+        return Err(format!("group {group_id} has no takes to review"));
+    }
+    let mut images = Vec::new();
+    let mut labels = Vec::new();
+    for take_ref in &takes {
+        let take_id = take_ref
+            .get("artifact_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let Some(take) = crate::library::find_record("media_take", take_id)? else {
+            continue;
+        };
+        let asset_id = take
+            .pointer("/state/asset_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let Some(asset) = crate::assets::get(asset_id)? else {
+            continue;
+        };
+        let frame = std::env::temp_dir().join(format!("film_review_{take_id}.jpg"));
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                "0.4",
+                "-i",
+                &asset.file_path,
+                "-frames:v",
+                "1",
+                frame.to_str().unwrap_or(""),
+            ])
+            .status()
+            .map_err(|error| format!("ffmpeg: {error}"))?;
+        if !status.success() {
+            return Err(format!(
+                "could not extract a review frame for take {take_id}"
+            ));
+        }
+        let bytes = std::fs::read(&frame).map_err(|error| error.to_string())?;
+        images.push((
+            "image/jpeg".to_string(),
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+        ));
+        labels.push(take_id.to_string());
+    }
+    if images.is_empty() {
+        return Err(format!("group {group_id} has no reviewable take frames"));
+    }
+    let model = if model_ref.trim().is_empty() {
+        let (profile_id, model_id, _, _) = crate::film_settings::default_llm()?;
+        format!("{profile_id}/{model_id}")
+    } else {
+        model_ref.trim().to_string()
+    };
+    let prompt = format!(
+        "Review these take frames for shot group {group_id}. Takes in order: {}. Return JSON {{\"takes\":[{{\"take_id\":\"\",\"content_status\":\"passed|failed\",\"findings\":[{{\"severity\":\"blocker|major|minor\",\"problem\":\"\"}}]}}]}}.",
+        labels.join(", ")
+    );
+    let text = logs::scoped(
+        logs::Scope::operation("media_review").episode(episode_id),
+        crate::llm::chat_vision(
+            "You are an independent media reviewer. Judge only what the frames show. Emit JSON only.",
+            &prompt,
+            &images,
+            &model,
+        ),
+    )
+    .await?;
+    let verdict = crate::llm::parse_json_object(&text).unwrap_or(json!({ "raw": text }));
+    let failed = verdict
+        .get("takes")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .any(|row| row.get("content_status").and_then(Value::as_str) == Some("failed"))
+        })
+        .unwrap_or(true);
+    Ok(json!({
+        "group_id": group_id,
+        "status": if failed { "needs_human" } else { "passed" },
+        "repair_round": 0,
+        "auto_accepted_take_id": "",
+        "findings": verdict.get("takes").cloned().unwrap_or(json!([])),
+        "packet": {
+            "packet_id": format!("review_{group_id}"),
+            "artifact_kind": "media_take",
+            "artifact_id": group_id,
+            "status": if failed { "needs_human" } else { "passed" },
+            "allowed_actions": ["accept"],
+        }
+    }))
+}
+
+pub fn reopen_blueprint(episode_id: &str) -> Result<(), String> {
+    invalidate_downstream(episode_id, "blueprint reopened")?;
+    let mut record = find_record("production_pipeline", &format!("prod_{episode_id}"))?
+        .ok_or_else(|| format!("episode {episode_id} has no production"))?;
+    record["status"] = json!("awaiting_blueprint");
+    record["state"]["workflow"] = json!({
+        "facts_approved": true,
+        "shots_approved": false,
+        "awaiting_review": "blueprint",
+        "stage": "blueprint",
+        "status": "awaiting_review",
+    });
+    if let Some(state) = record.get_mut("state").and_then(Value::as_object_mut) {
+        state.remove("blueprint_approval_hash");
+        state.remove("timeline_ref");
+        state.remove("render_asset_id");
+        state.insert("render_status".into(), json!("pending"));
+        state.insert("render_dirty".into(), json!(true));
+    }
+    write_record(episode_id, &record)?;
+    crate::library::stamp_pipeline_confirmation(episode_id, false)
+}
+
+fn invalidate_downstream(episode_id: &str, reason: &str) -> Result<(), String> {
+    for mut group in list_episode_records(episode_id, "shot_group")? {
+        if group.get("status").and_then(Value::as_str) == Some("superseded") {
+            continue;
+        }
+        group["status"] = json!("superseded");
+        if let Some(state) = group.get_mut("state").and_then(Value::as_object_mut) {
+            state.insert("superseded_reason".into(), json!(reason));
+            state.remove("guide_video_asset_ref");
+            state.remove("guide_video_duration_sec");
+            state.remove("guide_video_source_hash");
+            state.remove("guide_source_hash");
+            state.insert("guide_video_stale".into(), json!(false));
+            state.remove("take_refs");
+            state.remove("accepted_take_id");
+        }
+        write_record(episode_id, &group)?;
+    }
+    for mut take in list_episode_records(episode_id, "media_take")? {
+        if take.get("status").and_then(Value::as_str) == Some("superseded") {
+            continue;
+        }
+        take["status"] = json!("superseded");
+        write_record(episode_id, &take)?;
+    }
+    Ok(())
+}
+
+pub fn mark_awaiting_blueprint(episode_id: &str) -> Result<(), String> {
+    reopen_blueprint(episode_id)
+}
+
+#[allow(dead_code)]
+fn write_entity_voice(path: &std::path::Path, voice_id: &str) -> Result<(), String> {
+    let mut row = crate::library::read_json(path)?;
+    row["voice_id"] = json!(voice_id);
+    write_json(path, &row)
+}

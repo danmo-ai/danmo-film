@@ -80,6 +80,7 @@
         :episode-id="episodeId"
         :characters="characters"
         :scenes="scenes"
+        :scene-bindings="sceneBindings"
         :props-assets="propsAssets"
         :model-ref="groupModelRef"
         :output-size="outputSize"
@@ -122,6 +123,7 @@ const props = defineProps<{
   episodeId?: string;
   characters?: LongVideoCharacter[];
   scenes?: LongVideoScene[];
+  sceneBindings?: Record<string, { locationId: string; lookId?: string }>;
   propsAssets?: LongVideoProp[];
   generating?: boolean;
 }>();

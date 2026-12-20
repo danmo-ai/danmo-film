@@ -11,64 +11,19 @@
       <header class="lv-run-confirm__head">
         <span class="film-eyebrow">{{ $tt('video.filmRunConfirmKicker') }}</span>
         <h3>{{ title }}</h3>
-        <p>{{ $tt('video.filmRunInstructionHint') }}</p>
+        <p>{{ blueprintPreview ? $tt('video.filmRunBlueprintLead') : $tt('video.filmRunInstructionHint') }}</p>
       </header>
 
       <div class="lv-run-confirm__meta">
         <div class="lv-run-confirm__meta-item">
           <small>{{ $tt('video.filmRunModel') }}</small>
-          <strong :title="modelLabel">{{ modelLabel || $tt('video.filmRunModelDefault') }}</strong>
+          <strong :title="shownModel">{{ shownModel || $tt('video.filmRunModelDefault') }}</strong>
         </div>
         <div class="lv-run-confirm__meta-item">
-          <small>{{ $tt('video.filmRunBudget') }}</small>
-          <strong>{{ packet ? $tt('video.filmRunBudgetCount', { n: packet.policy.maxCalls }) : '…' }}</strong>
+          <small>{{ blueprintPreview ? $tt('video.filmRunSession') : $tt('video.filmRunBudget') }}</small>
+          <strong>{{ sessionLabel }}</strong>
         </div>
       </div>
-
-      <section
-        v-if="parseParameters"
-        class="lv-run-confirm__parameters"
-        :aria-label="$tt('video.longVideoScriptParseParams')"
-      >
-        <label>
-          <span>{{ $tt('video.longVideoTargetDuration') }}</span>
-          <DqSelect
-            :model-value="parseParameters.targetDurationSec"
-            size="sm"
-            :disabled="loading || running"
-            @update:model-value="onParseParameterChange('targetDurationSec', $event)"
-          >
-            <DqOption
-              v-for="sec in parseParameters.targetDurationOptions"
-              :key="sec"
-              :label="$tt('video.longVideoTargetDurationSec', { sec })"
-              :value="sec"
-            />
-          </DqSelect>
-        </label>
-        <label>
-          <span>{{ $tt('video.longVideoSegmentDuration') }}</span>
-          <DqSelect
-            :model-value="parseParameters.segmentDurationSec"
-            size="sm"
-            :disabled="loading || running"
-            @update:model-value="onParseParameterChange('segmentDurationSec', $event)"
-          >
-            <DqOption
-              v-for="sec in parseParameters.segmentDurationOptions"
-              :key="sec"
-              :label="$tt('video.longVideoSegmentDurationSec', { sec })"
-              :value="sec"
-            />
-          </DqSelect>
-        </label>
-        <span class="lv-run-confirm__estimate">
-          {{ $tt('video.longVideoChapterDurationEstimate', {
-            shots: parseParameters.estimatedShotCount,
-            sec: parseParameters.estimatedTotalDurationSec,
-          }) }}
-        </span>
-      </section>
 
       <div class="lv-run-confirm__body">
         <div v-if="warning" class="lv-run-confirm__warning" role="alert">{{ warning }}</div>
@@ -83,16 +38,35 @@
           <p>{{ error }}</p>
           <button type="button" @click="loadPreview">{{ $tt('video.filmRetry') }}</button>
         </div>
-        <details v-else-if="packet" class="lv-run-confirm__advanced">
-          <summary>
-            <span>{{ $tl('promptPreview') }}</span>
-            <small>{{ $tt('video.filmRunContextSize', { n: previewBlockCount, kb: totalKilobytes }) }}</small>
-          </summary>
-          <div class="lv-run-confirm__blocks">
+        <template v-else-if="packet">
+          <section v-if="blueprintPreview" class="lv-run-confirm__turns">
+            <p class="lv-run-confirm__lead">{{ $tt('video.filmRunBlueprintTurns') }}</p>
+            <ol>
+              <li v-for="turn in packet.turns" :key="turn.id">
+                <details class="lv-run-confirm__block">
+                  <summary>
+                    <span class="lv-run-confirm__turn-head">
+                      <span class="lv-run-confirm__block-label">{{ turnLabel(turn.id) }}</span>
+                      <span>{{ turn.skill }} · {{ turn.tools.filter((tool) => tool.startsWith('gate.') || tool.startsWith('compile.')).join(' · ') }}</span>
+                    </span>
+                    <small class="lv-run-confirm__block-meta">{{ formatBytes(turn.goal.length) }}</small>
+                  </summary>
+                  <div class="lv-run-confirm__prompt">
+                    <div class="lv-run-confirm__system">
+                      <small>{{ $tt('video.filmRunTurnUser') }}</small>
+                    </div>
+                    <pre>{{ turn.goal }}</pre>
+                  </div>
+                </details>
+              </li>
+            </ol>
+            <p v-if="packet.script" class="lv-run-confirm__script">
+              {{ $tt('video.filmRunScriptChars', { n: packet.script.chars }) }}
+            </p>
             <details
-              v-for="block in contextBlocks"
+              v-for="block in scriptBlocks"
               :key="block.id"
-              class="lv-run-confirm__block"
+              class="lv-run-confirm__block lv-run-confirm__script-block"
             >
               <summary>
                 <span class="lv-run-confirm__block-label">{{ block.label }}</span>
@@ -102,31 +76,56 @@
               </summary>
               <pre>{{ block.content || '—' }}</pre>
             </details>
+          </section>
 
-            <details
-              v-for="call in packet.calls || []"
-              :key="call.id"
-              class="lv-run-confirm__block"
-            >
-              <summary>
-                <span class="lv-run-confirm__block-label">{{ call.label }}</span>
-                <small class="lv-run-confirm__block-meta">{{ formatBytes(call.system.length + call.user.length) }}</small>
-              </summary>
-              <div class="lv-run-confirm__prompt">
-                <div class="lv-run-confirm__system">
-                  <small>{{ $tt('video.filmRunSystemPrompt') }}</small>
-                  <p>{{ call.system }}</p>
+          <details v-else class="lv-run-confirm__advanced">
+            <summary>
+              <span>{{ $tl('promptPreview') }}</span>
+              <small>{{ $tt('video.filmRunContextSize', { n: previewBlockCount, kb: totalKilobytes }) }}</small>
+            </summary>
+            <div class="lv-run-confirm__blocks">
+              <details
+                v-for="block in contextBlocks"
+                :key="block.id"
+                class="lv-run-confirm__block"
+              >
+                <summary>
+                  <span class="lv-run-confirm__block-label">{{ block.label }}</span>
+                  <small class="lv-run-confirm__block-meta">
+                    <template v-if="block.source">{{ block.source }} · </template>{{ formatBytes(block.bytes) }}
+                  </small>
+                </summary>
+                <pre>{{ block.content || '—' }}</pre>
+              </details>
+
+              <details
+                v-for="call in legacyCalls"
+                :key="call.id"
+                class="lv-run-confirm__block"
+              >
+                <summary>
+                  <span class="lv-run-confirm__block-label">{{ call.label }}</span>
+                  <small class="lv-run-confirm__block-meta">{{ formatBytes(call.system.length + call.user.length) }}</small>
+                </summary>
+                <div class="lv-run-confirm__prompt">
+                  <div class="lv-run-confirm__system">
+                    <small>{{ $tt('video.filmRunSystemPrompt') }}</small>
+                    <p>{{ call.system }}</p>
+                  </div>
+                  <pre>{{ call.user }}</pre>
                 </div>
-                <pre>{{ call.user }}</pre>
-              </div>
-            </details>
-          </div>
-        </details>
+              </details>
+            </div>
+          </details>
+        </template>
       </div>
 
       <div class="lv-run-confirm__foot">
-        <section class="lv-run-confirm__instruction">
+        <section v-if="showInstruction" class="lv-run-confirm__instruction">
           <label for="film-run-instruction">{{ $tt('video.filmRunInstruction') }}</label>
+          <p v-if="blueprintPreview" class="lv-run-confirm__instruction-hint">
+            {{ $tt('video.filmRunInstructionStoryOnlyHint') }}
+          </p>
           <textarea
             id="film-run-instruction"
             v-model="instruction"
@@ -136,7 +135,7 @@
             spellcheck="false"
           />
           <div v-if="instruction.trim()" class="lv-run-confirm__instruction-foot">
-            <span>{{ $tt('video.filmRunInstructionIncluded') }}</span>
+            <span>{{ blueprintPreview ? $tt('video.filmRunInstructionStoryOnly') : $tt('video.filmRunInstructionIncluded') }}</span>
             <button type="button" class="lv-run-confirm__refresh" :disabled="loading || running" @click="loadPreview">
               {{ $tt('video.filmRunRefreshPreview') }}
             </button>
@@ -144,7 +143,7 @@
         </section>
 
         <footer class="lv-run-confirm__actions">
-          <span>{{ packet ? $tt('video.filmRunBudgetCount', { n: packet.policy.maxCalls }) : $tt('video.filmRunBuildingPreview') }}</span>
+          <span>{{ sessionLabel }}</span>
           <DqButton type="text" :disabled="running" @click="emit('cancel')">{{ $tt('common.cancel') }}</DqButton>
           <DqButton type="primary" :loading="running" :disabled="loading || Boolean(error) || !packet" @click="confirmRun">
             {{ confirmLabel || $tt('video.filmRunConfirmAction') }}
@@ -156,10 +155,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { ScriptRunPreview } from '@/types';
-import type { ScriptParseRunParameters } from '@/stores/runConfirmation';
 import { api } from '@/utils/api';
 import { taskReviewLabel, type TaskReviewLabelKey } from './taskReviewLabels';
 
@@ -171,8 +169,8 @@ const props = withDefaults(defineProps<{
   lastError?: string;
   warning?: string;
   resumeStage?: string;
+  showInstruction?: boolean;
   running?: boolean;
-  parseParameters?: ScriptParseRunParameters;
   previewRequest?: (instruction: string) => Promise<ScriptRunPreview>;
   buildRequest: (instruction: string) => Record<string, unknown>;
 }>(), {
@@ -181,6 +179,7 @@ const props = withDefaults(defineProps<{
   lastError: '',
   warning: '',
   resumeStage: '',
+  showInstruction: false,
   running: false,
 });
 
@@ -200,19 +199,40 @@ function $tl(key: TaskReviewLabelKey): string {
   return taskReviewLabel(locale.value, key);
 }
 
+const blueprintPreview = computed(() => Boolean(packet.value?.turns?.length));
+const shownModel = computed(() => packet.value?.model || props.modelLabel || '');
 const contextBlocks = computed(() =>
   (packet.value?.blocks ?? []).filter((block) => block.id !== 'instructions'),
 );
-
-const previewBlockCount = computed(() =>
-  contextBlocks.value.length + (packet.value?.calls?.length ?? 0),
+const scriptBlocks = computed(() =>
+  contextBlocks.value.filter((block) => block.id === 'script'),
 );
-
+const legacyCalls = computed(() => (blueprintPreview.value ? [] : packet.value?.calls ?? []));
+const previewBlockCount = computed(() =>
+  contextBlocks.value.length + (packet.value?.turns?.length ?? 0) + legacyCalls.value.length,
+);
 const totalKilobytes = computed(() => {
   const bytes = contextBlocks.value.reduce((sum, block) => sum + block.bytes, 0)
-    + (packet.value?.calls ?? []).reduce((sum, call) => sum + call.system.length + call.user.length, 0);
+    + (packet.value?.turns ?? []).reduce((sum, turn) => sum + turn.goal.length, 0)
+    + legacyCalls.value.reduce((sum, call) => sum + call.system.length + call.user.length, 0);
   return (bytes / 1024).toFixed(1);
 });
+const sessionLabel = computed(() => {
+  if (!packet.value) return loading.value ? $tt('video.filmRunBuildingPreview') : '…';
+  if (blueprintPreview.value) {
+    return $tt('video.filmRunSessionCount', {
+      turns: packet.value.policy.turns ?? packet.value.turns?.length ?? 4,
+      steps: packet.value.policy.maxStepsPerTurn ?? 40,
+    });
+  }
+  return $tt('video.filmRunBudgetCount', { n: packet.value.policy.maxCalls });
+});
+
+function turnLabel(id: string): string {
+  const key = `video.filmRunTurn_${id}` as 'video.filmRunTurn_story';
+  const label = $tt(key);
+  return label === key ? id : label;
+}
 
 function formatBytes(bytes: number): string {
   return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
@@ -236,16 +256,9 @@ async function loadPreview() {
   }
 }
 
-function onParseParameterChange(field: 'targetDurationSec' | 'segmentDurationSec', value: number | string) {
-  const sec = Number(value);
-  if (!Number.isFinite(sec) || sec <= 0 || !props.parseParameters) return;
-  props.parseParameters.onChange({ [field]: sec });
-  void nextTick(loadPreview);
-}
-
 function confirmRun() {
   if (!packet.value || loading.value || error.value || props.running) return;
-  emit('confirm', instruction.value.trim());
+  emit('confirm', props.showInstruction ? instruction.value.trim() : '');
 }
 
 function onOpenChange(value: boolean) {
@@ -274,9 +287,7 @@ watch(() => props.open, (open) => {
   overflow: hidden;
 }
 
-.lv-run-confirm__head {
-  flex-shrink: 0;
-}
+.lv-run-confirm__head { flex-shrink: 0; }
 
 .lv-run-confirm__head h3 {
   margin: 7px 0 0;
@@ -287,7 +298,8 @@ watch(() => props.open, (open) => {
   color: var(--dq-label-primary);
 }
 
-.lv-run-confirm__head p {
+.lv-run-confirm__head p,
+.lv-run-confirm__lead {
   margin: 8px 0 0;
   color: var(--dq-label-secondary);
   font-size: var(--film-text-xs);
@@ -325,37 +337,6 @@ watch(() => props.open, (open) => {
   font-weight: 500;
 }
 
-.lv-run-confirm__parameters {
-  display: flex;
-  align-items: flex-end;
-  flex-wrap: wrap;
-  flex-shrink: 0;
-  gap: 12px 16px;
-  padding: 16px 0 0;
-}
-
-.lv-run-confirm__parameters > label {
-  display: flex;
-  flex: 0 1 180px;
-  flex-direction: column;
-  gap: 7px;
-  min-width: 140px;
-}
-
-.lv-run-confirm__parameters > label > span {
-  color: var(--dq-label-secondary);
-  font-size: var(--film-text-xs);
-  font-weight: 500;
-}
-
-.lv-run-confirm__estimate {
-  margin-left: auto;
-  padding-bottom: 8px;
-  color: var(--dq-label-tertiary);
-  font-size: var(--film-text-2xs);
-  white-space: nowrap;
-}
-
 .lv-run-confirm__body {
   display: flex;
   flex: 1 1 auto;
@@ -367,12 +348,48 @@ watch(() => props.open, (open) => {
   margin-top: 16px;
 }
 
-.lv-run-confirm__ctx-label {
-  display: block;
+.lv-run-confirm__turns ol {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lv-run-confirm__turns li {
+  min-width: 0;
+}
+
+.lv-run-confirm__turn-head {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lv-run-confirm__turns .lv-run-confirm__block-label {
+  color: var(--dq-label-primary);
+}
+
+.lv-run-confirm__turn-head span:last-child,
+.lv-run-confirm__script {
   color: var(--dq-label-tertiary);
   font-size: var(--film-text-2xs);
-  font-weight: 600;
+  font-weight: 400;
 }
+
+.lv-run-confirm__script { margin: 10px 0 0; }
+
+.lv-run-confirm__script-block { margin-top: 8px; }
+
+.lv-run-confirm__turns .lv-run-confirm__block summary::before {
+  content: '›';
+  color: var(--dq-label-tertiary);
+  font-size: var(--film-text-lg);
+  transition: transform .15s;
+}
+
+.lv-run-confirm__turns .lv-run-confirm__block[open] summary::before { transform: rotate(90deg); }
 
 .lv-run-confirm__warning {
   padding: 10px 12px;
@@ -478,9 +495,7 @@ watch(() => props.open, (open) => {
   list-style: none;
 }
 
-.lv-run-confirm__block summary::-webkit-details-marker {
-  display: none;
-}
+.lv-run-confirm__block summary::-webkit-details-marker { display: none; }
 
 .lv-run-confirm__block-label {
   font-size: var(--film-text-xs);
@@ -563,6 +578,13 @@ watch(() => props.open, (open) => {
   font-weight: 500;
 }
 
+.lv-run-confirm__instruction-hint {
+  margin: -2px 0 8px;
+  color: var(--dq-label-tertiary);
+  font-size: var(--film-text-2xs);
+  line-height: 1.55;
+}
+
 .lv-run-confirm__instruction textarea {
   width: 100%;
   min-height: 68px;
@@ -622,7 +644,6 @@ watch(() => props.open, (open) => {
 }
 
 @media (max-width: 620px) {
-  .lv-run-confirm__estimate { margin-left: 0; }
   .lv-run-confirm__meta { gap: 16px; }
   .lv-run-confirm__actions > span { display: none; }
 }

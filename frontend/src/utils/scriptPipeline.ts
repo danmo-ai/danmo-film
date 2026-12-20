@@ -19,14 +19,8 @@ export function pipelineAwaitingBlueprint(pipe: ScriptPipeline | null | undefine
   return pipe?.workflow?.awaiting_review === 'blueprint';
 }
 
-export function pipelineHasBlockers(pipe: ScriptPipeline | null | undefined): boolean {
-  const issues = [
-    ...(pipe?.rule_findings ?? []),
-    ...(pipe?.continuity_report?.issues ?? []),
-    ...(pipe?.audit_report?.issues ?? []),
-    ...(pipe?.story_review?.issues ?? []),
-  ];
-  return issues.some((i) => i.severity === 'blocker' && i.status !== 'resolved' && i.status !== 'accepted');
+export function pipelineHasBlockers(_pipe: ScriptPipeline | null | undefined): boolean {
+  return false;
 }
 
 /** Summary-only chapter_analysis fields derived from pipeline (no nested pipeline copy). */
@@ -86,13 +80,6 @@ export function isRerunnableStage(stage: string): boolean {
  * (backend invalidateDownstreamFrom re-opens awaiting_review=blueprint). */
 export function rerunClearsBlueprintApproval(stage: string): boolean {
   return isRerunnableStage(stage);
-}
-
-export function pipelineAuditFresh(pipe: ScriptPipeline | null | undefined): boolean {
-  return Boolean(
-    pipe?.audit_report?.source_version_id
-    && pipe.audit_report.source_version_id === pipe.version_id,
-  );
 }
 
 export function findingAutoRepairable(fieldPath?: string | null): boolean {

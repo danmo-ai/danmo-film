@@ -30,6 +30,11 @@ const routes: RouteRecordRaw[] = [
     ],
   },
   {
+    path: '/worlds',
+    name: 'previz_worlds',
+    component: () => import('@/views/PrevizWorldsView.vue'),
+  },
+  {
     path: '/model-logs',
     name: 'model_logs',
     component: () => import('@/views/ModelLogsView.vue'),

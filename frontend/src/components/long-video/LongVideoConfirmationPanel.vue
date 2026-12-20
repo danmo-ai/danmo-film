@@ -25,14 +25,11 @@
       :item="reviewItem"
       :busy="actionBusy || executionBusy"
       :approving="actionBusy"
-      :saving-ending="endingSaveBusy"
       @close="reviewItem = null"
       @approve-blueprint="onApproveBlueprint"
       @resume="onResume"
-      @repair="onRepair"
       @reject="rejectReview"
       @open-episode="emit('open-episode', $event)"
-      @update-episode-exit="onUpdateEpisodeExit"
     />
   </section>
 </template>
@@ -49,12 +46,11 @@ import { useRunConfirmationStore } from '@/stores/runConfirmation';
 import { buildSeriesRosterForParse } from '@/utils/longVideoParseRoster';
 import { continuityBridgeForParse } from '@/utils/longVideoTimeline';
 import { buildWorkspaceSnapshot, resolveScriptText } from '@/utils/longVideoEpisode';
-import { chapterAnalysisFromPipeline, resumeStageFromPipeline } from '@/utils/scriptPipeline';
+import { chapterAnalysisFromPipeline } from '@/utils/scriptPipeline';
 import { isScriptParseError } from '@/utils/scriptParseError';
 import LongVideoTaskConfirmCard from './LongVideoTaskConfirmCard.vue';
 import LongVideoTaskReviewDialog from './LongVideoTaskReviewDialog.vue';
 import type {
-  EpisodeExitState,
   LongVideoEpisodeState,
   LongVideoSeriesDetail,
   LongVideoSeriesEpisodeSummary,
@@ -75,7 +71,6 @@ const runConfirmation = useRunConfirmationStore();
 const loading = ref(false);
 const actionBusy = ref(false);
 const executionBusy = ref(false);
-const endingSaveBusy = ref(false);
 const reviewItem = ref<FilmTaskItem | null>(null);
 const items = ref<FilmTaskItem[]>([]);
 const episodeStates = ref<Record<string, LongVideoEpisodeState>>({});
@@ -144,7 +139,6 @@ function buildProcessBody(
     script_text: resolveScriptText(state),
     title: state.chapter_title || state.title,
     locale: item.pipeline?.locale || 'zh',
-    model: props.seriesDetail?.state.script_parse_llm_model || undefined,
     long_video_episode_id: item.episodeId,
     existing_pipeline: rerun?.stage ? item.pipeline : undefined,
     existing_roster: buildSeriesRosterForParse(
@@ -154,9 +148,6 @@ function buildProcessBody(
       snapshot?.scenes ?? state.scenes ?? [],
     ),
     continuity_bridge: continuityBridgeForParse(state),
-    target_duration_sec: state.target_duration_sec ?? 60,
-    segment_duration_sec: state.segment_duration_sec ?? 5,
-    max_clip_sec: 15,
     rerun_stage: rerun?.stage,
     only_scene_ids: rerun?.sceneIds ?? (rerun?.sceneId ? [rerun.sceneId] : undefined),
     only_shot_ids: rerun?.shotId ? [rerun.shotId] : undefined,
@@ -174,23 +165,11 @@ function openProcessConfirmation(
       ? $tt('video.filmRunRerunTitle', { stage })
       : $tt('video.filmRunParseTitle'),
     confirmLabel: rerun ? $tt('video.filmRunRetryAction') : $tt('video.filmRunConfirmAction'),
-    modelLabel: props.seriesDetail?.state.script_parse_llm_model || '',
+    modelLabel: '',
     lastError: item.pipeline?.workflow.error || '',
     resumeStage: stage,
+    showInstruction: true,
     running: () => executionBusy.value,
-    parseParameters: rerun?.stage === 'direction_scenes' ? {
-      targetDurationSec: item.episodeState?.target_duration_sec ?? 60,
-      segmentDurationSec: item.episodeState?.segment_duration_sec ?? 5,
-      targetDurationOptions: [8, 12, 30, 60, 90, 120],
-      segmentDurationOptions: [5, 8, 10, 12, 15],
-      estimatedShotCount: Math.max(1, Math.ceil((item.episodeState?.target_duration_sec ?? 60) / (item.episodeState?.segment_duration_sec ?? 5))),
-      estimatedTotalDurationSec: item.episodeState?.target_duration_sec ?? 60,
-      onChange: (patch) => {
-        const next = { ...item.episodeState!, ...patch };
-        item = { ...item, episodeState: next };
-        episodeStates.value = { ...episodeStates.value, [item.episodeId]: next };
-      },
-    } : undefined,
     previewRequest: (instruction) => api.gen.scriptParsePreview(buildProcessBody(item, instruction, rerun) as never),
     buildRequest: (instruction) => buildProcessBody(item, instruction, rerun),
     confirm: async (instruction) => {
@@ -251,39 +230,15 @@ async function executeProcess(item: FilmTaskItem, body: Record<string, unknown>)
 }
 
 /** The single human checkpoint: approve the reviewed blueprint. */
-async function onApproveBlueprint(item: FilmTaskItem, exit: EpisodeExitState) {
-  if (actionBusy.value || executionBusy.value || endingSaveBusy.value) return;
+async function onApproveBlueprint(item: FilmTaskItem) {
+  if (actionBusy.value || executionBusy.value) return;
   actionBusy.value = true;
   try {
-    if (!(await persistEpisodeExit(item, exit))) return;
     await api.production.blueprintReview(item.episodeId);
     await api.production.approveBlueprint(item.episodeId, { approved_by: 'series_review' });
     const result = await api.gen.scriptParseGetPipeline(item.episodeId);
     if (!result.episode_state) throw new Error('authoritative approved episode projection missing');
     episodeStates.value = { ...episodeStates.value, [item.episodeId]: result.episode_state };
-    const approvedExit = result.script_pipeline.episode_exit;
-    const state = item.episodeState;
-    if (approvedExit && state && props.seriesDetail) {
-      const sourceID = state.continuity_bridge?.previous_episode_id;
-      const sourceExit = sourceID
-        ? props.seriesDetail.state.episode_continuity?.[sourceID]?.exit_state?.ending_summary
-          ?? props.seriesDetail.state.episode_continuity?.[sourceID]?.prev_summary
-        : undefined;
-      await api.longVideo.updateSeries(props.seriesId, {
-        title: props.seriesDetail.title,
-        state: {
-          ...props.seriesDetail.state,
-          episode_continuity: {
-            ...(props.seriesDetail.state.episode_continuity ?? {}),
-            [item.episodeId]: {
-              prev_summary: sourceExit ?? state.continuity_bridge?.previous_ending_summary ?? state.opening_from_prev ?? '',
-              ending_summary: approvedExit.ending_summary,
-              exit_state: approvedExit,
-            },
-          },
-        },
-      });
-    }
     reviewItem.value = null;
     toast.success('剧本制作方案已确认 / Production blueprint approved');
     emit('changed');
@@ -295,22 +250,14 @@ async function onApproveBlueprint(item: FilmTaskItem, exit: EpisodeExitState) {
   }
 }
 
-/** A failed parse has no blueprint to approve yet: resume from its saved checkpoint. */
+/** A failed parse reruns the full blueprint session. */
 function onResume(item: FilmTaskItem) {
   if (item.kind !== 'review' || !item.pipeline) return;
-  const stage = resumeStageFromPipeline(item.pipeline) || 'story_scenes';
   reviewItem.value = null;
-  openProcessConfirmation(item, { stage });
+  openProcessConfirmation(item);
 }
 
-function onRepair(item: FilmTaskItem) {
-  if (item.kind !== 'review' || !item.pipeline) return;
-  const sceneId = item.pipeline.rule_findings?.find((finding) => finding.severity === 'blocker' && finding.status === 'open')?.scene_id;
-  reviewItem.value = null;
-  openProcessConfirmation(item, { stage: 'story_scenes', sceneId });
-}
-
-/** Reject = send the blueprint back for a full re-run (story → direction → review). */
+/** Reject reruns the full blueprint session: story, story review, direction, direction review. */
 async function rejectReview(item: FilmTaskItem) {
   if (!item.pipeline || actionBusy.value || executionBusy.value) return;
   try {
@@ -319,42 +266,7 @@ async function rejectReview(item: FilmTaskItem) {
     return;
   }
   reviewItem.value = null;
-  openProcessConfirmation(item, { stage: 'story_scenes' });
-}
-
-async function persistEpisodeExit(item: FilmTaskItem, exit: EpisodeExitState): Promise<FilmTaskItem | null> {
-  if (!item.episodeState || !item.pipeline) return null;
-  const next = {
-    ...item.episodeState,
-    episode_exit: exit,
-    script_pipeline: { ...item.pipeline, episode_exit: exit },
-  };
-  await api.longVideo.updateEpisode(item.episodeId, { state: next });
-  episodeStates.value = { ...episodeStates.value, [item.episodeId]: next };
-  const updated = { ...item, episodeState: next, pipeline: next.script_pipeline };
-  if (reviewItem.value?.id === item.id) reviewItem.value = updated;
-  return updated;
-}
-
-async function onUpdateEpisodeExit(item: FilmTaskItem, exit: EpisodeExitState) {
-  if (endingSaveBusy.value || actionBusy.value) return;
-  endingSaveBusy.value = true;
-  try {
-    if (await persistEpisodeExit(item, exit)) {
-      if (reviewItem.value?.id === item.id) {
-        reviewItem.value = {
-          ...reviewItem.value,
-          episodeState: episodeStates.value[item.episodeId],
-          pipeline: episodeStates.value[item.episodeId]?.script_pipeline,
-        };
-      }
-      emit('changed');
-    }
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : String(error));
-  } finally {
-    endingSaveBusy.value = false;
-  }
+  openProcessConfirmation(item);
 }
 
 watch(

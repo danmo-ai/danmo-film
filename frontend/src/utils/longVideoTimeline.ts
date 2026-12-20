@@ -148,9 +148,7 @@ export function recordGenerationAttempt(
 export function approvedEpisodeExit(
   episode: Pick<LongVideoEpisodeState, 'script_pipeline'>,
 ): EpisodeExitState | undefined {
-  return episode.script_pipeline?.workflow?.status === 'completed'
-    ? episode.script_pipeline.episode_exit
-    : undefined;
+  return undefined;
 }
 
 export function continuityBridgeForParse(

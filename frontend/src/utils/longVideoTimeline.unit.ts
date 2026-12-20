@@ -99,9 +99,7 @@ const approved = continuityBridgeFromPreviousEpisode({
     },
   },
 });
-assert(approved.opening_from_prev === '苏把刀丢进江里', 'approved summary is inherited');
-assert(approved.continuity_bridge?.previous_episode_id === 'ep1', 'source episode id is retained');
-assert(approved.continuity_bridge?.exit_state.character_look_ids?.c1 === 'look-b', 'look binding is inherited');
-assert(approved.continuity_bridge?.exit_state.prop_holder_ids?.knife === 'c1', 'prop holder is inherited');
+assert(approved.opening_from_prev === '', 'pipeline episode exit is not read');
+assert(approved.continuity_bridge === undefined, 'pipeline episode exit does not create a bridge');
 
 console.log('longVideoTimeline.unit: ok');

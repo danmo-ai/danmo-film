@@ -49,6 +49,9 @@
           :audio-model-options="audioModelOptions"
           :script-parse-llm-model="seriesState.script_parse_llm_model ?? ''"
           :script-parse-llm-model-options="scriptParseLlmModelOptions"
+          :world-id="seriesState.world_id ?? ''"
+          :world-options="previzWorldOptions"
+          :world-hint="previzWorldHint"
           :episode-id="seriesId"
           @update:title="seriesTitle = $event"
           @update:keyframe-model="patchSeriesField('keyframe_model', $event)"
@@ -58,6 +61,7 @@
           @update:visual-style-id="onVisualStyleId"
           @update:style-anchor="patchSeriesField('style_anchor', $event)"
           @update:script-parse-llm-model="patchSeriesField('script_parse_llm_model', $event)"
+          @update:world-id="patchSeriesField('world_id', $event)"
         />
         </div>
       </div>
@@ -287,7 +291,7 @@
       :warning="runConfirmation.pending?.warning || ''"
       :resume-stage="runConfirmation.pending?.resumeStage || ''"
       :running="Boolean(runConfirmation.pending?.running?.())"
-      :parse-parameters="runConfirmation.pending?.parseParameters"
+      :show-instruction="Boolean(runConfirmation.pending?.showInstruction)"
       :preview-request="runConfirmation.pending!.previewRequest"
       :build-request="runConfirmation.pending!.buildRequest"
       @confirm="onEpisodeRunConfirm"
@@ -327,6 +331,7 @@ import type {
   LongVideoSeriesDetail,
   LongVideoSeriesEpisodeSummary,
   LongVideoSeriesState,
+  PrevizWorldSummary,
 } from '@/types';
 import {
   defaultSeason,
@@ -538,6 +543,8 @@ watch(
   { immediate: true },
 );
 const scriptParseLlmModelOptions = ref<Array<{ value: string; label: string }>>([]);
+/** Shared read-only previz worlds; the bound one is written into series state. */
+const previzWorlds = ref<PrevizWorldSummary[]>([]);
 /** Series settings own the audio default; an unset value uses the first enabled audio model. */
 const visualStyles = ref<VisualStyle[]>([]);
 const visualStyleOptions = computed(() => visualStyles.value.map((style) => ({
@@ -563,6 +570,50 @@ async function loadVisualStyles() {
     visualStyles.value = [];
   }
 }
+
+async function loadPrevizWorlds() {
+  try {
+    previzWorlds.value = await api.longVideo.listPrevizWorlds();
+  } catch {
+    // Older servers have no world library; the settings row then stays empty.
+    previzWorlds.value = [];
+  }
+}
+
+function previzWorldStatusLabel(status: PrevizWorldSummary['status']) {
+  switch (status) {
+    case 'ready': return $tt('video.longVideoPrevizWorldReady');
+    case 'pending': return $tt('video.longVideoPrevizWorldPending');
+    case 'invalid': return $tt('video.longVideoPrevizWorldInvalid');
+    case 'stale': return $tt('video.longVideoPrevizWorldStale');
+    default: return status;
+  }
+}
+
+/**
+ * Ready and not-yet-built worlds are offered (an operator may bind first and let
+ * the white-model Agent build inside it); invalid/stale ones are not, and the
+ * currently bound world always stays visible even if it drifted.
+ */
+const previzWorldOptions = computed(() => previzWorlds.value
+  .filter((world) => world.status === 'ready' || world.status === 'pending'
+    || world.world_id === seriesState.value.world_id)
+  .map((world) => ({
+    value: world.world_id,
+    label: world.status === 'ready'
+      ? world.world_id
+      : `${world.world_id} · ${previzWorldStatusLabel(world.status)}`,
+  })));
+
+const previzWorldHint = computed(() => {
+  const worldId = String(seriesState.value.world_id || '').trim();
+  if (!worldId) {
+    return previzWorlds.value.length ? '' : $tt('video.longVideoPrevizWorldNone');
+  }
+  const world = previzWorlds.value.find((row) => row.world_id === worldId);
+  if (!world) return $tt('video.longVideoPrevizWorldMissing');
+  return previzWorldStatusLabel(world.status);
+});
 
 const defaultAudioModel = computed(() => {
   const saved = String(seriesState.value.audio_model || '').trim();
@@ -1438,7 +1489,7 @@ watch(() => route.query.tab, (tab) => {
 
 onMounted(async () => {
   await Promise.all([loadRegistry(), loadVisualStyles()]);
-  await Promise.all([load(), loadScriptParseLlmModels()]);
+  await Promise.all([load(), loadScriptParseLlmModels(), loadPrevizWorlds()]);
 });
 </script>
 

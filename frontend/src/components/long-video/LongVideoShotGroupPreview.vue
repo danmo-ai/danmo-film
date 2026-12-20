@@ -90,8 +90,8 @@
 
       <section class="lv-shot-group-preview__section">
         <header class="lv-shot-group-preview__section-head">
-          <h4>{{ zh ? '组引用' : 'Group references' }}</h4>
-          <span>{{ castRows.length }} {{ zh ? '角色' : 'cast' }} · {{ sceneRow ? 1 : 0 }} {{ zh ? '场景' : 'scene' }} · {{ propRows.length }} {{ zh ? '道具' : 'props' }}</span>
+          <h4>{{ zh ? '白模参考' : 'Blockout reference' }}</h4>
+          <span>{{ guideAssetId ? (zh ? '已绑定 1 条' : '1 clip bound') : (zh ? '未绑定' : 'Not bound') }}</span>
         </header>
         <input ref="guideInput" type="file" accept="video/*" class="lv-shot-group-preview__file" @change="onGuideSelected" />
         <div class="lv-ref-entities">
@@ -102,12 +102,34 @@
             </div>
             <div class="lv-ref-copy">
               <strong>{{ zh ? '白模参考视频' : 'Blockout reference video' }}</strong>
-              <span>{{ guideAssetId ? (zh ? '运动 / 站位 / 节奏引导' : 'Motion / blocking / pacing guide') : (zh ? '复制白模提示词生成后，在这里上传视频' : 'Render from the white-model prompt, then upload the clip here') }}</span>
+              <span>{{ guideAssetId ? (zh ? '运动 / 站位 / 节奏引导' : 'Motion / blocking / pacing guide') : (zh ? '生成白模，或上传已有视频' : 'Render a blockout, or upload an existing clip') }}</span>
             </div>
+            <DqButton size="sm" type="text" :loading="guideBusy" @click="onGeneratePreviz">
+              {{ zh ? '生成白模' : 'Render blockout' }}
+            </DqButton>
             <DqButton size="sm" type="text" :loading="guideBusy" @click="guideInput?.click()">
-              {{ guideAssetId ? (zh ? '更换' : 'Replace') : (zh ? '导入' : 'Import') }}
+              {{ guideAssetId ? (zh ? '更换' : 'Replace') : (zh ? '绑定' : 'Bind') }}
+            </DqButton>
+            <DqButton v-if="guideAssetId" size="sm" type="text" :loading="guideBusy" @click="onGuideRemove">
+              {{ zh ? '删除' : 'Remove' }}
             </DqButton>
           </article>
+          <div v-if="guideAssetId" class="lv-guide-preview">
+            <video :src="previewURL(guideAssetId)" controls playsinline preload="metadata"></video>
+          </div>
+        </div>
+        <p v-if="guideStale" class="lv-shot-group-preview__error">
+          {{ zh ? '这条白模来自上一版剪辑，与当前镜头组不一致，请重新渲染并更换绑定。' : 'This blockout was rendered from an earlier cut. Re-render and replace it before using it as a guide.' }}
+        </p>
+        <p v-if="guideError" class="lv-shot-group-preview__error">{{ guideError }}</p>
+      </section>
+
+      <section class="lv-shot-group-preview__section">
+        <header class="lv-shot-group-preview__section-head">
+          <h4>{{ zh ? '组引用' : 'Group references' }}</h4>
+          <span>{{ castRows.length }} {{ zh ? '角色' : 'cast' }} · {{ sceneRow ? 1 : 0 }} {{ zh ? '场景' : 'scene' }} · {{ propRows.length }} {{ zh ? '道具' : 'props' }}</span>
+        </header>
+        <div class="lv-ref-entities">
           <article v-for="row in castRows" :key="row.key" class="lv-ref-entity">
             <div class="lv-ref-thumb"><img v-if="row.assetId" :src="thumbURL(row.assetId)" alt="" loading="lazy" /></div>
             <div class="lv-ref-copy">
@@ -134,36 +156,37 @@
             <span class="lv-ref-lock" :class="{ 'is-text': !row.assetId }">{{ refBadge(row.assetId) }}</span>
           </article>
         </div>
-        <p v-if="guideError" class="lv-shot-group-preview__error">{{ guideError }}</p>
       </section>
 
       <section class="lv-shot-group-preview__section">
         <header class="lv-shot-group-preview__section-head">
-          <h4>{{ zh ? '镜头列表' : 'Shots' }}</h4>
-          <span>{{ (preview.shot_specs ?? []).length }} {{ zh ? '个镜头' : 'shots' }}</span>
+          <h4>{{ zh ? '镜头产物' : 'Shot artifacts' }}</h4>
+          <span>{{ artifactShots.length }} {{ zh ? '个镜头' : 'shots' }}</span>
         </header>
         <div class="lv-shot-specs">
           <article
-            v-for="(spec, index) in (preview.shot_specs ?? [])"
-            :key="spec.shot_ref"
+            v-for="(shot, index) in artifactShots"
+            :key="shotIdOf(shot, index)"
             class="lv-shot-spec-card"
-            :class="{ 'is-focused': shotForSpec(index)?.id === focusedShotId }"
-            :data-shot-id="shotForSpec(index)?.id || undefined"
+            :class="{ 'is-focused': shotIdOf(shot, index) === focusedShotId }"
+            :data-shot-id="shotIdOf(shot, index) || undefined"
           >
             <header>
               <strong>
-                {{ zh ? '镜头' : 'Shot' }} {{ index + 1 }}
-                <em class="lv-shot-function">{{ shotFunctionLabel(shotForSpec(index)?.shot_function) }}</em>
+                {{ shotIdOf(shot, index) }}
+                <em class="lv-shot-function">{{ shotFunctionLabel(String(shot.shot_function || '')) }}</em>
               </strong>
-              <span>{{ spec.start_sec.toFixed(1) }}–{{ spec.end_sec.toFixed(1) }}s · {{ spec.framing }} · {{ spec.camera }}</span>
+              <span>{{ shotMeta(shot, index) }}</span>
               <DqButton v-if="shotForSpec(index)" size="sm" type="text" @click="startEdit(shotForSpec(index)!.id)">
                 {{ zh ? '编辑镜头' : 'Edit shot' }}
               </DqButton>
             </header>
-            <p>{{ spec.action }}</p>
-            <p v-for="line in spec.dialogue" :key="line.occurrence_id || line.text" class="lv-shot-dialogue">
-              <strong>{{ line.speaker_name || line.speaker_ref }}</strong>：{{ line.text }}
-            </p>
+            <LongVideoArtifactFields
+              :title="zh ? '镜头文件' : 'Shot file'"
+              :path="shotPath(shot, index)"
+              :value="shot"
+              :keys="shotFieldKeys"
+            />
             <LongVideoShotExecutionForm
               v-if="shotForSpec(index) && editingShotId === shotForSpec(index)!.id && episodeId"
               :shot="shotForSpec(index)!"
@@ -239,36 +262,52 @@
     <p v-else class="lv-shot-group-preview__empty">{{ $tt('video.longVideoOmniGroupPending') }}</p>
 
     <section v-if="preview" class="lv-shot-group-preview__section lv-shot-group-preview__final">
-      <header class="lv-shot-group-preview__section-head">
-        <h4>{{ zh ? '最终提示词' : 'Final prompt' }}</h4>
-        <DqButton size="sm" type="text" @click="copyPrompt">{{ copiedPrompt ? (zh ? '已复制' : 'Copied') : (zh ? '复制' : 'Copy') }}</DqButton>
-      </header>
-      <div class="lv-prompt-tabs" role="tablist">
+      <div class="lv-prompt-nav">
+        <div class="lv-prompt-tabs" role="tablist" :aria-label="zh ? '提示词类型' : 'Prompt type'">
         <button
+          id="lv-prompt-tab-video"
           type="button"
           role="tab"
           class="lv-prompt-tab"
           :class="{ 'is-active': activePromptTab === 'video' }"
           :aria-selected="activePromptTab === 'video'"
-          @click="activePromptTab = 'video'"
+          aria-controls="lv-final-prompt"
+          @click="selectPromptTab('video')"
         >{{ zh ? '视频生成提示词' : 'Video generation prompt' }}</button>
         <button
+          id="lv-prompt-tab-previz"
           type="button"
           role="tab"
           class="lv-prompt-tab"
           :class="{ 'is-active': activePromptTab === 'previz' }"
           :aria-selected="activePromptTab === 'previz'"
-          @click="activePromptTab = 'previz'"
+          aria-controls="lv-final-prompt"
+          @click="selectPromptTab('previz')"
         >{{ zh ? '白模预演提示词' : 'White-model previz prompt' }}</button>
+        </div>
+        <DqButton
+          class="lv-prompt-copy"
+          size="sm"
+          type="text"
+          :disabled="activePromptTab === 'previz' && previzHandoffLoading"
+          @click="copyPrompt"
+        >{{ copiedPrompt ? (zh ? '已复制' : 'Copied') : (zh ? '复制' : 'Copy') }}</DqButton>
       </div>
       <p class="lv-prompt-hint">
         {{ activePromptTab === 'video'
           ? (zh ? '视频模型实际收到的文本提示词。' : 'The text prompt sent to the video model.')
           : (zh
-            ? '复制给专业 3D / AI Agent 制作白模预演视频；完成后把视频上传到上方“白模参考视频”。'
-            : 'Copy this to a professional 3D / AI agent to render the blockout, then upload the clip as the blockout reference video.') }}
+            ? '本组白模说明。点击「生成白模」后由 Film 提交内嵌 film-previz。'
+            : 'Blockout notes for this group. Render blockout submits the embedded film-previz skill.') }}
       </p>
-      <pre class="lv-final-prompt">{{ activePromptText }}</pre>
+      <p v-if="activePromptTab === 'previz' && previzHandoffLoading" class="lv-prompt-hint">{{ zh ? '正在读取只读交接路径…' : 'Loading read-only handoff paths…' }}</p>
+      <p v-if="activePromptTab === 'previz' && previzHandoffError" class="lv-shot-group-preview__error">{{ previzHandoffError }}</p>
+      <pre
+        id="lv-final-prompt"
+        class="lv-final-prompt"
+        role="tabpanel"
+        :aria-labelledby="activePromptTab === 'previz' ? 'lv-prompt-tab-previz' : 'lv-prompt-tab-video'"
+      >{{ activePromptText }}</pre>
     </section>
   </section>
 </template>
@@ -277,10 +316,11 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '@/utils/api';
-import { toast } from '@/utils/feedback';
+import { confirm, toast } from '@/utils/feedback';
 import LongVideoShotExecutionForm from './LongVideoShotExecutionForm.vue';
-import type { GroupMediaBoard, MediaGroupPreview } from '@/utils/omniRequestCompile';
-import type { LongVideoCharacter, LongVideoProp, LongVideoScene, LongVideoShotState, MediaReviewResult } from '@/types';
+import LongVideoArtifactFields from './LongVideoArtifactFields.vue';
+import type { GroupMediaBoard, MediaGroupPreview, PrevizHandoff, PrevizHandoffGroup } from '@/utils/omniRequestCompile';
+import type { LongVideoCharacter, LongVideoProp, LongVideoScene, LongVideoShotState, MediaReviewResult, ScriptShotListItem } from '@/types';
 import { identityFrontAssetId } from '@/utils/longVideoEpisode';
 
 const props = defineProps<{
@@ -297,6 +337,8 @@ const props = defineProps<{
   outputSize?: string;
   characters?: LongVideoCharacter[];
   scenes?: LongVideoScene[];
+  /** Scene id to location binding from the scene breakdown. */
+  sceneBindings?: Record<string, { locationId: string; lookId?: string }>;
   propsAssets?: LongVideoProp[];
   focusedShotId?: string;
 }>();
@@ -317,23 +359,128 @@ const guideInput = ref<HTMLInputElement | null>(null);
 const guideAssetId = ref(props.preview?.guide_video_asset_ref ?? '');
 const guideBusy = ref(false);
 const guideError = ref('');
+// The handoff flags a clip rendered from another cut; bind/unbind stays manual.
+const guideStale = computed(() => {
+  const group = previzHandoff.value?.groups?.find((g) => g.group_id === props.preview?.group_id);
+  return group?.guide_video_stale === true;
+});
 const activePromptTab = ref<'video' | 'previz'>('video');
+const previzHandoff = ref<PrevizHandoff | null>(null);
+const previzHandoffLoading = ref(false);
+const previzHandoffError = ref('');
+let previzHandoffRequest = 0;
+const previzHandoffGroup = computed(() =>
+  previzHandoff.value?.groups.find((group) => group.group_id === props.preview?.group_id),
+);
+const previzAgentBrief = computed(() => {
+  const prompt = props.preview?.previz_prompt ?? '';
+  const handoff = previzHandoff.value;
+  const group = previzHandoffGroup.value;
+  if (!handoff || !group) return prompt;
+  const relativeDir = `shots/${group.group_id}`;
+  const lines = [
+    prompt.trim(),
+    '',
+    zh.value ? '## 白模预演' : '## White-model previz',
+    '- skill: film-previz',
+    `- handoff: ${handoff.contract_version}`,
+    `- episode_id: ${handoff.episode_id}`,
+    `- group_id: ${group.group_id}`,
+    `- output: ${handoff.output_size || (zh.value ? '按分镜画幅' : 'storyboard aspect')} @ ${handoff.fps}fps, ${group.duration_frames} frames`,
+  ];
+  lines.push(handoff.world ? `- world_id: ${handoff.world.world_id}` : '- world: none (build from SceneSpace)');
+  lines.push(
+    `- previz_dir: ${handoff.previz_dir}`,
+    `- shot_config: ${relativeDir}/shot_config.json`,
+    `- output_video: ${relativeDir}/${group.group_id}.mp4`,
+    '',
+    zh.value
+      ? '点击「生成白模」后，Film 提交内嵌 film-previz。prepare、渲染、复核和绑定由 Film 完成。'
+      : 'Render blockout submits the embedded film-previz skill. Film prepares, renders, rechecks, and binds the guide.',
+  );
+  return lines.join('\n');
+});
 const activePromptText = computed(() =>
   activePromptTab.value === 'previz'
-    ? (props.preview?.previz_prompt ?? '')
+    ? previzAgentBrief.value
     : (props.preview?.scene_prompt ?? ''),
 );
+
+function selectPromptTab(tab: 'video' | 'previz') {
+  activePromptTab.value = tab;
+  copiedPrompt.value = false;
+  if (tab === 'previz') void loadPrevizHandoff();
+}
+
+async function loadPrevizHandoff(): Promise<PrevizHandoffGroup | undefined> {
+  if (!props.episodeId || !props.preview?.group_id) return undefined;
+  if (previzHandoffGroup.value) return previzHandoffGroup.value;
+  const request = ++previzHandoffRequest;
+  const groupID = props.preview.group_id;
+  previzHandoffLoading.value = true;
+  previzHandoffError.value = '';
+  try {
+    const handoff = await api.production.previzHandoff(props.episodeId, {
+      model_profile: props.modelRef || undefined,
+      output_size: props.outputSize || undefined,
+    });
+    if (request !== previzHandoffRequest || groupID !== props.preview?.group_id) return undefined;
+    previzHandoff.value = handoff;
+    const group = handoff.groups.find((item) => item.group_id === groupID);
+    if (!group) {
+      previzHandoffError.value = zh.value ? '交接包中找不到当前镜头组' : 'The current shot group is missing from the handoff';
+    }
+    return group;
+  } catch (error) {
+    if (request === previzHandoffRequest) {
+      previzHandoffError.value = error instanceof Error ? error.message : String(error);
+    }
+    return undefined;
+  } finally {
+    if (request === previzHandoffRequest) previzHandoffLoading.value = false;
+  }
+}
 // A preview component is reused while the operator moves between groups. Never
 // show the previous group's bound blockout on the newly selected group.
 watch(
-  () => [props.preview?.group_id, props.preview?.guide_video_asset_ref],
+  () => [props.preview?.group_id, props.preview?.guide_video_asset_ref, props.modelRef, props.outputSize],
   () => {
+    previzHandoffRequest += 1;
     guideAssetId.value = props.preview?.guide_video_asset_ref ?? '';
     guideError.value = '';
     activePromptTab.value = 'video';
+    previzHandoff.value = null;
+    previzHandoffLoading.value = false;
+    previzHandoffError.value = '';
     copiedPrompt.value = false;
   },
 );
+
+async function onGeneratePreviz() {
+  if (!props.episodeId || !props.preview?.group_id) return;
+  guideBusy.value = true;
+  guideError.value = '';
+  try {
+    const started = await api.production.runGroupPreviz(props.episodeId, props.preview.group_id, props.outputSize || '');
+    if (!started.job_id) throw new Error(zh.value ? '白模任务没有返回 job_id' : 'Previz job returned no job_id');
+    const deadline = Date.now() + 21 * 60 * 1000;
+    for (;;) {
+      const job = await api.jobs.get(started.job_id);
+      if (job.status === 'completed') break;
+      if (job.status === 'failed' || job.status === 'cancelled') {
+        throw new Error(job.error || (zh.value ? '白模生成失败' : 'Blockout render failed'));
+      }
+      if (Date.now() > deadline) throw new Error(zh.value ? '白模生成超时' : 'Blockout render timed out');
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    emit('saved');
+    toast.success(zh.value ? '白模视频已生成并绑定' : 'Blockout video rendered and bound');
+  } catch (e) {
+    guideError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    guideBusy.value = false;
+  }
+}
 
 // onGuideSelected uploads the blockout as a Film asset, then binds it to this
 // group as a motion/layout guide. The next compile includes it in the request.
@@ -343,7 +490,15 @@ async function onGuideSelected(event: Event) {
   guideBusy.value = true;
   guideError.value = '';
   try {
-    const uploaded = (await api.gen.uploadAsset(file)) as { id?: string; asset_id?: string };
+    const handoffGroup = await loadPrevizHandoff();
+    if (!handoffGroup) {
+      throw new Error(previzHandoffError.value || (zh.value ? '无法读取当前镜头组的白模交接信息' : 'Cannot read the previz handoff for this group'));
+    }
+    const uploaded = (await api.gen.uploadAsset(file, {
+      previz_world_id: previzHandoff.value?.world?.world_id ?? '',
+      previz_cut_count: 1,
+      shot_group_id: handoffGroup.group_id,
+    })) as { id?: string; asset_id?: string };
     const assetId = uploaded.id ?? uploaded.asset_id;
     if (!assetId) throw new Error(zh.value ? '上传未返回资产 ID' : 'Upload returned no asset id');
     await api.production.bindGroupGuideVideo(props.episodeId, props.preview.group_id, assetId);
@@ -355,6 +510,113 @@ async function onGuideSelected(event: Event) {
     guideBusy.value = false;
     if (guideInput.value) guideInput.value.value = '';
   }
+}
+
+// Unbind only the reference: the uploaded clip stays in the Film gallery, and
+// the next compile drops it from the locked manifest.
+async function onGuideRemove() {
+  if (!props.episodeId || !props.preview?.group_id || !guideAssetId.value) return;
+  try {
+    // dq confirm rejects with 'cancel' when the operator dismisses the dialog.
+    await confirm(
+      zh.value
+        ? '删除本组绑定的白模参考视频？删除后需要重新编译才能提交生成，资产库中的视频文件会保留。'
+        : 'Remove the blockout guide bound to this group? The group must be recompiled before submit. The uploaded asset stays in the gallery.',
+      zh.value ? '删除白模参考' : 'Remove blockout reference',
+      { type: 'warning' },
+    );
+  } catch {
+    return;
+  }
+  guideBusy.value = true;
+  guideError.value = '';
+  try {
+    await api.production.unbindGroupGuideVideo(props.episodeId, props.preview.group_id);
+    guideAssetId.value = '';
+    toast.success(zh.value ? '已删除白模参考绑定' : 'Blockout reference unbound');
+    emit('saved');
+  } catch (e) {
+    guideError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    guideBusy.value = false;
+  }
+}
+
+const shotFieldKeys = [
+  'shot_id',
+  'scene_id',
+  'source_beat_ids',
+  'shot_size',
+  'shot_function',
+  'duration_sec',
+  'spatial_intent',
+  'transition_in',
+  'control_mode',
+  'source_start_line',
+  'source_end_line',
+  'excerpt',
+  'dialogue_lines',
+  'cast_bindings',
+  'start_visual',
+  'end_visual',
+  'video_prompt',
+  'audio_prompt',
+  'negative_prompt',
+  'spatial',
+  'input_manifest_hash',
+  'review_status',
+];
+
+const artifactShots = computed(() => {
+  if (props.preview?.shots?.length) return props.preview.shots;
+  return (props.preview?.shot_ids ?? []).map((shotId) => {
+    const shot = props.shots?.find((row) => row.id === shotId);
+    return {
+      shot_id: shotId,
+      scene_id: shot?.scene_id,
+      source_beat_ids: shot?.source_beat_ids,
+      shot_size: shot?.shot_size,
+      shot_function: shot?.shot_function,
+      duration_sec: shot?.duration_sec,
+      spatial_intent: shot?.spatial_intent,
+      transition_in: shot?.transition_in,
+      control_mode: shot?.control_mode,
+      source_start_line: shot?.source_start_line,
+      source_end_line: shot?.source_end_line,
+      excerpt: shot?.excerpt,
+      dialogue_lines: shot?.dialogue_lines,
+      cast_bindings: shot?.cast_bindings,
+      start_visual: shot?.start_visual,
+      end_visual: shot?.end_visual,
+      video_prompt: shot?.video_prompt,
+      audio_prompt: shot?.audio_prompt,
+      negative_prompt: shot?.negative_prompt,
+      spatial: shot?.spatial,
+      input_manifest_hash: shot?.input_manifest_hash,
+      review_status: shot?.review_status,
+    } as ScriptShotListItem;
+  });
+});
+
+function shotIdOf(shot: ScriptShotListItem, index: number): string {
+  return shot.shot_id || props.preview?.shot_ids[index] || '';
+}
+
+function shotPath(shot: ScriptShotListItem, index: number): string {
+  const id = shotIdOf(shot, index);
+  if (shot.artifact_path) return shot.artifact_path;
+  const sceneId = shot.scene_id;
+  const beatId = shot.source_beat_ids?.[0];
+  if (id && sceneId && beatId) {
+    return `artifacts/scenes/${sceneId}/beats/${beatId}/shots/${id}/shot.json`;
+  }
+  return '';
+}
+
+function shotMeta(shot: ScriptShotListItem, index: number): string {
+  const spec = props.preview?.shot_specs?.[index];
+  const duration = shot.duration_sec ?? (spec ? spec.end_sec - spec.start_sec : 0);
+  return `${Number(duration || 0).toFixed(1)}s · ${shot.shot_size || spec?.framing || '—'} · ${shot.control_mode || 'reference'}`;
 }
 
 function shotForSpec(index: number): LongVideoShotState | undefined {
@@ -403,7 +665,7 @@ watch(
 );
 
 const dialogueCount = computed(() =>
-  (props.preview?.shot_specs ?? []).reduce((n, spec) => n + (spec.dialogue?.length ?? 0), 0),
+  artifactShots.value.reduce((n, shot) => n + (shot.dialogue_lines?.length ?? 0), 0),
 );
 
 const metaLine = computed(() => {
@@ -448,25 +710,21 @@ const assetURL = (id: string) => `/api/assets/${encodeURIComponent(id)}/file`;
 const previewURL = (id: string) => `/api/assets/${encodeURIComponent(id)}/preview`;
 const thumbURL = (id: string) => `/api/assets/${encodeURIComponent(id)}/thumbnail`;
 
-const groupShots = computed(() => {
-  const ids = new Set(props.preview?.shot_ids ?? []);
-  return (props.shots ?? []).filter((shot) => ids.has(shot.id));
-});
-
 type EntityRef = { key: string; name: string; sublabel?: string; assetId?: string; voice?: string; audioAssetId?: string };
 
 const castRows = computed<EntityRef[]>(() => {
   const rows = new Map<string, EntityRef>();
-  for (const shot of groupShots.value) {
-    for (const look of shot.cast_looks ?? []) {
-      const key = `${look.character_id}:${look.look_id}`;
+  for (const shot of artifactShots.value) {
+    for (const look of shot.cast_bindings ?? []) {
+      const lookId = look.look_id || '';
+      const key = `${look.character_id}:${lookId}`;
       if (rows.has(key)) continue;
       const ch = (props.characters ?? []).find((item) => item.id === look.character_id);
-      const lk = ch?.looks.find((item) => item.id === look.look_id);
+      const lk = ch?.looks.find((item) => item.id === lookId);
       rows.set(key, {
         key,
         name: ch?.name || look.character_id,
-        sublabel: lk?.label || look.look_id,
+        sublabel: lk?.label || lookId,
         assetId: lk?.wardrobe_ref_asset_id || identityFrontAssetId(ch),
         voice: ch?.voice_description || ch?.voice_manner || ch?.voice_preset_id,
         audioAssetId: ch?.voice_sample_asset_id,
@@ -477,20 +735,33 @@ const castRows = computed<EntityRef[]>(() => {
 });
 
 const sceneRow = computed<EntityRef | null>(() => {
-  const look = groupShots.value.find((shot) => shot.scene_look?.scene_id)?.scene_look;
-  if (!look) return null;
-  const scene = (props.scenes ?? []).find((item) => item.id === look.scene_id);
-  const lk = scene?.looks.find((item) => item.id === look.look_id);
+  const binding = props.sceneBindings?.[props.preview?.scene_id ?? ''];
+  const locationId = binding?.locationId;
+  if (!locationId) return null;
+  const scene = (props.scenes ?? []).find((item) => item.id === locationId);
+  const lk = scene?.looks.find((item) => item.id === binding?.lookId) ?? scene?.looks[0];
   return {
-    key: `${look.scene_id}:${look.look_id}`,
-    name: scene?.name || look.scene_id,
+    key: `${locationId}:${lk?.id || ''}`,
+    name: scene?.name || locationId,
     sublabel: lk?.label,
     assetId: lk?.reference_asset_id,
   };
 });
 
 const propRows = computed<EntityRef[]>(() => {
-  const ids = new Set(groupShots.value.flatMap((shot) => shot.prop_ids ?? []));
+  const sceneId = props.preview?.scene_id ?? '';
+  const ids = new Set<string>();
+  for (const shot of artifactShots.value) {
+    for (const mark of shot.spatial_intent?.entry_marks ?? []) {
+      for (const item of mark.hand_props ?? []) {
+        const id = item.split(':')[0];
+        if (id) ids.add(id);
+      }
+    }
+  }
+  for (const prop of props.propsAssets ?? []) {
+    if (sceneId && prop.scene_ids?.includes(sceneId)) ids.add(prop.id);
+  }
   return [...ids].map((id) => {
     const prop = (props.propsAssets ?? []).find((item) => item.id === id);
     return { key: id, name: prop?.name || id, sublabel: prop?.category, assetId: prop?.reference_asset_id };
@@ -598,6 +869,12 @@ async function runSemanticReview() {
 .lv-shot-group-preview__section-head h4 { margin: 0; font-size: var(--film-text-sm); }
 .lv-shot-group-preview__section-head span { color: var(--dq-label-tertiary); font-size: var(--film-text-xs); }
 .lv-ref-entities { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+.lv-guide-preview { grid-column: 1 / -1; }
+/* The blockout card is a full-width row of its own section: title/subtitle stay
+   readable instead of being squeezed out by the thumbnail and action buttons. */
+.lv-ref-entity--guide { grid-column: 1 / -1; }
+.lv-ref-entity--guide .lv-ref-copy { flex: 1 1 auto; }
+.lv-guide-preview video { display: block; width: 100%; max-height: 280px; border-radius: var(--film-radius-md); background: #000; }
 .lv-shot-group-preview__file { display: none; }
 .lv-ref-entity { display: flex; gap: 8px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: var(--film-radius-sm); background: var(--panel); min-width: 0; }
 .lv-ref-lock { margin-left: auto; align-self: flex-start; flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; background: var(--dq-fill-secondary); color: var(--dq-label-secondary); font-size: var(--film-text-2xs); white-space: nowrap; }
@@ -614,13 +891,17 @@ async function runSemanticReview() {
 .lv-ref-role { color: var(--dq-label-tertiary); font-size: var(--film-text-2xs); font-weight: 600; }
 .lv-ref-asset strong { font-size: var(--film-text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lv-ref-asset--audio audio { width: 100%; height: 30px; }
-.lv-prompt-tabs { display: inline-flex; align-self: flex-start; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--film-radius-sm); background: var(--fill-secondary); }
-.lv-prompt-tab { padding: 4px 10px; border: 0; border-radius: calc(var(--film-radius-sm) - 1px); background: transparent; color: var(--dq-label-secondary); font-size: var(--film-text-xs); cursor: pointer; }
-.lv-prompt-tab.is-active { background: var(--panel); color: var(--dq-label-primary); box-shadow: var(--film-shadow-xs); }
+.lv-prompt-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.lv-prompt-tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--film-radius-md); background: var(--dq-fill-muted-surface); }
+.lv-prompt-tab { padding: 6px 12px; border: 0; border-radius: var(--film-radius-sm); background: transparent; color: var(--dq-label-secondary); font-size: var(--film-text-xs); font-weight: 500; cursor: pointer; }
+.lv-prompt-tab:hover { background: var(--dq-fill-control-hover); }
+.lv-prompt-tab.is-active { background: var(--dq-bg-elevated); color: var(--dq-accent); box-shadow: var(--dq-shadow-sm); font-weight: 600; }
+.lv-prompt-tab:focus-visible { outline: 2px solid color-mix(in srgb, var(--dq-accent) 55%, transparent); outline-offset: 2px; }
+.lv-prompt-copy { flex: 0 0 auto; }
 .lv-prompt-hint { margin: 0; color: var(--dq-label-tertiary); font-size: var(--film-text-2xs); line-height: 1.5; }
 .lv-final-prompt { margin: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--film-radius-md); background: var(--panel); font-family: var(--dq-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: var(--film-text-xs); line-height: 1.65; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto; }
 .lv-shot-specs { display: grid; gap: 8px; }
-.lv-shot-spec-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--film-radius-sm); background: var(--panel); }
+.lv-shot-spec-card { display: grid; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--film-radius-sm); background: var(--panel); }
 .lv-shot-spec-card header { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin-bottom: 6px; }
 .lv-shot-spec-card header span { color: var(--dq-label-tertiary); font-size: var(--film-text-2xs); }
 .lv-shot-spec-card p { margin: 4px 0; font-size: var(--film-text-xs); line-height: 1.6; }

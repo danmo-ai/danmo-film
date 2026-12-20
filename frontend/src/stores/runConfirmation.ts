@@ -2,16 +2,6 @@ import { ref } from 'vue';
 import { defineStore } from 'pinia';
 import type { ScriptRunPreview } from '@/types';
 
-export interface ScriptParseRunParameters {
-  targetDurationSec: number;
-  segmentDurationSec: number;
-  targetDurationOptions: number[];
-  segmentDurationOptions: number[];
-  estimatedShotCount: number;
-  estimatedTotalDurationSec: number;
-  onChange: (patch: { targetDurationSec?: number; segmentDurationSec?: number }) => void;
-}
-
 export interface EpisodeRunConfirmation {
   title: string;
   confirmLabel?: string;
@@ -19,8 +9,8 @@ export interface EpisodeRunConfirmation {
   lastError?: string;
   warning?: string;
   resumeStage?: string;
+  showInstruction?: boolean;
   running?: () => boolean;
-  parseParameters?: ScriptParseRunParameters;
   previewRequest: (instruction: string) => Promise<ScriptRunPreview>;
   buildRequest: (instruction: string) => Record<string, unknown>;
   confirm: (instruction: string) => Promise<void> | void;

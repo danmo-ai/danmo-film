@@ -78,13 +78,13 @@
     <template v-else>
       <section v-if="awaitingBlueprint" class="lv-script-review" aria-label="Script review">
         <div class="lv-script-review__copy">
-          <span class="lv-script-review__eyebrow">{{ locale.startsWith('zh') ? '复验后的剧本制作方案' : 'Revalidated blueprint' }}</span>
-          <h3>{{ locale.startsWith('zh') ? '故事与镜头方案一次确认' : 'Approve story and direction together' }}</h3>
+          <span class="lv-script-review__eyebrow">{{ locale.startsWith('zh') ? '剧本制作方案待确认' : 'Production plan ready for confirmation' }}</span>
+          <h3>{{ locale.startsWith('zh') ? '确认故事与导演产物' : 'Confirm story and direction artifacts' }}</h3>
           <p>{{ reviewSummary }}</p>
           <p v-if="pipelineIssueCount" class="lv-script-review__issues">{{ $tt('video.longVideoPipeIssues', { n: pipelineIssueCount }) }}</p>
         </div>
         <div class="lv-script-review__actions">
-          <DqButton size="sm" :loading="pipelineApproving" :disabled="parseLoading" @click="emit('approve-blueprint')">{{ locale.startsWith('zh') ? '确认当前制作方案版本' : 'Approve this blueprint' }}</DqButton>
+          <DqButton size="sm" :loading="pipelineApproving" :disabled="parseLoading" @click="emit('approve-blueprint')">{{ locale.startsWith('zh') ? '确认制作方案' : 'Approve this blueprint' }}</DqButton>
           <DqButton size="sm" type="text" :disabled="parseLoading" @click="emit('open-task-center')">{{ $tt('video.filmTaskReview') }}</DqButton>
         </div>
       </section>

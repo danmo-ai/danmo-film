@@ -166,19 +166,23 @@ async function loadCloudVideoModels(force = false) {
       api.models.list({ media: 'audio' }) as Promise<{ items?: Array<Record<string, unknown>> }>,
       api.settings.getFilmSettings().catch(() => null),
     ]);
-    const videoLabels = profileLabelMap(settings?.providers?.generation_profiles as any);
-    const imageLabels = profileLabelMap(settings?.providers?.image_profiles as any);
-    const audioLabels = profileLabelMap(settings?.providers?.audio_profiles as any);
-    cloudVideoModels.value = mapCloudRows(videoRes.items || [], videoLabels);
-    cloudImageModels.value = mapCloudRows(imageRes.items || [], imageLabels);
-    cloudAudioModels.value = mapCloudRows(audioRes.items || [], audioLabels);
-    videoModelParams.value = { ...(settings?.providers?.video_model_params || {}) };
-    const def = String(settings?.providers?.generation_default_model || '').trim();
+    const providerLabels = profileLabelMap(
+      Object.entries(settings?.providers || {}).map(([id, provider]) => ({
+        id,
+        label: provider.name,
+        vendor: provider.film_vendor,
+      })),
+    );
+    cloudVideoModels.value = mapCloudRows(videoRes.items || [], providerLabels);
+    cloudImageModels.value = mapCloudRows(imageRes.items || [], providerLabels);
+    cloudAudioModels.value = mapCloudRows(audioRes.items || [], providerLabels);
+    videoModelParams.value = { ...(settings?.model_params?.video || {}) };
+    const def = String(settings?.defaults?.video || '').trim();
     cloudDefaultModel.value =
       (def && cloudVideoModels.value.some((m) => m.ref === def) ? def : '')
       || cloudVideoModels.value[0]?.ref
       || '';
-    const idef = String(settings?.providers?.image_default_model || '').trim();
+    const idef = String(settings?.defaults?.image || '').trim();
     cloudDefaultImageModel.value =
       (idef && cloudImageModels.value.some((m) => m.ref === idef) ? idef : '')
       || cloudImageModels.value[0]?.ref

@@ -35,17 +35,10 @@
       <div class="lv-task-card__stats" aria-label="Review counts">
         <span><strong>{{ counts.characters }}</strong>{{ $tt('video.filmTaskStatCharacters') }}</span>
         <span><strong>{{ counts.locations }}</strong>{{ $tt('video.filmTaskStatLocations') }}</span>
+        <span><strong>{{ counts.props }}</strong>{{ locale.startsWith('zh') ? '道具' : ' props' }}</span>
         <span><strong>{{ counts.scenes }}</strong>{{ $tt('video.filmTaskStatScenes') }}</span>
         <span><strong>{{ counts.shots }}</strong>{{ $tt('video.filmTaskStatShots') }}</span>
-        <span><strong>{{ counts.packages }}</strong>{{ $tt('video.filmTaskStatPackages') }}</span>
-        <span v-if="counts.shotIssues" class="is-warn"><strong>{{ counts.shotIssues }}</strong>{{ $tt('video.filmTaskStatShotIssues') }}</span>
-        <span v-if="counts.issues" :class="{ 'is-warn': counts.blockers }">
-          <strong>{{ counts.issues }}</strong>{{ $tt('video.filmTaskStatFindings') }}
-        </span>
       </div>
-      <p v-if="counts.blockers" class="lv-task-card__warn">
-        {{ $tl('blockers', { n: counts.blockers }) }} · {{ $tt('video.filmTaskHasBlockers') }}
-      </p>
     </template>
 
     <footer v-if="hasActions" class="lv-task-card__actions">

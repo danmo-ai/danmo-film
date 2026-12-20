@@ -5,7 +5,6 @@ import {
   chapterAnalysisFromPipeline,
   findingAutoRepairable,
   findingFieldPathLabel,
-  pipelineAuditFresh,
   pipelineAwaitingBlueprint,
   pipelineBlueprintApproved,
   pipelineHasBlockers,
@@ -64,7 +63,7 @@ const base: ScriptPipeline = {
 
 assert(!pipelineBlueprintApproved(base), 'blueprint not approved while awaiting review');
 assert(pipelineAwaitingBlueprint(base), 'single blueprint checkpoint is open');
-assert(pipelineHasBlockers(base), 'has blockers');
+assert(!pipelineHasBlockers(base), 'legacy stored findings are not read');
 assert(resolveScriptPipeline({ script_pipeline: base })?.script_id === 'script_1', 'resolve');
 
 const ca = chapterAnalysisFromPipeline(base);
@@ -88,11 +87,6 @@ assert(rerunClearsBlueprintApproval('story_review'), 'story_review rerun revokes
 assert(rerunClearsBlueprintApproval('direction_scenes'), 'direction_scenes rerun revokes blueprint');
 assert(rerunClearsBlueprintApproval('direction_review'), 'direction_review rerun revokes blueprint');
 assert(!rerunClearsBlueprintApproval('blueprint'), 'blueprint checkpoint is not a rerunnable stage');
-assert(!pipelineAuditFresh(base), 'missing audit version is stale');
-base.audit_report!.source_version_id = 'old';
-assert(!pipelineAuditFresh(base), 'old audit version is stale');
-base.audit_report!.source_version_id = base.version_id;
-assert(pipelineAuditFresh(base), 'current audit version is fresh');
 assert(findingAutoRepairable('breakdown.elements'), 'path ok');
 assert(!findingAutoRepairable(''), 'empty path not auto');
 assert(pipelineStageLabelKey('story_review') === 'video.longVideoPipeStageR4', 'story_review pipe key');

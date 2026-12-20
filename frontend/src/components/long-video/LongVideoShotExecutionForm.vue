@@ -1,12 +1,8 @@
 <template>
   <div class="lv-shot-edit">
     <label>
-      <span>{{ zh ? '镜头任务' : 'Shot task' }}</span>
-      <textarea v-model="draft.narrative_purpose" rows="2"></textarea>
-    </label>
-    <label>
-      <span>{{ zh ? '画面动作' : 'Visual action' }}</span>
-      <textarea v-model="draft.visual_action" rows="3"></textarea>
+      <span>{{ zh ? '原文摘录' : 'Excerpt' }}</span>
+      <textarea v-model="draft.excerpt" rows="3"></textarea>
     </label>
     <div class="lv-shot-edit__row">
       <label>
@@ -37,32 +33,6 @@
           <DqOption label="近景 / close" value="close" />
           <DqOption label="特写 / extreme close" value="extreme_close" />
         </DqSelect>
-      </label>
-    </div>
-    <label>
-      <span>{{ zh ? '机位 / 角度' : 'Camera angle' }}</span>
-      <input v-model="draft.camera_angle" />
-    </label>
-    <label>
-      <span>{{ zh ? '运镜' : 'Camera movement' }}</span>
-      <input v-model="draft.camera_movement" />
-    </label>
-    <label>
-      <span>{{ zh ? '构图' : 'Composition' }}</span>
-      <textarea v-model="draft.composition" rows="2"></textarea>
-    </label>
-    <label>
-      <span>{{ zh ? '连续性' : 'Continuity' }}</span>
-      <textarea v-model="draft.continuity_notes" rows="2"></textarea>
-    </label>
-    <div class="lv-shot-edit__row">
-      <label>
-        <span>{{ zh ? '起始状态' : 'Entry state' }}</span>
-        <textarea v-model="draft.start_state" rows="2"></textarea>
-      </label>
-      <label>
-        <span>{{ zh ? '结束状态' : 'Exit state' }}</span>
-        <textarea v-model="draft.end_state" rows="2"></textarea>
       </label>
     </div>
     <fieldset class="lv-shot-edit__seam">
@@ -185,21 +155,13 @@ const { locale } = useI18n();
 const zh = locale.value.startsWith('zh');
 
 type ShotEditDraft = Required<Pick<ShotProductionEditPayload,
-  'narrative_purpose' | 'visual_action' | 'shot_size' | 'shot_function' | 'camera_angle' | 'camera_movement' |
-  'composition' | 'continuity_notes' | 'start_state' | 'end_state' | 'duration_sec'
+  'excerpt' | 'shot_size' | 'shot_function' | 'duration_sec'
 >>;
 
 const draft = reactive<ShotEditDraft>({
-  narrative_purpose: props.shot.narrative_purpose ?? '',
-  visual_action: props.shot.visual_action ?? '',
+  excerpt: props.shot.excerpt ?? '',
   shot_size: props.shot.shot_size ?? '',
   shot_function: props.shot.shot_function ?? 'narrative',
-  camera_angle: props.shot.camera_angle ?? '',
-  camera_movement: props.shot.camera_movement ?? '',
-  composition: props.shot.composition ?? '',
-  continuity_notes: props.shot.continuity_notes ?? '',
-  start_state: props.shot.clip_start_state ?? '',
-  end_state: props.shot.clip_end_state ?? '',
   duration_sec: props.shot.duration_sec ?? 0,
 });
 const saving = ref(false);

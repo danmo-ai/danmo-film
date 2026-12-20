@@ -3,7 +3,6 @@ import {
   buildFilmTaskItems,
   filmTaskSections,
   filmTaskReviewCounts,
-  filmTaskReviewFindings,
   filmTaskShotReviewRows,
 } from './longVideoTaskCenter';
 import { buildConfirmationItems, confirmationKind } from './longVideoConfirmations';
@@ -35,7 +34,7 @@ const shots = applyShotsApprovalToEpisode(episode, {
   shots: [shot],
 });
 assert(shots.shots.length === 1 && shots.shots[0].id === 'sh1', 'shots merged');
-assert(shots.episode_exit?.ending_summary === '行者留在竹林', 'episode exit persisted');
+assert(shots.episode_exit?.ending_summary !== '行者留在竹林', 'pipeline episode exit is not copied');
 const cleared = applyShotsApprovalToEpisode(episode, {
   script_pipeline: { ...pipeline, shot_list: [] },
   shots: [],
@@ -123,14 +122,14 @@ const reviewPipe: ScriptPipeline = {
     { finding_id: 'f1', source: 'rule', severity: 'blocker', action: 'fix_value', problem: '缺身份', needs_llm: false },
     { finding_id: 'f2', source: 'rule', severity: 'warning', action: 'fix_value', problem: '已解决', status: 'resolved', needs_llm: false },
   ],
-  shot_list: [{ shot_id: 'sh1', scene_id: 'S01', duration_sec: 5, narrative_purpose: '归乡' }],
-  generation_packages: [],
+  scene_artifacts: {
+    S01: { scene_id: 'S01', analysis: { artifact_id: 'analysis_S01', scene_id: 'S01', beats: [{ beat_id: 'B01', source_event: '归乡' }] } },
+  },
+  shot_list: [{ shot_id: 'sh1', scene_id: 'S01', duration_sec: 5, shot_function: 'narrative', start_visual: '行者走进竹林' }],
 };
 const reviewCounts = filmTaskReviewCounts(reviewPipe);
 assert(reviewCounts.characters === 1 && reviewCounts.locations === 1 && reviewCounts.scenes === 1, 'entity counts');
-assert(reviewCounts.blockers === 1 && reviewCounts.issues === 1, 'open findings and blockers counted');
-assert(reviewCounts.shotIssues === 1 && reviewCounts.shots === 1, 'shot issues counted');
-assert(filmTaskReviewFindings(reviewPipe)[0]?.id === 'f1', 'resolved findings omitted');
-assert(filmTaskShotReviewRows(reviewPipe)[0]?.missingPack, 'missing generation package classified');
+assert(reviewCounts.shots === 1 && reviewCounts.beats === 1, 'shot and beat counts');
+assert(filmTaskShotReviewRows(reviewPipe)[0]?.action === '行者走进竹林', 'review reads the direction shot artifact');
 
 console.log('longVideoTaskCenter.unit: ok');

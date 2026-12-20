@@ -105,7 +105,6 @@ function statusTagType(status: string): 'success' | 'warning' | 'danger' | 'info
   return 'info';
 }
 
-/** Model calls are the audit trail behind a job; open the log filtered by job. */
 function openLog(job: Job) {
   void router.push({ name: 'model_logs', query: { job_id: job.id } });
 }

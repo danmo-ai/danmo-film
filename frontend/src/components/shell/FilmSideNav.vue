@@ -20,6 +20,7 @@ interface NavItem {
 
 const items = computed((): NavItem[] => [
   { id: 'long_video_create', label: t('nav.library') },
+  { id: 'previz_worlds', label: t('nav.previz_worlds') },
   { id: 'model_logs', label: t('nav.model_logs') },
   { id: 'task_logs', label: t('nav.task_logs') },
 ]);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dev: Go API only (for Go debugger or separate frontend)
+# Dev: Rust API only
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -15,15 +15,14 @@ dq_ensure_out_layout
 "$SCRIPT_DIR/stop.sh" 2>/dev/null || true
 dq_free_listen_port "$BACKEND_PORT"
 
-echo "==> Starting $APP_NAME (backend only) [${DQ_PROJECT}]"
+echo "==> Starting $APP_NAME (Rust backend) [${DQ_PROJECT}]"
 echo "    Backend : http://127.0.0.1:${BACKEND_PORT}"
 
-DEV_BACKEND_BIN="$DQ_RUN_DIR/backend-bin"
-echo "==> Building dev backend -> $DEV_BACKEND_BIN"
-(cd "$DQ_ROOT" && go build -o "$DEV_BACKEND_BIN" ./cmd/danmo-film)
+echo "==> Building rust-server"
+(cd "$DQ_ROOT/rust-server" && cargo build --bin danmo-film-rust)
 
-export DQ_DEV_ENV=$'DQ_HTTP_HOST=127.0.0.1'$'\nDQ_BACKEND_PORT='"${BACKEND_PORT}"
-dq_dev_start backend "$DQ_ROOT" "$DEV_BACKEND_BIN"
+export DQ_DEV_ENV=$'DQ_BACKEND_PORT='"${BACKEND_PORT}"$'\nDANMO_FILM_WORKSPACE='"${DQ_ROOT}/db"
+dq_dev_start backend "$DQ_ROOT" "$DQ_ROOT/rust-server/target/debug/danmo-film-rust"
 unset DQ_DEV_ENV
 
 dq_wait_http "http://127.0.0.1:${BACKEND_PORT}/api/system/health" "$DQ_RUN_DIR/backend.log"

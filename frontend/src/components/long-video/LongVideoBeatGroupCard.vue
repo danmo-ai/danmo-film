@@ -73,13 +73,12 @@ const groupStatusLabel = computed(() => {
 });
 
 const groupTitle = computed(() => {
-  const beat = $tt('video.longVideoBeatGroupFallback', {
+  const first = props.shots[props.group.shotIndices[0]!];
+  const shotId = props.preview?.shot_ids?.[0] || first?.id || '';
+  if (shotId) return shotId;
+  return $tt('video.longVideoBeatGroupFallback', {
     n: (props.group.displayIndex ?? props.group.beatIndex) + 1,
   });
-  const first = props.shots[props.group.shotIndices[0]!];
-  const loc = (first?.location || '').replace(/\s+/g, ' ').trim();
-  if (loc) return `${beat} · ${loc.slice(0, 24)}`;
-  return beat;
 });
 </script>
 

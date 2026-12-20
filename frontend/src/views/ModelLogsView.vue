@@ -2,11 +2,11 @@
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
-import { api, type ModelCallLog, type ModelCallRun } from '@/utils/api';
+import { api, type ModelCallLog } from '@/utils/api';
 import { toast } from '@/utils/feedback';
 import FilmPageHeader from '@/components/shell/FilmPageHeader.vue';
 
-type KindTab = 'llm' | 'image' | 'video';
+type KindTab = 'llm' | 'image' | 'video' | 'audio';
 type CellKey = 'time' | 'operation' | 'model' | 'cache' | 'tokens' | 'prompt' | 'refs' | 'final' | 'preview' | 'fields' | 'task' | 'duration' | 'status';
 type ColumnDef = { key: CellKey; label: string; track: string };
 type SummaryCard = { label: string; value: string; hint: string };
@@ -17,8 +17,6 @@ const route = useRoute();
 const router = useRouter();
 const jobId = ref(typeof route.query.job_id === 'string' ? route.query.job_id : '');
 const logs = ref<ModelCallLog[]>([]);
-/** LLM 运行：一次解析（或其它多轮操作）一行，含内部每次调用。 */
-const runs = ref<ModelCallRun[]>([]);
 const loading = ref(true);
 const ALL = '__all__';
 const kind = ref<KindTab>('llm');
@@ -27,27 +25,24 @@ const status = ref(ALL);
 const query = ref('');
 const expanded = ref('');
 const expandedLog = ref<ModelCallLog | null>(null);
-const expandedRunId = ref('');
-const expandedCallId = ref('');
 
 const KIND_LABEL_KEYS: Record<string, string> = { llm: 'kind_llm', image: 'kind_image', video: 'kind_video', audio: 'kind_audio' };
 const STATUS_IDS = ['completed', 'failed', 'running', 'queued', 'cancelled'];
 
 const kindCounts = computed(() => logs.value.reduce((counts, item) => {
-  if (item.kind === 'image' || item.kind === 'video') counts[item.kind] += 1;
+  if (item.kind === 'llm' || item.kind === 'image' || item.kind === 'video' || item.kind === 'audio') counts[item.kind] += 1;
   return counts;
-}, { llm: runs.value.length, image: 0, video: 0 }));
+}, { llm: 0, image: 0, video: 0, audio: 0 }));
 
 const tabs = computed(() => [
   { id: 'llm' as KindTab, label: t('modelLogs.tabLlm'), count: kindCounts.value.llm },
   { id: 'image' as KindTab, label: t('modelLogs.tabImage'), count: kindCounts.value.image },
   { id: 'video' as KindTab, label: t('modelLogs.tabVideo'), count: kindCounts.value.video },
+  { id: 'audio' as KindTab, label: t('modelLogs.tabAudio'), count: kindCounts.value.audio },
 ]);
 
 const models = computed(() => {
-  const ids = kind.value === 'llm'
-    ? runs.value.flatMap((run) => run.models)
-    : logs.value.filter((item) => item.kind === kind.value).map((item) => item.model);
+  const ids = logs.value.filter((item) => item.kind === kind.value).map((item) => item.model);
   return [...new Set(ids.filter(Boolean))].sort();
 });
 const filtered = computed(() => logs.value.filter((item) => {
@@ -55,24 +50,13 @@ const filtered = computed(() => logs.value.filter((item) => {
   if (model.value !== ALL && item.model !== model.value) return false;
   if (status.value !== ALL && item.status !== status.value) return false;
   if (jobId.value && item.job_id !== jobId.value) return false;
-  const haystack = `${item.episode_title} ${item.episode_id} ${item.model} ${item.provider} ${item.operation} ${item.task_id} ${item.job_id} ${item.error}`.toLowerCase();
+  const haystack = `${item.episode_title} ${item.episode_id} ${item.model} ${item.provider} ${item.operation} ${item.task_id} ${item.job_id} ${item.run_id} ${item.error} ${promptText(item)}`.toLowerCase();
   return !query.value || haystack.includes(query.value.toLowerCase());
 }));
 
-/** Runs filter on the aggregated row, its models, its steps and its error. */
-const filteredRuns = computed(() => runs.value.filter((run) => {
-  if (model.value !== ALL && !run.models.includes(model.value)) return false;
-  if (status.value !== ALL && run.status !== status.value) return false;
-  if (jobId.value && !run.calls.some((call) => call.job_id === jobId.value)) return false;
-  if (!query.value) return true;
-  const haystack = [run.episode_title, run.episode_id, run.series_title, run.operation, run.error, run.id,
-    ...run.models, ...run.steps.map((step) => step.name)].join(' ').toLowerCase();
-  return haystack.includes(query.value.toLowerCase());
-}));
-/** The LLM tab counts runs; the media tab counts provider calls. */
-const visibleCount = computed(() => (kind.value === 'llm' ? filteredRuns.value.length : filtered.value.length));
+const visibleCount = computed(() => filtered.value.length);
 
-/** Each model type owns its table: LLM adds cache, image adds previews. */
+/** Each model type owns its table: LLM adds tokens, media adds prompt and previews. */
 const columns = computed<ColumnDef[]>(() => {
   const time: ColumnDef = { key: 'time', label: t('modelLogs.seriesEpisode'), track: '1.1fr' };
   const operation: ColumnDef = { key: 'operation', label: t('modelLogs.kindTarget'), track: '.95fr' };
@@ -86,6 +70,14 @@ const columns = computed<ColumnDef[]>(() => {
       duration, statusColumn,
     ];
   }
+  if (kind.value === 'audio') {
+    return [
+      time, operation, modelColumn,
+      { key: 'prompt', label: t('modelLogs.prompt'), track: '1.8fr' },
+      { key: 'final', label: t('modelLogs.finalAudio'), track: '.7fr' },
+      duration, statusColumn,
+    ];
+  }
   return [
     time, operation, modelColumn,
     { key: 'prompt', label: t('modelLogs.prompt'), track: '1.6fr' },
@@ -95,16 +87,6 @@ const columns = computed<ColumnDef[]>(() => {
   ];
 });
 const gridTemplate = computed(() => `${columns.value.map((column) => column.track).join(' ')} 20px`);
-
-const runTotals = computed(() => filteredRuns.value.reduce((total, run) => ({
-  runs: total.runs + 1,
-  calls: total.calls + run.call_count,
-  input: total.input + run.input_tokens,
-  output: total.output + run.output_tokens,
-  cacheRead: total.cacheRead + run.cache_read_tokens,
-  cacheCreation: total.cacheCreation + run.cache_creation_tokens,
-  duration: total.duration + run.duration_ms,
-}), { runs: 0, calls: 0, input: 0, output: 0, cacheRead: 0, cacheCreation: 0, duration: 0 }));
 
 const summaryCards = computed<SummaryCard[]>(() => {
   const items = filtered.value;
@@ -119,14 +101,13 @@ const summaryCards = computed<SummaryCard[]>(() => {
     duration: total.duration + (item.duration_ms || 0),
   }), { input: 0, output: 0, cacheRead: 0, cacheCreation: 0, completed: 0, running: 0, failed: 0, duration: 0 });
   if (kind.value === 'llm') {
-    const run = runTotals.value;
-    const rate = run.cacheRead > 0 && run.input > 0 ? `${Math.round((run.cacheRead / run.input) * 100)}%` : '—';
+    const rate = totals.cacheRead > 0 && totals.input > 0 ? `${Math.round((totals.cacheRead / totals.input) * 100)}%` : '—';
     return [
-      { label: t('modelLogs.runs'), value: run.runs.toLocaleString(), hint: t('modelLogs.runCallsHint', { n: run.calls }) },
-      { label: t('modelLogs.inputTokens'), value: run.input.toLocaleString(), hint: t('modelLogs.tokenHint') },
-      { label: t('modelLogs.outputTokens'), value: run.output.toLocaleString(), hint: t('modelLogs.tokenHint') },
-      { label: t('modelLogs.cacheHit'), value: run.cacheRead > 0 ? `${run.cacheRead.toLocaleString()} / ${rate}` : '—', hint: run.cacheRead > 0 ? t('modelLogs.cacheOfInput', { rate }) : t('modelLogs.noCacheData') },
-      { label: t('modelLogs.duration'), value: formatDuration(run.duration), hint: t('modelLogs.providerDuration') },
+      { label: t('modelLogs.records'), value: items.length.toLocaleString(), hint: t('modelLogs.currentFilter') },
+      { label: t('modelLogs.inputTokens'), value: totals.input.toLocaleString(), hint: t('modelLogs.tokenHint') },
+      { label: t('modelLogs.outputTokens'), value: totals.output.toLocaleString(), hint: t('modelLogs.tokenHint') },
+      { label: t('modelLogs.cacheHit'), value: totals.cacheRead > 0 ? `${totals.cacheRead.toLocaleString()} / ${rate}` : '—', hint: totals.cacheRead > 0 ? t('modelLogs.cacheOfInput', { rate }) : t('modelLogs.noCacheData') },
+      { label: t('modelLogs.duration'), value: formatDuration(totals.duration), hint: t('modelLogs.providerDuration') },
     ];
   }
   return [
@@ -141,9 +122,7 @@ const summaryCards = computed<SummaryCard[]>(() => {
 async function load() {
   loading.value = true;
   try {
-    const [calls, runRows] = await Promise.all([api.modelLogs.list(), api.modelLogs.runs()]);
-    logs.value = calls;
-    runs.value = runRows;
+    logs.value = await api.modelLogs.list();
     syncExpanded();
   } catch (error) {
     toast.error(error instanceof Error ? error.message : String(error));
@@ -165,18 +144,10 @@ async function toggleExpand(item: ModelCallLog) {
     toast.error(error instanceof Error ? error.message : String(error));
   }
 }
-function toggleRun(run: ModelCallRun) {
-  expandedRunId.value = expandedRunId.value === run.id ? '' : run.id;
-  expandedCallId.value = '';
-}
-function toggleCall(id: string) {
-  expandedCallId.value = expandedCallId.value === id ? '' : id;
-}
-/** Drop an expanded run/call when a refresh no longer returns it. */
 function syncExpanded() {
-  if (expandedRunId.value && !runs.value.some((run) => run.id === expandedRunId.value)) {
-    expandedRunId.value = '';
-    expandedCallId.value = '';
+  if (expanded.value && !logs.value.some((item) => item.id === expanded.value)) {
+    expanded.value = '';
+    expandedLog.value = null;
   }
 }
 function reset() {
@@ -196,7 +167,6 @@ function selectKind(next: KindTab) {
   model.value = ALL;
   expanded.value = '';
   expandedLog.value = null;
-  expandedCallId.value = '';
 }
 function kindLabel(value: string) {
   const key = KIND_LABEL_KEYS[value];
@@ -242,6 +212,7 @@ function llmFields(item: ModelCallLog): KeyField[] {
     push(t('modelLogs.cacheCreation'), cache.creation.toLocaleString());
   }
   push(t('modelLogs.messages'), item.request?.messages);
+  if (item.request && 'images' in item.request) push(t('modelLogs.images'), item.request.images);
   push(t('modelLogs.tools'), item.request?.tools);
   push(t('modelLogs.maxTokens'), item.request?.max_tokens);
   push(t('modelLogs.temperature'), item.request?.temperature);
@@ -254,6 +225,8 @@ function mediaFields(item: ModelCallLog): KeyField[] {
     if (value) fields.push({ label, value });
   };
   push(t('modelLogs.size'), requestValue(item, 'size'));
+  push(t('modelLogs.mode'), requestValue(item, 'mode'));
+  push(t('modelLogs.voice'), requestValue(item, 'voice'));
   push(t('modelLogs.resolution'), requestValue(item, 'resolution'));
   push(t('modelLogs.ratio'), requestValue(item, 'ratio'));
   const seconds = Number(item.request?.duration_sec ?? item.request?.duration);
@@ -263,14 +236,10 @@ function mediaFields(item: ModelCallLog): KeyField[] {
   push(t('modelLogs.seed'), requestValue(item, 'seed'));
   const count = requestValue(item, 'n');
   if (count) fields.push({ label: t('modelLogs.count'), value: `×${count}` });
-  push(t('modelLogs.semantic'), requestValue(item, 'generation_semantic'));
   return fields;
 }
 function keyFields(item: ModelCallLog): KeyField[] {
   return item.kind === 'llm' ? llmFields(item) : mediaFields(item);
-}
-function tableFields(item: ModelCallLog): KeyField[] {
-  return keyFields(item).slice(0, 3);
 }
 function assetIds(item?: ModelCallLog | null): string[] {
   const raw = item?.response?.asset_ids;
@@ -282,9 +251,7 @@ function promptText(item: ModelCallLog): string {
 }
 /** Only Film ids resolve through /api/assets; staged provider ids are skipped. */
 function referenceIds(item?: ModelCallLog | null): string[] {
-  const raw = item?.request?.film_reference_asset_ids
-    ?? item?.request?.reference_images
-    ?? item?.request?.reference_asset_ids;
+  const raw = item?.request?.reference_asset_ids;
   return Array.isArray(raw) ? raw.map(String).filter((id) => id.startsWith('fas_')) : [];
 }
 function assetThumb(id: string) {
@@ -319,16 +286,20 @@ function shortId(value?: string) {
   return value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value;
 }
 const OPERATION_LABEL_KEYS: Record<string, string> = {
-  script_pipeline: 'opScriptPipeline',
-  cast_identity: 'opCastIdentity',
-  cast_wardrobe: 'opCastWardrobe',
-  scene_ref: 'opSceneRef',
-  prop_ref: 'opPropRef',
-  keyframe: 'opKeyframe',
+  llm: 'opLlm',
+  enhance_prompt: 'opEnhancePrompt',
+  normalize: 'opNormalize',
+  repair: 'opRepair',
+  novel_bible: 'opNovelBible',
+  novel_plan: 'opNovelPlan',
+  novel_candidate: 'opNovelCandidate',
+  novel_audit: 'opNovelAudit',
+  novel_cross_audit: 'opNovelCrossAudit',
+  novel_repair: 'opNovelRepair',
+  media_review: 'opMediaReview',
+  image: 'opImage',
   segment: 'opSegment',
-  preview_frame: 'opPreviewFrame',
   audio: 'opAudio',
-  video: 'opVideo',
 };
 /** Type column mirrors danmo-novel: the business operation, not the modality. */
 function operationLabel(item: ModelCallLog): string {
@@ -339,25 +310,11 @@ function operationLabel(item: ModelCallLog): string {
 function callTarget(item: ModelCallLog): string {
   const shot = requestValue(item, 'long_video_shot_id');
   if (shot) return shot;
-  const shots = item.request?.shot_ids;
-  if (Array.isArray(shots) && shots.length) {
-    return shots.length === 1 ? String(shots[0]) : t('modelLogs.shotCount', { n: shots.length });
-  }
   const group = requestValue(item, 'group_id');
   if (group) return shortId(group);
-  const entityTargets: Array<[string, string]> = [
-    ['cast_character_id', 'characterTarget'],
-    ['cast_look_id', 'lookTarget'],
-    ['scene_id', 'sceneTarget'],
-    ['scene_look_id', 'sceneLookTarget'],
-    ['prop_id', 'propTarget'],
-  ];
-  for (const [field, labelKey] of entityTargets) {
-    const value = requestValue(item, field);
-    if (value) return `${t(`modelLogs.${labelKey}`)} ${shortId(value)}`;
-  }
-  const phase = requestValue(item, 'long_video_phase');
-  if (phase && phase !== item.operation) return phase;
+  const voice = requestValue(item, 'voice');
+  if (voice) return voice;
+  if (item.run_id) return shortId(item.run_id);
   if (item.episode_id) return t('modelLogs.wholeEpisode');
   if (item.series_id) return t('modelLogs.seriesLevel');
   return '—';
@@ -375,56 +332,6 @@ function scopeLabel(seriesTitle?: string, episodeTitle?: string, seriesID?: stri
 }
 function episodeLabel(item: ModelCallLog): string {
   return scopeLabel(item.series_title, item.episode_title, item.series_id, item.episode_id);
-}
-const STEP_LABEL_KEYS: Record<string, string> = {
-  source: 'stepSource',
-  story_scenes: 'stepStoryScenes',
-  story_review: 'stepStoryReview',
-  story_repair: 'stepStoryRepair',
-  direction_scenes: 'stepDirectionScenes',
-  direction_shots: 'stepDirectionShots',
-  direction_execution: 'stepDirectionExecution',
-  direction_review: 'stepDirectionReview',
-  direction_repair: 'stepDirectionRepair',
-  blueprint: 'stepBlueprint',
-};
-/** Stage/pass path ("direction_scenes/direction_shots") → readable label. */
-function stepLabel(name: string): string {
-  const value = (name || '').trim();
-  if (!value) return t('modelLogs.stepUnlabeled');
-  return value.split('/').map((part) => {
-    if (part.startsWith('repair_')) return `${t('modelLogs.stepRepair')} ${part.slice('repair_'.length)}`;
-    const key = STEP_LABEL_KEYS[part];
-    return key ? t(`modelLogs.${key}`) : part;
-  }).join(' / ');
-}
-function runEpisodeLabel(run: ModelCallRun): string {
-  return scopeLabel(run.series_title, run.episode_title, run.series_id, run.episode_id);
-}
-function runOperationLabel(run: ModelCallRun): string {
-  const key = OPERATION_LABEL_KEYS[run.operation];
-  return key ? t(`modelLogs.${key}`) : (run.operation || t('modelLogs.kind_llm'));
-}
-function runSubtitle(run: ModelCallRun): string {
-  const parts = [t('modelLogs.runCalls', { n: run.call_count })];
-  if (run.steps.length > 1) parts.push(t('modelLogs.runSteps', { n: run.steps.length }));
-  return parts.join(' · ');
-}
-function runModels(run: ModelCallRun): string {
-  if (!run.models.length) return '—';
-  if (run.models.length === 1) return run.models[0];
-  return `${run.models[0]} + ${run.models.length - 1}`;
-}
-/** The failing round is readable from the collapsed row, not only on expand. */
-function shortError(error: string): string {
-  const text = (error || '').trim();
-  return text.length > 70 ? `${text.slice(0, 70)}…` : text;
-}
-function runCache(run: ModelCallRun) {
-  const read = run.cache_read_tokens || 0;
-  const creation = run.cache_creation_tokens || 0;
-  const input = run.input_tokens || 0;
-  return { read, creation, input, rate: input > 0 ? read / input : 0, hasData: read > 0 || creation > 0 };
 }
 
 onMounted(load);
@@ -506,84 +413,6 @@ onMounted(load);
         <span v-for="column in columns" :key="column.key">{{ column.label }}</span>
         <span></span>
       </div>
-      <template v-if="kind === 'llm'">
-        <article v-for="run in filteredRuns" :key="run.id" class="model-logs-record">
-          <button type="button" class="model-logs-row" :style="{ '--log-grid': gridTemplate }" @click="toggleRun(run)">
-            <span>
-              <strong :title="runEpisodeLabel(run)">{{ runEpisodeLabel(run) }}</strong>
-              <small>{{ formatDate(run.started_at) }}</small>
-              <small v-if="run.error" class="model-logs-run-error" :title="run.error">{{ shortError(run.error) }}</small>
-            </span>
-            <span>
-              <strong class="model-logs-kind" data-kind="llm">{{ runOperationLabel(run) }}</strong>
-              <small :title="run.id">{{ runSubtitle(run) }}</small>
-            </span>
-            <span class="model-logs-model" :title="run.models.join(', ')">
-              {{ runModels(run) }}
-              <small>{{ run.inferred ? t('modelLogs.runInferred') : shortId(run.id) }}</small>
-            </span>
-            <span class="model-logs-tokens">
-              <span class="model-logs-tokens__count"><strong>{{ run.input_tokens.toLocaleString() }}</strong><small> / {{ run.output_tokens.toLocaleString() }}</small></span>
-              <em v-if="runCache(run).hasData">{{ t('modelLogs.cache') }} {{ Math.round(runCache(run).rate * 100) }}%</em>
-            </span>
-            <span>{{ formatDuration(run.duration_ms) }}</span>
-            <span class="model-logs-status" :data-status="run.status">{{ statusLabel(run.status) }}</span>
-            <span class="model-logs-expand">{{ expandedRunId === run.id ? '−' : '+' }}</span>
-          </button>
-          <div v-if="expandedRunId === run.id" class="model-logs-details">
-            <div v-if="run.error" class="model-logs-error"><strong>{{ t('modelLogs.error') }}</strong><p>{{ run.error }}</p></div>
-            <div class="model-logs-meta">
-              <span>{{ t('modelLogs.runId') }}：{{ run.id }}</span>
-              <span>{{ t('modelLogs.runCalls', { n: run.call_count }) }}</span>
-              <span>{{ formatDate(run.started_at) }} → {{ formatDate(run.finished_at) }}</span>
-              <span v-if="run.episode_title">{{ t('modelLogs.episode') }}：{{ run.episode_title }}</span>
-            </div>
-            <section class="model-logs-steps">
-              <h3>{{ t('modelLogs.runStepsTitle') }}</h3>
-              <div class="model-logs-step-grid">
-                <div v-for="(step, index) in run.steps" :key="`${step.name}-${index}`" class="model-logs-step" :data-status="step.status">
-                  <strong>{{ stepLabel(step.name) }}</strong>
-                  <small>{{ t('modelLogs.runCalls', { n: step.calls }) }}</small>
-                  <small>{{ step.input_tokens.toLocaleString() }} / {{ step.output_tokens.toLocaleString() }}</small>
-                  <small>{{ formatDuration(step.duration_ms) }} · {{ statusLabel(step.status) }}</small>
-                  <em v-if="step.error" :title="step.error">{{ step.error }}</em>
-                </div>
-              </div>
-            </section>
-            <section class="model-logs-calls">
-              <h3>{{ t('modelLogs.runCallsTitle') }}</h3>
-              <div v-for="(call, index) in run.calls" :key="call.id" class="model-logs-call">
-                <button type="button" class="model-logs-call__row" @click="toggleCall(call.id)">
-                  <span class="model-logs-call__index">#{{ index + 1 }}</span>
-                  <span class="model-logs-call__step">
-                    {{ stepLabel(call.step || '') }}
-                    <em v-if="(call.attempt || 0) > 1">{{ t('modelLogs.attemptN', { n: call.attempt }) }}</em>
-                  </span>
-                  <span class="model-logs-call__tokens">{{ (call.input_tokens || 0).toLocaleString() }} / {{ (call.output_tokens || 0).toLocaleString() }}</span>
-                  <span>{{ formatDuration(call.duration_ms) }}</span>
-                  <span class="model-logs-status" :data-status="call.status">{{ statusLabel(call.status) }}</span>
-                  <span class="model-logs-expand">{{ expandedCallId === call.id ? '−' : '+' }}</span>
-                </button>
-                <div v-if="expandedCallId === call.id" class="model-logs-call__detail">
-                  <div v-if="call.error" class="model-logs-error"><strong>{{ t('modelLogs.error') }}</strong><p>{{ call.error }}</p></div>
-                  <div class="model-logs-meta">
-                    <span>{{ t('modelLogs.callId') }}：{{ call.id }}</span>
-                    <span>{{ t('modelLogs.model') }}：{{ call.model || '—' }}</span>
-                    <span>{{ t('modelLogs.provider') }}：{{ call.provider || '—' }}</span>
-                    <span>{{ formatDate(call.created_at) }}</span>
-                  </div>
-                  <div v-if="keyFields(call).length || responseFields(call).length" class="model-logs-field-grid">
-                    <div v-for="field in [...keyFields(call), ...responseFields(call)]" :key="field.label" class="model-logs-field">
-                      <span>{{ field.label }}</span><strong>{{ field.value }}</strong>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-          </div>
-        </article>
-      </template>
-      <template v-else>
       <article v-for="item in filtered" :key="item.id" class="model-logs-record">
         <button type="button" class="model-logs-row" :style="{ '--log-grid': gridTemplate }" @click="toggleExpand(item)">
           <template v-for="column in columns" :key="column.key">
@@ -615,20 +444,17 @@ onMounted(load);
               <span v-else>—</span>
             </span>
             <span v-else-if="column.key === 'final'" class="model-logs-preview">
-              <template v-if="assetIds(item).length">
+              <template v-if="item.kind === 'audio'">
+                <span v-if="assetIds(item).length" class="model-logs-task" :title="assetIds(item)[0]">{{ shortId(assetIds(item)[0]) }}</span>
+                <span v-else>—</span>
+              </template>
+              <template v-else-if="assetIds(item).length">
                 <span v-for="id in assetIds(item).slice(0, 2)" :key="id" class="model-logs-preview__item">
                   <img :src="assetThumb(id)" :alt="id" loading="lazy" @error="hideBrokenImage">
                   <span v-if="item.kind === 'video'" class="model-logs-preview__play" aria-hidden="true">▶</span>
                 </span>
               </template>
               <span v-else>—</span>
-            </span>
-            <span v-else-if="column.key === 'fields'" class="model-logs-field-chips">
-              <em v-for="(field, index) in tableFields(item)" :key="index" :title="`${field.label}: ${field.value}`">{{ field.value }}</em>
-              <small v-if="!tableFields(item).length">—</small>
-            </span>
-            <span v-else-if="column.key === 'task'" class="model-logs-task" :title="item.task_id || ''">
-              {{ shortId(item.task_id) || '—' }}
             </span>
             <span v-else-if="column.key === 'duration'">{{ formatDuration(item.duration_ms) }}</span>
             <span v-else-if="column.key === 'status'" class="model-logs-status" :data-status="item.status">{{ statusLabel(item.status) }}</span>
@@ -644,10 +470,16 @@ onMounted(load);
               <span v-if="expandedLog.episode_title">{{ t('modelLogs.episode') }}：{{ expandedLog.episode_title }}</span>
               <span v-if="expandedLog.job_id">{{ t('modelLogs.jobId') }}：{{ expandedLog.job_id }}</span>
               <span v-if="expandedLog.task_id">{{ t('modelLogs.taskId') }}：{{ expandedLog.task_id }}</span>
+              <span v-if="expandedLog.run_id">{{ t('modelLogs.runId') }}：{{ expandedLog.run_id }}</span>
+              <span>{{ formatDate(expandedLog.created_at) }}</span>
             </div>
-            <div v-if="(expandedLog.kind === 'image' || expandedLog.kind === 'video') && promptText(expandedLog)" class="model-logs-prompt-detail">
+            <div v-if="(expandedLog.kind === 'image' || expandedLog.kind === 'video' || expandedLog.kind === 'audio') && promptText(expandedLog)" class="model-logs-prompt-detail">
               <h3>{{ t('modelLogs.prompt') }}</h3>
               <p>{{ promptText(expandedLog) }}</p>
+            </div>
+            <div v-if="expandedLog.kind === 'audio' && assetIds(expandedLog).length" class="model-logs-audios">
+              <h3>{{ t('modelLogs.finalAudio') }}</h3>
+              <audio v-for="id in assetIds(expandedLog)" :key="id" :src="assetFile(id)" controls preload="metadata"></audio>
             </div>
             <div v-if="(expandedLog.kind === 'image' || expandedLog.kind === 'video') && (referenceIds(expandedLog).length || assetIds(expandedLog).length)" class="model-logs-image-groups">
               <section v-if="referenceIds(expandedLog).length">
@@ -679,7 +511,6 @@ onMounted(load);
           <p v-else>{{ t('modelLogs.detailsLoading') }}</p>
         </div>
       </article>
-      </template>
     </div>
   </section>
 </template>
@@ -740,10 +571,10 @@ onMounted(load);
 .model-logs-preview__play { position: absolute; inset: 0; display: grid; place-items: center; border-radius: var(--film-radius-xs); background: rgb(0 0 0 / 28%); color: var(--film-on-accent); font-size: var(--film-text-2xs); line-height: 1; pointer-events: none; }
 .model-logs-videos { display: flex; flex-wrap: wrap; gap: 10px; }
 .model-logs-videos video { width: 320px; max-width: 100%; border: 1px solid var(--film-line); border-radius: var(--film-radius-sm); background: #000; }
-.model-logs-field-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
-.model-logs-field-chips em { padding: 2px 6px; border-radius: var(--film-radius-xs); background: var(--dq-fill-secondary); color: var(--dq-label-secondary); font-size: var(--film-text-2xs); font-style: normal; white-space: nowrap; }
-.model-logs-field-chips small { display: inline; margin: 0; }
 .model-logs-task { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dq-label-secondary); font-family: var(--dq-font-mono, monospace); font-size: var(--film-text-2xs); }
+.model-logs-audios { display: grid; gap: 10px; margin-bottom: 16px; }
+.model-logs-audios h3 { margin: 0; font-size: var(--film-text-xs); font-weight: 550; }
+.model-logs-audios audio { width: min(420px, 100%); }
 .model-logs-status { color: var(--film-accent); }
 .model-logs-status[data-status='failed'] { color: var(--dq-danger); }
 .model-logs-status[data-status='running'], .model-logs-status[data-status='queued'] { color: var(--dq-warning); }
@@ -762,24 +593,6 @@ onMounted(load);
 .model-logs-empty { padding: 48px 24px; border: 1px solid var(--film-line); border-radius: var(--film-radius-sm); background: var(--film-panel); color: var(--dq-label-secondary); text-align: center; font-size: var(--film-text-sm); }
 .model-logs-empty h2 { margin: 0 0 10px; color: var(--dq-label-primary); font-size: var(--film-text-lg); font-weight: 550; }
 .model-logs-empty p { margin: 0; }
-.model-logs-row .model-logs-run-error { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--dq-danger); }
-.model-logs-steps, .model-logs-calls { margin-bottom: 18px; }
-.model-logs-steps h3, .model-logs-calls h3 { margin: 0 0 10px; color: var(--dq-label-primary); font-size: var(--film-text-xs); font-weight: 550; }
-.model-logs-step-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
-.model-logs-step { display: grid; align-content: start; gap: 4px; padding: 10px 12px; border: 1px solid var(--film-line); border-radius: var(--film-radius-sm); background: var(--film-canvas); }
-.model-logs-step[data-status='failed'] { border-color: color-mix(in srgb, var(--dq-danger) 45%, var(--film-line)); }
-.model-logs-step strong { font-size: var(--film-text-sm); font-weight: 550; overflow-wrap: anywhere; }
-.model-logs-step small { color: var(--dq-label-secondary); font-size: var(--film-text-2xs); font-variant-numeric: tabular-nums; }
-.model-logs-step em { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; color: var(--dq-danger); font-size: var(--film-text-2xs); font-style: normal; overflow-wrap: anywhere; }
-.model-logs-call { border-top: 1px solid var(--film-line); }
-.model-logs-call:first-of-type { border-top: 0; }
-.model-logs-call__row { display: grid; grid-template-columns: 40px minmax(0, 1fr) 130px 70px 60px 20px; gap: 12px; align-items: center; width: 100%; padding: 9px 4px; border: 0; border-radius: 0; background: transparent; color: var(--dq-label-primary); font-size: var(--film-text-xs); text-align: left; }
-.model-logs-call__row:hover { background: var(--dq-fill-secondary); }
-.model-logs-call__index { color: var(--dq-label-secondary); font-size: var(--film-text-2xs); font-variant-numeric: tabular-nums; }
-.model-logs-call__step { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-logs-call__step em { margin-left: 6px; color: var(--dq-warning); font-size: var(--film-text-2xs); font-style: normal; }
-.model-logs-call__tokens { color: var(--dq-label-secondary); font-variant-numeric: tabular-nums; }
-.model-logs-call__detail { padding: 4px 4px 14px 44px; }
-@media (max-width: 1100px) { .model-logs-summary-grid { grid-template-columns: repeat(3, 1fr); } .model-logs-table-header { display: none; } .model-logs-row { grid-template-columns: repeat(3, 1fr); row-gap: 16px; } .model-logs-expand { position: absolute; right: 18px; } .model-logs-record { position: relative; } .model-logs-call__row { grid-template-columns: 34px minmax(0, 1fr) 100px 60px 54px 16px; gap: 8px; } }
+@media (max-width: 1100px) { .model-logs-summary-grid { grid-template-columns: repeat(3, 1fr); } .model-logs-table-header { display: none; } .model-logs-row { grid-template-columns: repeat(3, 1fr); row-gap: 16px; } .model-logs-expand { position: absolute; right: 18px; } .model-logs-record { position: relative; } }
 @media (max-width: 640px) { .model-logs-summary-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; } .model-logs-summary { padding: 14px; } .model-logs-row { grid-template-columns: 1fr 1fr; } .model-logs-tabs { gap: 20px; } }
 </style>

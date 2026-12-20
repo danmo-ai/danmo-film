@@ -1,7 +1,6 @@
 import type {
   ScriptContinuityIssue,
   ScriptContinuityState,
-  ScriptDialogueOccurrence,
   ScriptPipeline,
   ScriptRuleFinding,
   ScriptSceneArtifact,
@@ -40,13 +39,23 @@ export interface StorySceneProjection {
   beats: StoryBeatProjection[];
   /** Same-scene shots which do not reference any known beat. */
   unlinkedShots: ScriptShotListItem[];
-  continuity: ScriptContinuityState | null;
+  continuity: {
+    story_time?: string;
+    location_id?: string;
+    location_look_id?: string;
+    cast_present?: string[];
+  } | null;
 }
 
 export interface StoryDialogueProjection {
   sceneId: string;
   sceneHeading: string;
-  occurrence: ScriptDialogueOccurrence;
+  shotId: string;
+  lineIndex: number;
+  speakerId: string;
+  speakerName: string;
+  text: string;
+  visibility: string;
 }
 
 export type StoryIssueSource = 'story_review' | 'rule_findings' | 'continuity';
@@ -313,17 +322,9 @@ function episodeIssue(
   };
 }
 
-/** Only the three story review channels requested by the story workspace. */
-export function buildStoryIssueProjection(pipeline?: ScriptPipeline | null): StoryIssueProjection[] {
-  if (!pipeline) return [];
-  const rows: StoryIssueProjection[] = [];
-  const append = (values: StoryIssueProjection['raw'][] | undefined, source: StoryIssueSource) => {
-    (values ?? []).forEach((value, index) => rows.push(episodeIssue(value, source, index)));
-  };
-  append(pipeline.story_review?.issues, 'story_review');
-  append(pipeline.rule_findings, 'rule_findings');
-  append(pipeline.continuity_report?.issues, 'continuity');
-  return rows;
+/** The current pipeline does not store review records. */
+export function buildStoryIssueProjection(_pipeline?: ScriptPipeline | null): StoryIssueProjection[] {
+  return [];
 }
 
 /**
@@ -381,12 +382,10 @@ export function buildStoryProjection(pipeline?: ScriptPipeline | null): StoryPro
     }
   }
 
-  const continuityByScene = new Map(
-    (pipeline.continuity_report?.scene_states ?? []).map((state) => [state.scene_id, state]),
-  );
   const scenes: StorySceneProjection[] = sceneOrder.map((sceneId) => {
     const scene = sceneById.get(sceneId) ?? null;
     const artifact = artifacts[sceneId] ?? Object.values(artifacts).find((row) => row?.scene_id === sceneId) ?? null;
+    const breakdown = artifact?.breakdown;
     const beats = (artifact?.analysis?.beats ?? []).map((beat) => ({
       beat,
       shots: shotsByBeat.get(beat.beat_id) ?? [],
@@ -402,16 +401,40 @@ export function buildStoryProjection(pipeline?: ScriptPipeline | null): StoryPro
       heading: text(scene?.heading) || text(artifact?.breakdown?.heading) || sceneId,
       beats,
       unlinkedShots,
-      continuity: continuityByScene.get(sceneId) ?? null,
+      continuity: breakdown
+        ? {
+            story_time: breakdown.story_time,
+            location_id: breakdown.location_id,
+            location_look_id: breakdown.location_look_id,
+            cast_present: breakdown.cast_present,
+          }
+        : null,
     };
   });
 
   const sceneHeadings = new Map(scenes.map((scene) => [scene.sceneId, scene.heading]));
+  const characterNames = new Map(
+    (pipeline.entity_registry?.characters ?? []).map((row) => [text(row.character_id), text(row.name)]),
+  );
   const dialogues: StoryDialogueProjection[] = [];
-  for (const scene of scenes) {
-    for (const occurrence of scene.artifact?.breakdown?.dialogue_occurrences ?? []) {
-      dialogues.push({ sceneId: scene.sceneId, sceneHeading: scene.heading, occurrence });
-    }
+  for (const shot of pipeline.shot_list ?? []) {
+    const sceneId = text(shot.scene_id) || beatScene.get(text(shot.source_beat_ids?.[0])) || '';
+    const lines = shot.dialogue_lines ?? [];
+    lines.forEach((line, lineIndex) => {
+      const lineText = text(line?.text);
+      if (!lineText) return;
+      const speakerId = text(line?.speaker_id);
+      dialogues.push({
+        sceneId,
+        sceneHeading: sceneHeadings.get(sceneId) || sceneId,
+        shotId: text(shot.shot_id),
+        lineIndex,
+        speakerId,
+        speakerName: characterNames.get(speakerId) || speakerId,
+        text: lineText,
+        visibility: text(line?.visibility),
+      });
+    });
   }
   const issues = buildStoryIssueProjection(pipeline);
   return {
@@ -421,7 +444,7 @@ export function buildStoryProjection(pipeline?: ScriptPipeline | null): StoryPro
     issueSummary: summarizeStoryIssues(issues),
     orphanShots: (pipeline.shot_list ?? []).filter((shot) => !linkedShotIds.has(shot.shot_id)),
     linkedShotCount: linkedShotIds.size,
-    hypothesisCount: pipeline.story_map?.hypotheses?.length ?? 0,
+    hypothesisCount: 0,
     openQuestionCount: pipeline.story_map?.open_questions?.length ?? 0,
   };
 }

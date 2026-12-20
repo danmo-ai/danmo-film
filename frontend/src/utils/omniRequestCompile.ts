@@ -1,5 +1,5 @@
 /**
- * Omni request contracts — TypeScript mirror of core/port/omni.go.
+ * Omni request contracts for the Film API.
  * ShotGroup is the only video generation unit. The server recompiles and
  * verifies every request from the locked package; this module exists for
  * preview, cost audit and fail-loud client-side validation only.
@@ -393,6 +393,8 @@ export interface MediaGroupPreview {
   generate_audio: boolean;
   needs_audio_track: boolean;
   shot_specs: OmniShotSpec[];
+  shots?: import('@/types').ScriptShotListItem[];
+  packages?: import('@/types').ScriptGenerationPackage[];
   references?: OmniReference[];
   pending_reason?: string;
   continuation_frame_asset_ref?: string;
@@ -401,6 +403,43 @@ export interface MediaGroupPreview {
   guide_video_asset_ref?: string;
   spatial_control_level?: 'L0' | 'L1' | 'L2' | 'L3';
   warnings?: string[];
+}
+
+export interface PrevizHandoffGroup {
+  group_id: string;
+  source_hash?: string;
+  space_id: string;
+  duration_sec: number;
+  duration_frames: number;
+  workdir: string;
+  shot_config: string;
+  output_video: string;
+  start_frame: string;
+  end_frame: string;
+  validation: string;
+  guide_video_asset_ref?: string;
+  guide_video_stale?: boolean;
+  warnings?: string[];
+}
+
+export interface PrevizHandoff {
+  contract_version: 'previz_handoff.v1';
+  episode_id: string;
+  output_size?: string;
+  fps: number;
+  previz_dir: string;
+  prepared: boolean;
+  world?: {
+    world_id: string;
+    root: string;
+    blend: string;
+    manifest?: string;
+    read_only: boolean;
+    version: string;
+    content_hash?: string;
+    compatibility: string;
+  };
+  groups: PrevizHandoffGroup[];
 }
 
 /** Reference role buckets — frame conditions are never plain references. */

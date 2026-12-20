@@ -2,13 +2,12 @@
   <section class="lv-story-artifacts lv-section" :aria-label="$tt('video.longVideoArtifactsTitle')">
     <header class="lv-story-artifacts__header">
       <div class="lv-story-artifacts__heading">
-        <p>{{ copy('流程：剧本规范化 → 故事包 → 导演镜头表 → 导演执行包 → 确认制作方案；镜头组不属于故事层级。', 'Flow: script normalization → story bundle → shot list → direction bundle → approval; ShotGroups are not story hierarchy.') }}</p>
+        <p>{{ copy('流程：故事回合 → 故事审校回合 → 导演回合 → 导演审校回合 → 确认制作方案；镜头组不属于故事层级。', 'Flow: story turn → story review turn → direction turn → direction review turn → blueprint approval; ShotGroups are not story hierarchy.') }}</p>
       </div>
       <dl v-if="pipeline" class="lv-story-artifacts__totals" aria-label="Story artifact totals">
         <div><dt>{{ copy('场', 'Scenes') }}</dt><dd>{{ story.scenes.length }}</dd></div>
         <div><dt>{{ $tt('video.longVideoArtifactsBeats') }}</dt><dd>{{ beatCount }}</dd></div>
         <div><dt>{{ $tt('video.longVideoArtifactsDialogueOccurrences') }}</dt><dd>{{ story.dialogues.length }}</dd></div>
-        <div><dt>{{ copy('待处理问题', 'Open issues') }}</dt><dd>{{ story.issueSummary.open }}</dd></div>
       </dl>
     </header>
 
@@ -34,7 +33,7 @@
 
     <div v-if="!pipeline" class="lv-story-artifacts__empty lv-story-artifacts__empty--page">
       <strong>{{ copy('尚无故事产物', 'No story artifacts yet') }}</strong>
-      <p>{{ copy('完成剧本解析后，这里会显示真实的场、节拍、台词与审校记录。', 'Story scenes, beats, dialogue and review records appear here after script parsing.') }}</p>
+      <p>{{ copy('完成剧本解析后，这里会显示真实的场、节拍与台词。', 'Story scenes, beats and dialogue appear here after script parsing.') }}</p>
     </div>
 
     <div
@@ -53,37 +52,17 @@
             <p v-else class="lv-story-artifacts__muted">{{ copy('暂未生成一句话梗概。', 'No logline has been generated.') }}</p>
           </article>
           <article class="lv-story-card lv-story-card--lead">
-            <span class="lv-story-card__label">{{ $tt('video.longVideoArtifactsConflict') }}</span>
-            <p v-if="pipeline.story_map?.core_conflict">{{ pipeline.story_map.core_conflict }}</p>
-            <p v-else class="lv-story-artifacts__muted">{{ copy('暂未记录核心冲突。', 'No core conflict has been recorded.') }}</p>
+            <span class="lv-story-card__label">{{ copy('类型与情绪', 'Genre and mood') }}</span>
+            <p v-if="pipeline.story_map?.genre || pipeline.story_map?.mood">{{ [pipeline.story_map?.genre, pipeline.story_map?.mood].filter(Boolean).join(' · ') }}</p>
+            <p v-else class="lv-story-artifacts__muted">{{ copy('暂未记录类型与情绪。', 'No genre or mood has been recorded.') }}</p>
           </article>
         </div>
 
-        <section class="lv-story-section">
-          <header class="lv-story-section__head">
-            <h3>{{ $tt('video.longVideoArtifactsGlobalBeats') }}</h3>
-            <span>{{ pipeline.global_beats?.length ?? 0 }}</span>
-          </header>
-          <p v-if="!pipeline.global_beats?.length" class="lv-story-artifacts__empty">
-            {{ copy('暂无全局事件；不会用场节拍或镜头组补造。', 'No global beats. Scene beats or ShotGroups are not substituted.') }}
-          </p>
-          <ol v-else class="lv-global-beats">
-            <li v-for="beat in pipeline.global_beats" :key="beat.beat_id">
-              <span class="lv-story-artifacts__id">{{ beat.beat_id }}</span>
-              <div><p>{{ beat.event || copy('事件文本为空', 'Event text is empty') }}</p><small>{{ beat.scene_id || copy('未关联场', 'No scene') }}</small></div>
-              <span v-if="beat.cause_ids?.length" class="lv-story-artifacts__causes">
-                {{ $tt('video.longVideoArtifactsBeatCause') }} · {{ beat.cause_ids.join(' → ') }}
-              </span>
-            </li>
-          </ol>
-        </section>
-
         <div class="lv-story-artifacts__summary-grid">
-          <section class="lv-story-section">
-            <header class="lv-story-section__head"><h3>{{ $tt('video.longVideoArtifactsHypotheses') }}</h3><span>{{ story.hypothesisCount }}</span></header>
-            <p v-if="!pipeline.story_map?.hypotheses?.length" class="lv-story-artifacts__empty">{{ copy('暂无推断假设。', 'No hypotheses recorded.') }}</p>
-            <ul v-else class="lv-story-list"><li v-for="(item, index) in pipeline.story_map.hypotheses" :key="`${index}-${item}`">{{ item }}</li></ul>
-          </section>
+          <article class="lv-story-card">
+            <span class="lv-story-card__label">{{ copy('导演预设', 'Director profile') }}</span>
+            <p>{{ pipeline.story_map?.director_profile_id || 'default' }}</p>
+          </article>
           <section class="lv-story-section">
             <header class="lv-story-section__head"><h3>{{ $tt('video.longVideoArtifactsOpenQuestions') }}</h3><span>{{ story.openQuestionCount }}</span></header>
             <p v-if="!pipeline.story_map?.open_questions?.length" class="lv-story-artifacts__empty">{{ copy('暂无待确认问题。', 'No open questions recorded.') }}</p>
@@ -113,11 +92,10 @@
         <div v-if="activeScene" class="lv-story-scenes__detail">
           <header class="lv-story-scene-head">
             <div><span class="lv-story-artifacts__id">{{ activeScene.sceneId }}</span><h3>{{ activeScene.heading }}</h3></div>
-            <div v-if="activeScene.scene" class="lv-story-scene-head__meta">
-              <span v-if="activeScene.scene.int_ext">{{ activeScene.scene.int_ext }}</span>
-              <span v-if="activeScene.scene.location_text">{{ activeScene.scene.location_text }}</span>
-              <span v-if="activeScene.scene.story_time">{{ activeScene.scene.story_time }}</span>
-              <span v-if="formatSourceLines(activeScene.scene.source_start_line, activeScene.scene.source_end_line)">{{ formatSourceLines(activeScene.scene.source_start_line, activeScene.scene.source_end_line) }}</span>
+            <div class="lv-story-scene-head__meta">
+              <span v-if="locationName(activeScene.continuity?.location_id)">{{ locationName(activeScene.continuity?.location_id) }}</span>
+              <span v-if="activeScene.continuity?.story_time">{{ activeScene.continuity.story_time }}</span>
+              <span v-if="activeScene.scene && formatSourceLines(activeScene.scene.source_start_line, activeScene.scene.source_end_line)">{{ formatSourceLines(activeScene.scene.source_start_line, activeScene.scene.source_end_line) }}</span>
             </div>
             <p v-if="activeScene.scene?.synopsis">{{ activeScene.scene.synopsis }}</p>
           </header>
@@ -127,10 +105,9 @@
             <article v-for="(entry, beatIndex) in activeScene.beats" :key="entry.beat.beat_id" class="lv-story-beat">
               <div class="lv-story-beat__rail"><span>{{ String(beatIndex + 1).padStart(2, '0') }}</span><i /></div>
               <div class="lv-story-beat__body">
-                <header><span class="lv-story-artifacts__id">{{ entry.beat.beat_id }}</span><span v-if="entry.beat.beat_type">{{ entry.beat.beat_type }}</span><span v-if="entry.beat.interpretive">{{ copy('解释性', 'Interpretive') }}</span></header>
+                <header><span class="lv-story-artifacts__id">{{ entry.beat.beat_id }}</span><span v-if="entry.beat.beat_type">{{ entry.beat.beat_type }}</span></header>
                 <dl class="lv-story-beat__facts">
                   <div><dt>{{ $tt('video.longVideoArtifactsBeatEvent') }} · source_event</dt><dd>{{ entry.beat.source_event || copy('未记录', 'Not recorded') }}</dd></div>
-                  <div><dt>{{ copy('效果', 'Effect') }} · effect</dt><dd>{{ entry.beat.effect || copy('未记录', 'Not recorded') }}</dd></div>
                 </dl>
                 <p class="lv-story-beat__source">{{ copy('原文行', 'Source') }} · {{ formatSourceLines(entry.beat.source_start_line, entry.beat.source_end_line) || copy('未记录', 'Not recorded') }}</p>
                 <div class="lv-story-beat__shots">
@@ -139,8 +116,8 @@
                   <div v-else class="lv-story-shot-links">
                     <button v-for="shot in entry.shots" :key="shot.shot_id" type="button" :title="copy('打开镜头', 'Open shot')" @click="emit('open-shot', shot.shot_id)">
                       <span class="lv-story-artifacts__id">{{ shot.shot_id }}</span>
-                      <span>{{ [shot.shot_size, shot.camera_angle].filter(Boolean).join(' · ') }}</span>
-                      <strong>{{ shot.visual_action || shot.narrative_purpose || copy('镜头内容未记录', 'Shot content not recorded') }}</strong>
+                      <span>{{ [shot.shot_size, shot.shot_function].filter(Boolean).join(' · ') }}</span>
+                      <strong>{{ shotLine(shot) }}</strong>
                       <span aria-hidden="true">↗</span>
                     </button>
                   </div>
@@ -157,23 +134,23 @@
         </div>
       </div>
 
-      <!-- Verbatim dialogue occurrences and evidence. -->
+      <!-- Shot-owned dialogue lines. -->
       <div v-else-if="activeTab === 'dialogue'" class="lv-story-dialogue">
-        <header class="lv-story-section__head"><div><h3>{{ $tt('video.longVideoArtifactsDialogueOccurrences') }}</h3><p>{{ copy('逐字展示 occurrence 文本，不从镜头对白反向拼接。', 'Verbatim occurrence text; dialogue is not reconstructed from shots.') }}</p></div><span>{{ story.dialogues.length }}</span></header>
-        <p v-if="!story.dialogues.length" class="lv-story-artifacts__empty lv-story-artifacts__empty--page">{{ copy('暂无台词 occurrence。无台词场景不会被填入示例文本。', 'No dialogue occurrences. Empty scenes are never filled with sample text.') }}</p>
+        <header class="lv-story-section__head"><div><h3>{{ $tt('video.longVideoArtifactsDialogueOccurrences') }}</h3><p>{{ copy('按镜头展示 dialogue_lines。说话人姓名从角色文件读取。', 'Dialogue lines from each shot. Speaker names come from the character files.') }}</p></div><span>{{ story.dialogues.length }}</span></header>
+        <p v-if="!story.dialogues.length" class="lv-story-artifacts__empty lv-story-artifacts__empty--page">{{ copy('镜头尚未写入台词。', 'No shot has dialogue lines yet.') }}</p>
         <div v-else class="lv-story-dialogue__groups">
           <section v-for="group in dialogueGroups" :key="group.sceneId" class="lv-story-dialogue__scene">
             <button type="button" class="lv-story-dialogue__scene-head" @click="openScene(group.sceneId)"><span>{{ group.sceneHeading }}</span><small>{{ group.sceneId }} · {{ group.rows.length }}</small></button>
-            <article v-for="row in group.rows" :key="row.occurrence.occurrence_id" class="lv-dialogue-row">
-              <header><span class="lv-story-artifacts__id">{{ row.occurrence.occurrence_id }}</span><strong>{{ speakerName(row.occurrence) }}</strong><span class="lv-story-chip">{{ dialogueVisibilityLabel(row.occurrence.visibility, uiLocale) }}</span></header>
-              <blockquote>{{ row.occurrence.text }}</blockquote>
-              <p v-if="row.occurrence.parenthetical" class="lv-dialogue-row__cue">{{ row.occurrence.parenthetical }}</p>
+            <article v-for="row in group.rows" :key="`${row.shotId}-${row.lineIndex}`" class="lv-dialogue-row">
+              <header>
+                <button type="button" class="lv-story-artifacts__id" @click="emit('open-shot', row.shotId)">{{ row.shotId }}</button>
+                <strong>{{ row.speakerName || copy('说话人未解析', 'Unresolved speaker') }}</strong>
+                <span class="lv-story-chip">{{ dialogueVisibilityLabel(row.visibility, uiLocale) }}</span>
+              </header>
+              <blockquote>{{ row.text }}</blockquote>
               <dl class="lv-dialogue-row__evidence">
-                <div><dt>speaker_id</dt><dd>{{ row.occurrence.speaker_id || copy('未解析', 'Unresolved') }}</dd></div>
-                <div><dt>resolution_status</dt><dd>{{ row.occurrence.resolution_status || copy('未记录', 'Not recorded') }}</dd></div>
-                <div><dt>{{ copy('证据行', 'Evidence lines') }}</dt><dd>{{ formatSourceLines(row.occurrence.evidence?.source_start_line, row.occurrence.evidence?.source_end_line) || copy('未记录', 'Not recorded') }}</dd></div>
+                <div><dt>speaker_id</dt><dd>{{ row.speakerId || copy('未解析', 'Unresolved') }}</dd></div>
               </dl>
-              <p class="lv-dialogue-row__quote"><span>evidence</span>{{ row.occurrence.evidence?.quote || copy('未提供原文证据引文。', 'No source evidence quote provided.') }}</p>
             </article>
           </section>
         </div>
@@ -186,70 +163,31 @@
         <div v-else class="lv-continuity-list">
           <article v-for="row in continuityRows" :key="row.sceneId" class="lv-continuity-card">
             <header><div><span class="lv-story-artifacts__id">{{ row.sceneId }}</span><h3>{{ row.heading }}</h3></div><button type="button" @click="openScene(row.sceneId)">{{ copy('查看场与节拍', 'View scene & beats') }} ↗</button></header>
-            <p v-if="!row.state" class="lv-story-artifacts__empty">{{ copy('该场暂无 continuity_report.scene_states 记录。', 'This scene has no continuity_report.scene_states record.') }}</p>
+            <p v-if="!row.state" class="lv-story-artifacts__empty">{{ copy('该场暂无场拆解记录。', 'This scene has no breakdown record.') }}</p>
             <template v-else>
               <dl class="lv-continuity-card__location">
-                <div><dt>{{ copy('场景', 'Scene') }}</dt><dd>{{ locationLabel(row) }}</dd></div>
-                <div><dt>{{ $tt('video.longVideoArtifactsStoryTime') }}</dt><dd>{{ storyTimeLabel(row) }}</dd></div>
+                <div><dt>{{ copy('场景', 'Scene') }}</dt><dd>{{ locationLabel(row.state?.location_id) }}</dd></div>
+                <div><dt>{{ $tt('video.longVideoArtifactsStoryTime') }}</dt><dd>{{ row.state?.story_time || copy('未记录', 'Not recorded') }}</dd></div>
                 <div><dt>{{ copy('场景装扮', 'Scene look') }}</dt><dd>{{ row.state.location_look_id || copy('未记录', 'Not recorded') }}</dd></div>
               </dl>
-              <div class="lv-continuity-card__states">
-                <section><h4>{{ copy('人物 look', 'Character looks') }}</h4><RecordRows :record="row.state.character_look_ids" :empty="copy('未记录人物 look。', 'No character looks recorded.')" /></section>
-                <section><h4>{{ copy('人物状态', 'Character states') }}</h4><RecordRows :record="row.state.character_states" :empty="copy('未记录人物状态。', 'No character states recorded.')" /></section>
-                <section><h4>{{ $tt('video.longVideoArtifactsProps') }}</h4><RecordRows :record="propRows(row.state)" :empty="copy('未记录道具状态或持有人。', 'No prop state or holder recorded.')" /></section>
-              </div>
-              <p v-if="row.state.entry_notes || row.state.exit_notes" class="lv-continuity-card__notes"><span v-if="row.state.entry_notes">{{ copy('入场', 'Entry') }} · {{ row.state.entry_notes }}</span><span v-if="row.state.exit_notes">{{ copy('出场', 'Exit') }} · {{ row.state.exit_notes }}</span></p>
+              <p class="lv-continuity-card__notes">{{ copy('出场人物', 'Cast present') }} · {{ row.state.cast_present?.join('、') || copy('未记录', 'Not recorded') }}</p>
             </template>
           </article>
         </div>
       </div>
 
-      <!-- Story review, deterministic rules and continuity findings. -->
-      <div v-else class="lv-story-review">
-        <ol class="lv-review-flow" :aria-label="copy('审校流程', 'Review flow')">
-          <li v-for="(step, index) in reviewFlowSteps" :key="step.id" :class="{ 'is-done': step.done, 'is-current': step.current }">
-            <span class="lv-review-flow__index">{{ index + 1 }}</span>
-            <span class="lv-review-flow__copy"><strong>{{ step.label }}</strong><small>{{ step.hint }}</small></span>
-          </li>
-        </ol>
-        <header class="lv-story-review__summary">
-          <div><h3>{{ copy('审校记录', 'Review records') }}</h3><p>{{ copy('按来源列出 story_review、rule_findings 与 continuity issues，不用旧 Gate 推断状态。', 'Story review, rule findings and continuity issues; states are never inferred from legacy gates.') }}</p></div>
-          <dl><div><dt>{{ copy('全部', 'Total') }}</dt><dd>{{ story.issueSummary.total }}</dd></div><div><dt>{{ reviewStage === 'confirm' ? copy('待确认', 'Awaiting confirm') : copy('待处理', 'Open') }}</dt><dd>{{ story.issueSummary.open }}</dd></div><div><dt>{{ copy('已解决', 'Resolved') }}</dt><dd>{{ story.issueSummary.resolved }}</dd></div><div><dt>{{ copy('已确认', 'Confirmed') }}</dt><dd>{{ story.issueSummary.accepted }}</dd></div></dl>
-        </header>
-        <div class="lv-story-review__filters" role="group" :aria-label="copy('按来源筛选', 'Filter by source')">
-          <button type="button" :class="{ 'is-active': reviewFilter === 'all' }" @click="reviewFilter = 'all'">{{ copy('全部来源', 'All sources') }} · {{ story.issues.length }}</button>
-          <button v-for="source in storyIssueSources" :key="source" type="button" :class="{ 'is-active': reviewFilter === source }" @click="reviewFilter = source">{{ storyIssueSourceLabel(source, uiLocale) }} · {{ story.issueSummary.bySource[source] }}</button>
-        </div>
-        <p v-if="!story.issues.length" class="lv-story-artifacts__empty lv-story-artifacts__empty--page">{{ copy('暂无审校问题。这仅表示记录为空，不推断审批状态。', 'No review findings. This does not imply an approval state.') }}</p>
-        <p v-else-if="!filteredIssues.length" class="lv-story-artifacts__empty lv-story-artifacts__empty--page">{{ copy('该来源暂无记录。', 'No findings for this source.') }}</p>
-        <div v-else class="lv-finding-list">
-          <article v-for="issue in filteredIssues" :key="`${issue.source}-${issue.id}`" class="lv-finding-card" :class="`is-${issue.severity || 'unspecified'}`">
-            <header><div><span class="lv-story-chip">{{ storyIssueSourceLabel(issue.source, uiLocale) }}</span><span v-if="issue.severity" class="lv-story-chip lv-story-chip--severity">{{ issue.severity }}</span><span class="lv-story-artifacts__id">{{ issue.id }}</span></div><strong>{{ copy('状态', 'Status') }} · {{ findingStatusLabel(issue.status) }}</strong></header>
-            <p class="lv-finding-card__problem">{{ issue.problem || copy('问题描述为空', 'Problem description is empty') }}</p>
-            <dl><div><dt>field_path</dt><dd><code>{{ issue.fieldPath || copy('未记录', 'Not recorded') }}</code></dd></div><div v-if="issue.sceneId"><dt>scene_id</dt><dd>{{ issue.sceneId }}</dd></div><div v-if="issue.artifactId"><dt>artifact_id</dt><dd>{{ issue.artifactId }}</dd></div><div v-if="issue.action"><dt>action</dt><dd>{{ issue.action }}</dd></div></dl>
-            <section><span>repair_instruction</span><p>{{ issue.repairInstruction || copy('未提供修复说明。', 'No repair instruction provided.') }}</p></section>
-            <blockquote v-if="issue.evidenceQuote">{{ issue.evidenceQuote }}</blockquote>
-            <small v-if="formatSourceLines(issue.sourceStartLine, issue.sourceEndLine)">{{ formatSourceLines(issue.sourceStartLine, issue.sourceEndLine) }}</small>
-          </article>
-        </div>
-      </div>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import type { PropType } from 'vue';
-import type { ScriptDialogueOccurrence, ScriptContinuityState, ScriptPipeline } from '@/types';
-import { pipelineBlueprintApproved } from '@/utils/scriptPipeline';
+import type { ScriptPipeline, ScriptShotListItem } from '@/types';
 import {
   buildStoryProjection,
   dialogueVisibilityLabel,
   formatSourceLines,
-  storyIssueSourceLabel,
-  storyIssueSources,
-  type StoryIssueSource,
 } from '@/utils/longVideoArtifacts';
 
 const props = withDefaults(defineProps<{
@@ -266,37 +204,15 @@ const emit = defineEmits<{
 const { t: $tt, locale } = useI18n();
 const uiLocale = computed(() => (locale.value.startsWith('zh') ? 'zh' : 'en'));
 const copy = (zh: string, en: string) => (uiLocale.value === 'zh' ? zh : en);
-const activeTab = ref<'overview' | 'scenes' | 'dialogue' | 'continuity' | 'review'>('overview');
+const activeTab = ref<'overview' | 'scenes' | 'dialogue' | 'continuity'>('overview');
 const localSceneId = ref('');
-const reviewFilter = ref<'all' | StoryIssueSource>('all');
 const story = computed(() => buildStoryProjection(props.pipeline));
-const reviewStage = computed<'draft' | 'review' | 'repair' | 'confirm' | 'done'>(() => {
-  const pipe = props.pipeline;
-  if (!pipe) return 'draft';
-  if (pipelineBlueprintApproved(pipe)) return 'done';
-  if (pipe.workflow?.status === 'repairing') return 'repair';
-  const stage = String(pipe.workflow?.stage || '');
-  if (pipe.workflow?.status === 'awaiting_review' || stage === 'blueprint') return 'confirm';
-  if (stage === 'story_review' || stage === 'direction_review') return 'review';
-  return 'draft';
-});
-const reviewFlowSteps = computed(() => {
-  const order = ['draft', 'review', 'repair', 'confirm'] as const;
-  const current = reviewStage.value === 'done' ? order.length : order.indexOf(reviewStage.value);
-  return [
-    { id: 'draft', label: copy('草稿', 'Draft'), hint: copy('自动解析', 'Automatic') },
-    { id: 'review', label: copy('审校', 'Review'), hint: copy('自动检查', 'Automatic') },
-    { id: 'repair', label: copy('修复', 'Repair'), hint: copy('自动修复', 'Automatic') },
-    { id: 'confirm', label: copy('确认', 'Confirm'), hint: copy('人工确认', 'Human') },
-  ].map((step, index) => ({ ...step, done: index < current, current: index === current }));
-});
 const beatCount = computed(() => story.value.scenes.reduce((count, scene) => count + scene.beats.length, 0));
 const tabs = computed(() => [
   { id: 'overview' as const, label: copy('整集概览', 'Episode overview'), count: null },
   { id: 'scenes' as const, label: copy('场与节拍', 'Scenes & beats'), count: story.value.scenes.length },
   { id: 'dialogue' as const, label: copy('台词', 'Dialogue'), count: story.value.dialogues.length },
   { id: 'continuity' as const, label: copy('连续性', 'Continuity'), count: story.value.scenes.filter((scene) => scene.continuity).length },
-  { id: 'review' as const, label: copy('审校记录', 'Review records'), count: story.value.issueSummary.total },
 ]);
 const activeSceneId = computed(() => {
   if (props.selectedSceneId && story.value.scenes.some((scene) => scene.sceneId === props.selectedSceneId)) return props.selectedSceneId;
@@ -304,13 +220,12 @@ const activeSceneId = computed(() => {
   return story.value.scenes[0]?.sceneId ?? '';
 });
 const activeScene = computed(() => story.value.scenes.find((scene) => scene.sceneId === activeSceneId.value) ?? null);
-const filteredIssues = computed(() => reviewFilter.value === 'all' ? story.value.issues : story.value.issues.filter((issue) => issue.source === reviewFilter.value));
 const dialogueGroups = computed(() => story.value.scenes.map((scene) => ({
   sceneId: scene.sceneId,
   sceneHeading: scene.heading,
   rows: story.value.dialogues.filter((row) => row.sceneId === scene.sceneId),
 })).filter((group) => group.rows.length));
-const continuityRows = computed(() => story.value.scenes.map((scene) => ({ sceneId: scene.sceneId, heading: scene.heading, state: scene.continuity, scene: scene.scene })));
+const continuityRows = computed(() => story.value.scenes.map((scene) => ({ sceneId: scene.sceneId, heading: scene.heading, state: scene.continuity })));
 
 watch(() => props.selectedSceneId, (sceneId) => { if (sceneId) localSceneId.value = sceneId; }, { immediate: true });
 
@@ -330,49 +245,18 @@ function moveTab(direction: number) {
     requestAnimationFrame(() => document.getElementById(`lv-story-tab-${next.id}`)?.focus());
   }
 }
-function findingStatusLabel(status?: string) {
-  switch (status) {
-    case 'open': return reviewStage.value === 'confirm' ? copy('待确认', 'Awaiting confirmation') : copy('待处理', 'Open');
-    case 'resolved': return copy('已解决', 'Resolved');
-    case 'accepted': return copy('已确认', 'Confirmed');
-    case '': case undefined: return copy('未记录', 'Not recorded');
-    default: return status;
-  }
+function shotLine(shot: ScriptShotListItem) {
+  const dialogue = shot.dialogue_lines?.map((line) => line.text).filter(Boolean).join(' ');
+  return dialogue || shot.start_visual || shot.excerpt || copy('镜头内容未记录', 'Shot content not recorded');
 }
-function speakerName(occurrence: ScriptDialogueOccurrence) {
-  return occurrence.speaker_name || occurrence.speaker_id || copy('说话人未解析', 'Unresolved speaker');
+function locationName(locationId?: string) {
+  const id = locationId?.trim();
+  if (!id) return '';
+  return props.pipeline?.entity_registry?.locations?.find((row) => row.location_id === id)?.name || id;
 }
-function locationLabel(row: { state: ScriptContinuityState | null; scene: { location_text?: string } | null }) {
-  const locationId = row.state?.location_id;
-  return [row.scene?.location_text, locationId].filter((value, index, values) => value && values.indexOf(value) === index).join(' · ') || copy('未记录', 'Not recorded');
+function locationLabel(locationId?: string) {
+  return locationName(locationId) || copy('未记录', 'Not recorded');
 }
-function storyTimeLabel(row: { state: ScriptContinuityState | null; scene: { story_time?: string } | null }) {
-  return [row.state?.story_day, row.state?.story_time || row.scene?.story_time].filter(Boolean).join(' · ') || copy('未记录', 'Not recorded');
-}
-function propRows(state: ScriptContinuityState): Record<string, string> {
-  const keys = new Set([...Object.keys(state.prop_states ?? {}), ...Object.keys(state.prop_holder_ids ?? {})]);
-  return Object.fromEntries([...keys].map((key) => {
-    const status = state.prop_states?.[key];
-    const holder = state.prop_holder_ids?.[key];
-    return [key, [status, holder ? `${copy('持有人', 'Holder')}: ${holder}` : ''].filter(Boolean).join(' · ')];
-  }));
-}
-
-// Tiny local renderer keeps repeated key/value state markup consistent without a new dependency.
-const RecordRows = defineComponent({
-  props: {
-    record: { type: Object as PropType<Record<string, string> | undefined>, default: undefined },
-    empty: { type: String, required: true },
-  },
-  setup(recordProps) {
-    return () => {
-      const entries = Object.entries(recordProps.record ?? {});
-      if (!entries.length) return h('p', { class: 'lv-record-rows__empty' }, recordProps.empty);
-      return h('dl', { class: 'lv-record-rows' }, entries.map(([key, value]) => h('div', { key }, [h('dt', key), h('dd', value || '—')])));
-    };
-  },
-});
-
 </script>
 
 <style scoped>
@@ -458,6 +342,7 @@ const RecordRows = defineComponent({
 .lv-dialogue-row { padding: 16px 4px; border-bottom: 1px solid var(--line); }
 .lv-dialogue-row:last-child { border-bottom: 0; }
 .lv-dialogue-row > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.lv-dialogue-row > header button.lv-story-artifacts__id { padding: 0; border: 0; background: transparent; cursor: pointer; }
 .lv-dialogue-row > header strong { color: var(--accent); font-size: var(--dq-font-size-caption); }
 .lv-story-chip { display: inline-flex; padding: 2px 7px; border-radius: var(--film-radius-pill); background: var(--dq-fill-muted-control); color: var(--dq-label-secondary); font-size: var(--film-text-2xs); }
 .lv-dialogue-row blockquote { margin: 12px 0 8px; padding-left: 14px; border-left: 2px solid var(--accent); font-family: var(--font-prose); font-size: var(--film-text-lg); line-height: 1.7; color: var(--dq-label-primary); white-space: pre-wrap; }

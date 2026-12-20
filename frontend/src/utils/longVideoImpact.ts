@@ -1,7 +1,7 @@
 /**
  * Impact report projection for the blueprint review dialog. The report is the
- * immutable diff between two locked script versions; nil Go slices arrive as
- * null and must never render as "undefined". Only rerun scenes incur LLM cost.
+ * immutable diff between two locked script versions. Missing arrays arrive as
+ * null and stay empty in the dialog. Only rerun scenes incur LLM cost.
  */
 import type { ImpactReport } from '../types';
 

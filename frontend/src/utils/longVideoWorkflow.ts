@@ -61,11 +61,7 @@ const STAGE_IDS: LongVideoEditorTab[] = [
 
 export function pipelineOpenIssueCount(pipe: ScriptPipeline | null | undefined): number {
   if (!pipe) return 0;
-  const open = (status?: string) => status !== 'resolved' && status !== 'accepted';
-  return (pipe.rule_findings ?? []).filter((row) => open(row.status)).length
-    + (pipe.continuity_report?.issues ?? []).filter((row) => open(row.status)).length
-    + (pipe.audit_report?.issues ?? []).filter((row) => open(row.status)).length
-    + (pipe.workflow.error ? 1 : 0);
+  return pipe.workflow.error ? 1 : 0;
 }
 
 function runningStatus(

@@ -8,16 +8,17 @@ DQ_FRONTEND_PORT ?= 5803
 export DQ_BACKEND_PORT
 export DQ_FRONTEND_PORT
 
-.PHONY: help backend dev start stop \
+.PHONY: help backend rust-server dev start stop \
 	frontend-install frontend-dev frontend-build \
-	test health clean
+	test rust-test health clean
 
 help:
 	@echo "Danmo Film"
 	@echo ""
 	@echo "Dev:"
-	@echo "  dev | start   Backend + Vite (browser :$(DQ_FRONTEND_PORT) / API :$(DQ_BACKEND_PORT))"
-	@echo "  backend       Start backend only (:$(DQ_BACKEND_PORT))"
+	@echo "  dev | start   Rust API + Vite (browser :$(DQ_FRONTEND_PORT) / API :$(DQ_BACKEND_PORT))"
+	@echo "  backend       Start Rust backend only (:$(DQ_BACKEND_PORT))"
+	@echo "  rust-server   Start Rust API (:$(DQ_BACKEND_PORT))"
 	@echo "  stop          Stop all dev processes"
 	@echo ""
 	@echo "Frontend:  frontend-install | frontend-dev | frontend-build"
@@ -45,8 +46,15 @@ frontend-dev: frontend-install
 frontend-build: frontend-install
 	cd $(FRONTEND_DIR) && npm run build
 
+rust-server:
+	cd rust-server && DQ_BACKEND_PORT=$(DQ_BACKEND_PORT) DANMO_FILM_WORKSPACE=$(CURDIR)/db cargo run --bin danmo-film-rust
+
 test:
-	go test ./...
+	cd rust-server && cargo test
+
+rust-test:
+	cd rust-server && cargo test
+	cd ../danmo-agent && cargo test -p model-client --features media
 
 health:
 	curl -sS "http://127.0.0.1:$(DQ_BACKEND_PORT)/api/system/health"

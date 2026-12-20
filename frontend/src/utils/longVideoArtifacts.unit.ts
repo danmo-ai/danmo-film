@@ -31,9 +31,11 @@ const pipeline: ScriptPipeline = {
   },
   story_map: {
     logline: '雨夜里，一把钥匙改变两个人的选择。',
-    core_conflict: '留下真相，或守住承诺。',
-    hypotheses: ['钥匙来自旧屋'],
     open_questions: ['陈屿是否认识屋主？'],
+  },
+  entity_registry: {
+    characters: [{ character_id: 'char_lin', name: '林夏' }],
+    locations: [{ location_id: 'loc_from_breakdown', name: '林夏公寓' }],
   },
   global_beats: [
     { beat_id: 'GB01', scene_id: 'S001', event: '林夏发现钥匙' },
@@ -64,17 +66,10 @@ const pipeline: ScriptPipeline = {
       breakdown: {
         artifact_id: 'breakdown_S001',
         scene_id: 'S001',
-        dialogue_occurrences: [
-          {
-            occurrence_id: 'S001_D01',
-            speaker_id: 'char_lin',
-            speaker_name: '林夏',
-            text: '谁把它放在这里？',
-            visibility: 'on_camera',
-            resolution_status: 'resolved',
-            evidence: { source_start_line: 4, source_end_line: 4, quote: '谁把它放在这里？' },
-          },
-        ],
+        story_time: '清晨',
+        location_id: 'loc_from_breakdown',
+        location_look_id: 'look_from_breakdown',
+        cast_present: ['char_lin'],
       },
       analysis: {
         artifact_id: 'analysis_S001',
@@ -95,7 +90,7 @@ const pipeline: ScriptPipeline = {
     },
   },
   shot_list: [
-    { shot_id: 'shot_1', scene_id: 'S001', source_beat_ids: ['B01'], visual_action: '脚步停下' },
+    { shot_id: 'shot_1', scene_id: 'S001', source_beat_ids: ['B01'], dialogue_lines: [{ speaker_id: 'char_lin', text: '谁把它放在这里？', visibility: 'on_camera' }] },
     { shot_id: 'shot_2', scene_id: 'S001', source_beat_ids: ['B01', 'B02'], visual_action: '钥匙进入画面' },
     { shot_id: 'shot_3', scene_id: 'S001', source_beat_ids: ['unknown_beat'], visual_action: '门缝特写' },
     { shot_id: 'shot_4', scene_id: 'S002', source_beat_ids: [], visual_action: '雨中空镜' },
@@ -160,15 +155,13 @@ assert(story.linkedShotCount === 2, 'unique linked shot count does not double co
 assert(story.orphanShots.map((shot) => shot.shot_id).join(',') === 'shot_3,shot_4', 'unknown and missing beat refs remain visible as orphans');
 assert(story.scenes[0].unlinkedShots[0]?.shot_id === 'shot_3', 'same-scene orphan remains outside the story beats');
 assert(story.scenes[1].unlinkedShots[0]?.shot_id === 'shot_4', 'unreferenced same-scene shot is retained');
-assert(story.dialogues.length === 1 && story.dialogues[0].occurrence.text === '谁把它放在这里？', 'dialogue is projected verbatim');
-assert(story.issues.length === 4, 'story review, rules and continuity findings are combined');
-assert(story.issueSummary.total === 4 && story.issueSummary.open === 2 && story.issueSummary.resolved === 2, 'global issue totals use explicit finding status');
-assert(story.issueSummary.bySource.story_review === 1, 'story review count');
-assert(story.issueSummary.bySource.rule_findings === 2, 'rule finding count');
-assert(story.issueSummary.bySource.continuity === 1, 'continuity issue count');
-assert(story.issueSummary.bySeverity.blocker === 1, 'severity summary');
-assert(story.scenes[0].continuity?.character_states?.char_lin === '戒备', 'scene continuity is attached by scene id');
-assert(story.scenes[1].continuity === null, 'missing scene continuity remains null');
+assert(story.dialogues.length === 1 && story.dialogues[0].text === '谁把它放在这里？' && story.dialogues[0].shotId === 'shot_1' && story.dialogues[0].speakerName === '林夏', 'dialogue is projected from shot lines');
+assert(story.issues.length === 0, 'legacy review records are not projected');
+assert(story.issueSummary.total === 0 && story.issueSummary.open === 0, 'legacy findings stay out of the story summary');
+assert(story.scenes[0].continuity?.story_time === '清晨', 'scene continuity time comes from the breakdown');
+assert(story.scenes[0].continuity?.location_id === 'loc_from_breakdown', 'scene continuity location comes from the breakdown');
+assert(story.scenes[0].continuity?.cast_present?.join(',') === 'char_lin', 'scene continuity cast comes from the breakdown');
+assert(story.scenes[1].continuity === null, 'a scene without a breakdown has no continuity projection');
 
 const artifactOnlyScene: ScriptPipeline = {
   ...pipeline,
