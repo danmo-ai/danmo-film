@@ -177,26 +177,54 @@ impl SkillProvider for FileSkillProvider {
     }
 }
 
+/// Which model each blueprint stage uses, and the log scope for its calls.
+#[derive(Clone)]
+pub struct ProviderRouting {
+    pub default: StoryLlmConfig,
+    pub stages: std::collections::BTreeMap<String, StoryLlmConfig>,
+    pub operation: String,
+    pub episode_id: String,
+    pub run_id: String,
+}
+
+impl ProviderRouting {
+    pub fn single(llm: StoryLlmConfig, operation: &str, episode_id: &str) -> Self {
+        Self {
+            default: llm,
+            stages: Default::default(),
+            operation: operation.into(),
+            episode_id: episode_id.into(),
+            run_id: format!("{operation}_{}", uuid::Uuid::new_v4().simple()),
+        }
+    }
+
+    fn for_stage(&self, stage: &str) -> &StoryLlmConfig {
+        self.stages.get(stage).unwrap_or(&self.default)
+    }
+}
+
 struct StoryProviderFactory {
-    config: StoryLlmConfig,
+    routing: ProviderRouting,
 }
 
 #[async_trait]
 impl RunProviderFactory for StoryProviderFactory {
     async fn provider_for(
         &self,
-        _run: &agent_core::SubmitRun,
+        run: &agent_core::SubmitRun,
         _snapshot: Option<&Value>,
     ) -> Result<ProviderPreparation, AgentError> {
-        if self.config.api_key.trim().is_empty() && self.config.provider_id != "danmo-make" {
+        let stage = session_stage(&run.external_session_id);
+        let config = self.routing.for_stage(stage);
+        if config.api_key.trim().is_empty() && config.provider_id != "danmo-make" {
             return Err(AgentError::Provider(
                 "story LLM API key is not configured".into(),
             ));
         }
         let (metadata_value, options, auth_style) = film_settings::saved_chat_resolve(
-            &self.config.provider_id,
-            &self.config.model_id,
-            &self.config.base_url,
+            &config.provider_id,
+            &config.model_id,
+            &config.base_url,
         )
         .map_err(AgentError::Provider)?;
         let (context_window, max_output_tokens) =
@@ -224,14 +252,22 @@ impl RunProviderFactory for StoryProviderFactory {
             .resolve_metadata(metadata, options)
             .map_err(|error| AgentError::Provider(error.to_string()))?;
         let mut builder = LlmClient::builder(resolved);
-        if !self.config.api_key.trim().is_empty() {
-            builder = builder.credential(chat_credential(auth_style, &self.config.api_key));
+        if !config.api_key.trim().is_empty() {
+            builder = builder.credential(chat_credential(auth_style, &config.api_key));
         }
         let client = builder
             .build()
             .map_err(|error| AgentError::Provider(error.to_string()))?;
         Ok(ProviderPreparation {
-            provider: Arc::new(StoryChatProvider { client }),
+            provider: Arc::new(StoryChatProvider {
+                client,
+                provider_id: config.provider_id.clone(),
+                model: format!("{}/{}", config.provider_id, config.model_id),
+                operation: self.routing.operation.clone(),
+                episode_id: self.routing.episode_id.clone(),
+                run_id: self.routing.run_id.clone(),
+                stage: stage.to_string(),
+            }),
             profile: ModelProfile {
                 context_window,
                 max_input_tokens,
@@ -256,6 +292,12 @@ fn chat_credential(auth_style: AuthStyle, api_key: &str) -> Credential {
 
 struct StoryChatProvider {
     client: LlmClient,
+    provider_id: String,
+    model: String,
+    operation: String,
+    episode_id: String,
+    run_id: String,
+    stage: String,
 }
 
 #[async_trait]
@@ -265,10 +307,41 @@ impl ChatProvider for StoryChatProvider {
         request: ChatRequest,
         cancellation: CancellationToken,
     ) -> Result<ChatResponse, RunError> {
-        self.client
+        let started = std::time::Instant::now();
+        let messages = request.messages.len();
+        let outcome = self
+            .client
             .chat_cancellable(request, &cancellation)
             .await
-            .map_err(|error| RunError::Llm(error.to_string()))
+            .map_err(|error| RunError::Llm(error.to_string()));
+        let mut call = json!({
+            "kind": "llm",
+            "operation": self.operation,
+            "provider": self.provider_id,
+            "model": self.model,
+            "episode_id": self.episode_id,
+            "run_id": self.run_id,
+            "step": self.stage,
+            "duration_ms": started.elapsed().as_millis() as i64,
+            "request": {"messages": messages},
+        });
+        match &outcome {
+            Ok(response) => {
+                let usage = response.usage.clone().unwrap_or_default();
+                call["status"] = json!("completed");
+                call["input_tokens"] = json!(usage.input_tokens);
+                call["output_tokens"] = json!(usage.output_tokens);
+                call["cache_read_tokens"] = json!(usage.cache_read_tokens);
+                call["cache_creation_tokens"] = json!(usage.cache_write_tokens);
+                call["response"] = json!({"tool_calls": response.tool_calls.len()});
+            }
+            Err(error) => {
+                call["status"] = json!("failed");
+                call["error"] = json!(error.to_string());
+            }
+        }
+        let _ = crate::logs::append(call);
+        outcome
     }
 }
 
@@ -421,7 +494,7 @@ pub fn build_story_agent(
     store_path: &Path,
     workspace: PathBuf,
     skills_root: PathBuf,
-    llm: StoryLlmConfig,
+    routing: ProviderRouting,
     film: FilmToolContext,
 ) -> Result<StoryAgent, String> {
     if let Some(parent) = store_path.parent() {
@@ -537,7 +610,7 @@ pub fn build_story_agent(
     };
     let agent = EmbeddedAgent::with_config(
         Arc::new(store),
-        Arc::new(StoryProviderFactory { config: llm }),
+        Arc::new(StoryProviderFactory { routing }),
         Arc::new(tools),
         config,
     )

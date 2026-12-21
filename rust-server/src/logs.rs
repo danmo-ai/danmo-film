@@ -431,6 +431,8 @@ fn bump_step(run: &mut Value, call: &Value) {
         json!(step["input_tokens"].as_i64().unwrap_or(0) + token(call, "input_tokens"));
     step["output_tokens"] =
         json!(step["output_tokens"].as_i64().unwrap_or(0) + token(call, "output_tokens"));
+    step["cache_read_tokens"] =
+        json!(step["cache_read_tokens"].as_i64().unwrap_or(0) + token(call, "cache_read_tokens"));
     step["duration_ms"] = json!(
         step["duration_ms"].as_i64().unwrap_or(0)
             + call.get("duration_ms").and_then(Value::as_i64).unwrap_or(0)

@@ -21,6 +21,16 @@
           <DqOption v-for="opt in defaultOptions('chat')" :key="opt.value" :value="opt.value" :label="opt.label" />
         </DqSelect>
       </DqPrefRow>
+      <DqPrefRow
+        v-for="stage in blueprintStageKeys"
+        :key="stage"
+        :label="$tt(`settings.${stage}`)"
+      >
+        <DqSelect size="sm" :model-value="defaults[stage]" @update:model-value="(v: unknown) => (defaults[stage] = String(v ?? ''))">
+          <DqOption value="" :label="$tt('settings.stageModelInherit')" />
+          <DqOption v-for="opt in defaultOptions('chat')" :key="opt.value" :value="opt.value" :label="opt.label" />
+        </DqSelect>
+      </DqPrefRow>
       <DqPrefRow :label="$tt('settings.imgDefaultModel')">
         <DqSelect size="sm" :model-value="defaults.image" @update:model-value="(v: unknown) => (defaults.image = String(v ?? ''))">
           <DqOption v-for="opt in defaultOptions('image')" :key="opt.value" :value="opt.value" :label="opt.label" />
@@ -161,7 +171,8 @@ type ModelRow = { id: string; name: string; type: string; release_date?: string;
 
 const modelKinds: FilmModelType[] = ['chat', 'image', 'video', 'speech'];
 const providers = reactive<Record<string, FilmProviderSettings>>({});
-const defaults = reactive({ chat: '', image: '', video: '', speech: '' });
+const blueprintStageKeys = ['story_llm', 'direction_llm', 'review_llm'] as const;
+const defaults = reactive({ chat: '', image: '', video: '', speech: '', story_llm: '', direction_llm: '', review_llm: '' });
 const modelParams = ref<FilmSettingsPayload['model_params']>({});
 const catalogModels = reactive<Record<string, ModelRow[]>>({});
 const liveModels = reactive<Record<string, ModelRow[]>>({});
@@ -287,6 +298,7 @@ async function load() {
     defaults.image = data.defaults?.image || '';
     defaults.video = data.defaults?.video || '';
     defaults.speech = data.defaults?.speech || '';
+    for (const stage of blueprintStageKeys) defaults[stage] = data.defaults?.[stage] || '';
     modelParams.value = data.model_params || {};
     for (const id of Object.keys(providers)) {
       if (providers[id].enabled === undefined) providers[id].enabled = true;

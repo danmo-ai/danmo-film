@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 
 use crate::{
-    agent_host::{build_story_agent, previz_submit, StoryLlmConfig},
+    agent_host::{build_story_agent, previz_submit, ProviderRouting, StoryLlmConfig},
     assets, film_settings,
     library::{find_episode, write_json},
     media_runtime::{bind_guide, compile_groups},
@@ -71,7 +71,7 @@ async fn render_group(episode_id: &str, group_id: &str, output_size: &str) -> Re
         &store,
         previz_dir.clone(),
         skills,
-        llm.clone(),
+        ProviderRouting::single(llm.clone(), "previz", episode_id),
         Default::default(),
     )?;
     let goal = format!(

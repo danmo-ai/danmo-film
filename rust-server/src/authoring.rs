@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use crate::{
     agent_host::{
         build_story_agent, direction_execution_submit, direction_review_submit, direction_submit,
-        story_review_submit, story_submit, FilmToolContext, StoryLlmConfig,
+        story_review_submit, story_submit, FilmToolContext, ProviderRouting, StoryLlmConfig,
     },
     edits::mark_awaiting_blueprint,
     film_settings,
@@ -190,7 +190,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
     if script.trim().chars().count() < 20 {
         return Err("episode has no script_text to author".into());
     }
-    let llm = story_llm(&options.model)?;
+    let models = StageModels::resolve(&options.model)?;
     let workspace = authoring_dir().join(episode_id);
     std::fs::create_dir_all(&workspace).map_err(|error| error.to_string())?;
     std::fs::write(workspace.join("script.txt"), &script).map_err(|error| error.to_string())?;
@@ -235,7 +235,10 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
         catalog: prepared.catalog.clone(),
         source_lock: prepared.pipeline.clone(),
     };
-    let agent = build_story_agent(&store, workspace.clone(), skills, llm.clone(), film)?;
+    let mut routing =
+        ProviderRouting::single(models.story.clone(), "blueprint", episode_id);
+    routing.stages = models.by_stage();
+    let agent = build_story_agent(&store, workspace.clone(), skills, routing, film)?;
     let workspace_text = workspace.to_string_lossy().to_string();
 
     let story_scene_ids = prepared.story_scene_ids.clone();
@@ -249,7 +252,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
         );
         let story = agent
             .agent
-            .submit_and_wait(story_submit(&workspace_text, episode_id, &goal, &llm))
+            .submit_and_wait(story_submit(&workspace_text, episode_id, &goal, &models.story))
             .await
             .map_err(|error| error.to_string())?;
         require_completed("story", &story.status, &story.summary)?;
@@ -272,7 +275,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
                 &workspace_text,
                 episode_id,
                 &review_goal,
-                &llm,
+                &models.story_review,
             ))
             .await
             .map_err(|error| error.to_string())?;
@@ -294,7 +297,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
             &workspace_text,
             episode_id,
             &intent_goal,
-            &llm,
+            &models.direction_intent,
         ))
         .await
         .map_err(|error| error.to_string())?;
@@ -313,7 +316,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
             &workspace_text,
             episode_id,
             &execution_goal,
-            &llm,
+            &models.direction_execution,
         ))
         .await
         .map_err(|error| error.to_string())?;
@@ -330,7 +333,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
             &workspace_text,
             episode_id,
             &review_goal,
-            &llm,
+            &models.direction_review,
         ))
         .await
         .map_err(|error| error.to_string())?;
@@ -485,6 +488,67 @@ fn apply_source_lock(pipeline: &mut Value, lock: &Value) {
 pub fn model_label(model_ref: &str) -> Result<String, String> {
     let llm = story_llm(model_ref)?;
     Ok(format!("{}/{}", llm.provider_id, llm.model_id))
+}
+
+/// Settings key that pins the model for one blueprint turn.
+pub fn stage_model_key(stage: &str) -> &'static str {
+    match stage {
+        "story" => "story_llm",
+        "direction_intent" | "direction_execution" => "direction_llm",
+        _ => "review_llm",
+    }
+}
+
+/// Model ref for one blueprint turn: the stage setting when pinned, otherwise
+/// the run (series) model, otherwise the default create model.
+pub fn stage_model_ref(stage: &str, run_model: &str) -> String {
+    let pinned = film_settings::blueprint_stage_model(stage_model_key(stage));
+    if pinned.is_empty() {
+        run_model.trim().to_string()
+    } else {
+        pinned
+    }
+}
+
+pub fn stage_model_label(stage: &str, run_model: &str) -> Result<String, String> {
+    model_label(&stage_model_ref(stage, run_model))
+}
+
+pub(crate) struct StageModels {
+    pub story: StoryLlmConfig,
+    pub story_review: StoryLlmConfig,
+    pub direction_intent: StoryLlmConfig,
+    pub direction_execution: StoryLlmConfig,
+    pub direction_review: StoryLlmConfig,
+}
+
+impl StageModels {
+    fn resolve(run_model: &str) -> Result<Self, String> {
+        let pick = |stage: &str| {
+            story_llm(&stage_model_ref(stage, run_model))
+                .map_err(|error| format!("{stage} model: {error}"))
+        };
+        Ok(Self {
+            story: pick("story")?,
+            story_review: pick("story_review")?,
+            direction_intent: pick("direction_intent")?,
+            direction_execution: pick("direction_execution")?,
+            direction_review: pick("direction_review")?,
+        })
+    }
+
+    fn by_stage(&self) -> std::collections::BTreeMap<String, StoryLlmConfig> {
+        [
+            ("story", &self.story),
+            ("story_review", &self.story_review),
+            ("direction_intent", &self.direction_intent),
+            ("direction_execution", &self.direction_execution),
+            ("direction_review", &self.direction_review),
+        ]
+        .into_iter()
+        .map(|(stage, config)| (stage.to_string(), config.clone()))
+        .collect()
+    }
 }
 
 fn story_llm(model_ref: &str) -> Result<StoryLlmConfig, String> {
