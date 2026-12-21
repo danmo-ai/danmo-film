@@ -88,6 +88,34 @@ const columns = computed<ColumnDef[]>(() => {
 });
 const gridTemplate = computed(() => `${columns.value.map((column) => column.track).join(' ')} 20px`);
 
+const BLUEPRINT_STAGE_KEYS: Record<string, string> = {
+  story: 'stageStory',
+  story_review: 'stageStoryReview',
+  direction_intent: 'stageDirectionIntent',
+  direction_execution: 'stageDirectionExecution',
+  direction_review: 'stageDirectionReview',
+};
+/** Blueprint token and time per turn, so cost can be compared stage by stage. */
+const blueprintStages = computed(() => {
+  if (kind.value !== 'llm') return [];
+  const rows = new Map<string, { step: string; label: string; calls: number; input: number; output: number; duration: number }>();
+  for (const item of filtered.value) {
+    if (item.operation !== 'blueprint' || !item.step) continue;
+    const row = rows.get(item.step) || {
+      step: item.step,
+      label: BLUEPRINT_STAGE_KEYS[item.step] ? t(`modelLogs.${BLUEPRINT_STAGE_KEYS[item.step]}`) : item.step,
+      calls: 0, input: 0, output: 0, duration: 0,
+    };
+    row.calls += 1;
+    row.input += item.input_tokens || 0;
+    row.output += item.output_tokens || 0;
+    row.duration += item.duration_ms || 0;
+    rows.set(item.step, row);
+  }
+  const order = Object.keys(BLUEPRINT_STAGE_KEYS);
+  return [...rows.values()].sort((a, b) => order.indexOf(a.step) - order.indexOf(b.step));
+});
+
 const summaryCards = computed<SummaryCard[]>(() => {
   const items = filtered.value;
   const totals = items.reduce((total, item) => ({
@@ -300,6 +328,8 @@ const OPERATION_LABEL_KEYS: Record<string, string> = {
   image: 'opImage',
   segment: 'opSegment',
   audio: 'opAudio',
+  blueprint: 'opBlueprint',
+  previz: 'opPreviz',
 };
 /** Type column mirrors danmo-novel: the business operation, not the modality. */
 function operationLabel(item: ModelCallLog): string {
@@ -314,6 +344,7 @@ function callTarget(item: ModelCallLog): string {
   if (group) return shortId(group);
   const voice = requestValue(item, 'voice');
   if (voice) return voice;
+  if (item.step && BLUEPRINT_STAGE_KEYS[item.step]) return t(`modelLogs.${BLUEPRINT_STAGE_KEYS[item.step]}`);
   if (item.run_id) return shortId(item.run_id);
   if (item.episode_id) return t('modelLogs.wholeEpisode');
   if (item.series_id) return t('modelLogs.seriesLevel');
@@ -367,6 +398,16 @@ onMounted(load);
     <div class="model-logs-summary-grid">
       <div v-for="card in summaryCards" :key="card.label" class="model-logs-summary">
         <small>{{ card.label }}</small><strong>{{ card.value }}</strong><span>{{ card.hint }}</span>
+      </div>
+    </div>
+
+    <div v-if="blueprintStages.length" class="model-logs-stages">
+      <small>{{ t('modelLogs.blueprintStages') }}</small>
+      <div v-for="stage in blueprintStages" :key="stage.step" class="model-logs-stage">
+        <strong>{{ stage.label }}</strong>
+        <span>{{ t('modelLogs.stageCalls', { count: stage.calls }) }}</span>
+        <span>{{ stage.input.toLocaleString() }} / {{ stage.output.toLocaleString() }}</span>
+        <span>{{ formatDuration(stage.duration) }}</span>
       </div>
     </div>
 
@@ -523,6 +564,10 @@ onMounted(load);
 .model-logs-tabs button.is-active { color: var(--film-accent); font-weight: 600; }
 .model-logs-tabs button.is-active::after { content: ''; position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--film-accent); }
 .model-logs-tabs button span { color: inherit; opacity: .55; font-size: var(--film-text-2xs); font-variant-numeric: tabular-nums; }
+.model-logs-stages { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: -8px 0 20px; }
+.model-logs-stages > small { color: var(--dq-label-secondary); font-size: var(--film-text-xs); }
+.model-logs-stage { display: flex; gap: 8px; align-items: baseline; padding: 6px 10px; border-radius: 8px; background: var(--dq-fill-quaternary, rgba(127, 127, 127, .08)); font-size: var(--film-text-xs); }
+.model-logs-stage span { color: var(--dq-label-secondary); }
 .model-logs-summary-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
 .model-logs-filters, .model-logs-table, .model-logs-empty { border: 0; border-radius: 0; background: transparent; }
 .model-logs-summary {

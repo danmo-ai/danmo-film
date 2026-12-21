@@ -336,6 +336,7 @@ pub fn run_story_gate(request: &StoryGateRequest) -> StoryGateResponse {
         };
         check_breakdown(scene, artifact, &source_lines, request, &mut findings);
         check_beats(scene, artifact, &mut findings);
+        check_scene_craft(scene, artifact, &registry, &mut findings);
         check_scene_space(scene, artifact, &spaces, &mut findings);
     }
 
@@ -1463,6 +1464,138 @@ fn check_breakdown(
         );
     }
 }
+/// Performance grounding. Reference errors block; missing craft on dramatic
+/// beats is minor so the story stays approvable when the script is thin.
+fn check_scene_craft(
+    scene: &Value,
+    artifact: &Value,
+    registry: &Value,
+    findings: &mut Vec<GateFinding>,
+) {
+    let scene_id = scene.get("scene_id").and_then(Value::as_str).unwrap_or("");
+    let analysis_file = "artifacts/scenes/{{scene_id}}/analysis.json";
+    let beat_file = "artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json";
+    let pov = artifact
+        .pointer("/analysis/pov_character_id")
+        .and_then(Value::as_str)
+        .map(authored_text)
+        .unwrap_or("");
+    if !pov.is_empty() {
+        let known = registry
+            .get("characters")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row.get("character_id")
+                        .or_else(|| row.get("id"))
+                        .and_then(Value::as_str)
+                        == Some(pov)
+                })
+            });
+        let present = artifact
+            .pointer("/breakdown/cast_present")
+            .or_else(|| artifact.pointer("/breakdown/cast_present_ids"))
+            .and_then(Value::as_array)
+            .is_some_and(|rows| rows.iter().any(|row| row.as_str() == Some(pov)));
+        if !known {
+            push(
+                findings,
+                "referential.scene_pov",
+                analysis_file,
+                &format!("scene_artifacts.{scene_id}.analysis.pov_character_id"),
+                "blocker",
+                &format!("POV character {pov} is not in the registry"),
+                "pov_character_id is a registry character present in the scene",
+                "needs_llm",
+                "authored",
+                "pick the character whose experience the scene follows",
+                &[],
+                &[],
+            );
+        } else if !present {
+            push(
+                findings,
+                "craft.scene_pov_presence",
+                analysis_file,
+                &format!("scene_artifacts.{scene_id}.analysis.pov_character_id"),
+                "minor",
+                &format!("POV character {pov} is not in cast_present_ids"),
+                "the POV character is present in the scene",
+                "needs_llm",
+                "authored",
+                "pick a present character or add them to cast_present_ids when the script supports it",
+                &[],
+                &[],
+            );
+        }
+    }
+    for beat in artifact
+        .pointer("/analysis/beats")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let beat_id = beat.get("beat_id").and_then(Value::as_str).unwrap_or("");
+        let path = format!("scene_artifacts.{scene_id}.analysis.beats.{beat_id}");
+        let shift = beat
+            .get("value_shift")
+            .and_then(Value::as_str)
+            .map(authored_text)
+            .unwrap_or("");
+        if !shift.is_empty() {
+            let valid = shift.split_once("->").is_some_and(|(from, to)| {
+                !from.trim().is_empty() && !to.trim().is_empty() && from.trim() != to.trim()
+            });
+            if !valid {
+                push(
+                    findings,
+                    "craft.value_shift_format",
+                    beat_file,
+                    &format!("{path}.value_shift"),
+                    "minor",
+                    "value_shift must read from->to with two different states",
+                    "value_shift like hope->despair",
+                    "needs_llm",
+                    "authored",
+                    "rewrite the shift as from->to",
+                    &[],
+                    &[],
+                );
+            }
+        }
+        let dramatic = matches!(
+            beat.get("beat_type").and_then(Value::as_str).unwrap_or(""),
+            "hook" | "turn" | "reveal"
+        );
+        if dramatic && shift.is_empty() {
+            push(
+                findings,
+                "craft.dramatic_beat_shift",
+                beat_file,
+                &format!("{path}.value_shift"),
+                "minor",
+                "a hook/turn/reveal beat has no value_shift",
+                "dramatic beats state the emotional or power change they cause",
+                "needs_llm",
+                "authored",
+                "state the from->to change the script shows",
+                &[],
+                &[],
+            );
+        }
+    }
+}
+
+/// Residual placeholders are reported by `scan_placeholders`.
+fn authored_text(text: &str) -> &str {
+    let text = text.trim();
+    if text.contains("{{") {
+        ""
+    } else {
+        text
+    }
+}
+
 fn check_beats(scene: &Value, artifact: &Value, findings: &mut Vec<GateFinding>) {
     let scene_id = scene.get("scene_id").and_then(Value::as_str).unwrap_or("");
     let beats = artifact
@@ -1963,6 +2096,37 @@ mod tests {
     fn valid_story_has_no_blocking_findings() {
         let result = run_story_gate(&valid_request());
         assert!(!result.blocking, "{:?}", result.findings);
+    }
+
+    #[test]
+    fn scene_craft_is_checked_without_blocking_thin_scripts() {
+        let result = run_story_gate(&valid_request());
+        assert!(result
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "craft.dramatic_beat_shift" && !finding.blocking));
+
+        let mut request = valid_request();
+        let scene = &mut request.pipeline["scene_artifacts"]["sc1"]["analysis"];
+        scene["pov_character_id"] = json!("chr_lin");
+        scene["dramatic_question"] = json!("Will he stay?");
+        scene["beats"][0]["value_shift"] = json!("hope->fear");
+        let result = run_story_gate(&request);
+        assert!(!result.blocking, "{:?}", result.findings);
+        assert!(!result
+            .findings
+            .iter()
+            .any(|finding| finding.rule.starts_with("craft.")));
+
+        request.pipeline["scene_artifacts"]["sc1"]["analysis"]["beats"][0]["value_shift"] =
+            json!("fear");
+        request.pipeline["scene_artifacts"]["sc1"]["analysis"]["pov_character_id"] =
+            json!("chr_ghost");
+        let result = run_story_gate(&request);
+        assert!(result.blocking);
+        let rules: Vec<_> = result.findings.iter().map(|f| f.rule.as_str()).collect();
+        assert!(rules.contains(&"referential.scene_pov"));
+        assert!(rules.contains(&"craft.value_shift_format"));
     }
 
     #[test]

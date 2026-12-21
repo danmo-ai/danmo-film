@@ -2,6 +2,19 @@ use serde_json::Value;
 
 use crate::gate::{GateFinding, RepairTicket, StoryGateResponse};
 
+pub const SHOT_SIZES: &[&str] = &[
+    "extreme_wide",
+    "wide",
+    "medium",
+    "medium_close",
+    "close",
+    "extreme_close",
+    "insert",
+    "empty",
+];
+pub const CAMERA_ANGLES: &[&str] = &["eye", "high", "low", "overhead"];
+pub const CAMERA_MOVES: &[&str] = &["static", "push_in", "pull_out", "pan", "track", "handheld"];
+
 pub fn run_direction_gate(pipeline: &Value, source_text: &str) -> StoryGateResponse {
     run_direction_gate_phase(pipeline, source_text, true)
 }
@@ -81,15 +94,31 @@ fn run_direction_gate_phase(
             ));
         }
         let size = shot.get("shot_size").and_then(Value::as_str).unwrap_or("");
-        if !["wide", "medium", "close", "insert", "empty"].contains(&size) {
+        if !SHOT_SIZES.contains(&size) {
             findings.push(finding(
                 &format!("GATE_direction_size_{index}"),
                 "structural.shot_size",
                 &format!("{path}.shot_size"),
-                "shot_size must be wide, medium, close, insert or empty",
+                &format!("shot_size must be one of {}", SHOT_SIZES.join(", ")),
                 "use the t1 shot-size enum",
                 "deterministic_local",
             ));
+        }
+        for (field, allowed) in [
+            ("camera_angle", CAMERA_ANGLES),
+            ("camera_move", CAMERA_MOVES),
+        ] {
+            let value = shot.get(field).and_then(Value::as_str).unwrap_or("");
+            if !value.is_empty() && !allowed.contains(&value) {
+                findings.push(finding(
+                    &format!("GATE_direction_{field}_{index}"),
+                    &format!("structural.{field}"),
+                    &format!("{path}.{field}"),
+                    &format!("{field} must be one of {}", allowed.join(", ")),
+                    &format!("use the t1 {field} enum or leave it empty"),
+                    "deterministic_local",
+                ));
+            }
         }
         let duration = shot
             .get("duration_sec")
@@ -261,6 +290,7 @@ fn run_direction_gate_phase(
                     ));
                 }
             }
+            check_shot_performance(shot, index, &path, &mut findings);
             if !shot.get("audio_prompt").is_some_and(Value::is_string) {
                 findings.push(finding(
                     &format!("GATE_direction_execution_{index}_audio"),
@@ -286,10 +316,11 @@ fn run_direction_gate_phase(
             ));
         }
     }
-    if execution {
-        check_dialogue_coverage(pipeline, &shots, &mut findings);
-        check_episode_pacing(pipeline, &shots, &mut findings);
-    }
+    // Duration, beat binding and dialogue lines are locked after intent, so the
+    // budget checks must block there; execution only re-verifies them.
+    check_dialogue_coverage(pipeline, &shots, &mut findings);
+    check_episode_pacing(pipeline, &shots, &mut findings);
+    findings.extend(crate::craft_lint::lint_craft(pipeline, execution).findings);
     StoryGateResponse {
         stage: "direction".into(),
         blocking: findings.iter().any(|item| item.blocking),
@@ -487,6 +518,14 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
         return Err("camera start/end cross the declared relationship axis".into());
     }
     validate_cast_marks(shot, &entry, &exit)?;
+    let movement = validate_camera_move(
+        shot,
+        station_id,
+        end_station_id,
+        &station.1,
+        &end_station.1,
+        &target.1,
+    )?;
     validate_framing(shot, &start_pose, &entry, "start")?;
     validate_framing(shot, &end_pose, &exit, "end")?;
     let subjects = entry.iter().map(|subject| {
@@ -510,7 +549,7 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
             "station_anchor_id": station_id, "target_anchor_id": target_id,
             "station_name": station.0, "target_name": target.0,
             "start": start_pose, "end": end_pose,
-            "movement": if station_id == end_station_id { "static" } else { "dolly" },
+            "movement": movement,
             "frame_aspect": aspect,
         },
         "axis": axis, "entry": entry, "exit": exit,
@@ -591,6 +630,53 @@ fn validate_cast_marks(shot: &Value, entry: &[Value], exit: &[Value]) -> Result<
     Ok(())
 }
 
+/// The authored move must be physically possible on the selected anchors:
+/// dolly moves need a second station, push/pull must change the distance to
+/// the target in the named direction, and locked-off moves stay on one station.
+fn validate_camera_move(
+    shot: &Value,
+    station_id: &str,
+    end_station_id: &str,
+    start: &Value,
+    end: &Value,
+    target: &Value,
+) -> Result<&'static str, String> {
+    let moves = station_id != end_station_id;
+    let authored = shot
+        .get("camera_move")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let distance = |from: &Value| {
+        let delta = [
+            num(target, "x") - num(from, "x"),
+            num(target, "y") - num(from, "y"),
+            num(target, "z") - num(from, "z"),
+        ];
+        dot(delta, delta).sqrt()
+    };
+    match authored {
+        "" => Ok(if moves { "dolly" } else { "static" }),
+        "static" | "pan" if moves => Err(format!(
+            "camera_move={authored} keeps the camera on one station; clear camera_end_station_id or choose a travelling move"
+        )),
+        "static" | "pan" => Ok(if authored == "pan" { "pan" } else { "static" }),
+        "push_in" | "pull_out" | "track" if !moves => Err(format!(
+            "camera_move={authored} needs a camera_end_station_id different from camera_station_id"
+        )),
+        "push_in" if distance(end) >= distance(start) - 0.05 => {
+            Err("camera_move=push_in must end closer to the camera target".into())
+        }
+        "pull_out" if distance(end) <= distance(start) + 0.05 => {
+            Err("camera_move=pull_out must end farther from the camera target".into())
+        }
+        "push_in" => Ok("push_in"),
+        "pull_out" => Ok("pull_out"),
+        "track" => Ok("track"),
+        "handheld" => Ok("handheld"),
+        other => Err(format!("unknown camera_move {other}")),
+    }
+}
+
 fn validate_framing(
     shot: &Value,
     camera: &Value,
@@ -608,7 +694,8 @@ fn validate_framing(
                 .is_some_and(|position| head_visible(camera, position))
         })
         .count();
-    if (size == "wide" && visible != marks.len()) || (size != "wide" && visible == 0) {
+    let full_cast = size == "wide" || size == "extreme_wide";
+    if (full_cast && visible != marks.len()) || (!full_cast && visible == 0) {
         return Err(format!(
             "{end} framing shows {visible}/{} cast heads for shot_size={size}",
             marks.len()
@@ -1360,6 +1447,55 @@ fn check_shot_speech(
     }
 }
 
+/// Performance notes are authored per visible character; a note for someone
+/// outside cast_bindings would put an unbound face into the prompt.
+fn check_shot_performance(shot: &Value, index: usize, path: &str, findings: &mut Vec<GateFinding>) {
+    let Some(rows) = shot.get("performance") else {
+        return;
+    };
+    let Some(rows) = rows.as_array() else {
+        findings.push(finding(
+            &format!("GATE_direction_performance_{index}"),
+            "structural.performance",
+            &format!("{path}.performance"),
+            "performance must be an array",
+            "performance is [{character_id, action, emotion, subtext}]",
+            "needs_llm",
+        ));
+        return;
+    };
+    let cast = shot
+        .get("cast_bindings")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("character_id").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for (row_index, row) in rows.iter().enumerate() {
+        let character_id = row
+            .get("character_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let action = row
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !cast.contains(&character_id) || action.is_empty() {
+            findings.push(finding(
+                &format!("GATE_direction_performance_{index}_{row_index}"),
+                "referential.performance",
+                &format!("{path}.performance[{row_index}]"),
+                &format!("performance row for {character_id:?} is not a bound cast member with an action"),
+                "each performance row names a cast_bindings character and a visible action",
+                "needs_llm",
+            ));
+        }
+    }
+}
+
 fn check_shot_props(
     pipeline: &Value,
     shot: &Value,
@@ -1541,6 +1677,74 @@ mod tests {
     }
 
     #[test]
+    fn camera_move_must_match_the_selected_stations() {
+        let space = json!([{
+            "space_id": "sp_room", "units": "m", "up_axis": "z",
+            "anchors": [
+                {"anchor_id":"cam_far","kind":"camera_station","position":{"x":0.0,"y":-6.0,"z":1.5}},
+                {"anchor_id":"cam_near","kind":"camera_station","position":{"x":0.0,"y":-2.5,"z":1.5}},
+                {"anchor_id":"target","kind":"camera_target","position":{"x":0.0,"y":0.0,"z":1.5}}
+            ]
+        }]);
+        let compile = |camera_move: &str, start: &str, end: &str| {
+            let mut pipeline = json!({
+                "scene_spaces": space.clone(),
+                "shot_list": [{
+                    "shot_id": "S001_SH01", "shot_size": "empty", "camera_move": camera_move,
+                    "spatial_intent": {"space_id":"sp_room","camera_station_id":start,"camera_end_station_id":end,"camera_target_id":"target"}
+                }]
+            });
+            compile_spatial(&mut pipeline).expect("compile result");
+            pipeline["shot_list"][0].clone()
+        };
+        let shot = compile("push_in", "cam_far", "cam_near");
+        assert_eq!(shot["spatial"]["camera"]["movement"], "push_in");
+        assert_eq!(
+            compile("pull_out", "cam_near", "cam_far")["spatial"]["camera"]["movement"],
+            "pull_out"
+        );
+        assert_eq!(
+            compile("", "cam_far", "cam_near")["spatial"]["camera"]["movement"],
+            "dolly"
+        );
+        for (camera_move, start, end, needle) in [
+            ("push_in", "cam_near", "cam_far", "closer"),
+            ("pull_out", "cam_far", "cam_near", "farther"),
+            ("track", "cam_far", "cam_far", "camera_end_station_id"),
+            ("static", "cam_far", "cam_near", "one station"),
+        ] {
+            let shot = compile(camera_move, start, end);
+            assert!(
+                shot["spatial"].is_null(),
+                "{camera_move} should not compile"
+            );
+            assert!(shot["spatial_compile_error"]
+                .as_str()
+                .unwrap()
+                .contains(needle));
+        }
+    }
+
+    #[test]
+    fn performance_rows_must_name_bound_cast() {
+        let mut findings = Vec::new();
+        let shot = json!({
+            "cast_bindings": [{"character_id": "char_lin", "look_id": "look_lin"}],
+            "performance": [
+                {"character_id": "char_lin", "action": "攥紧钥匙", "emotion": "紧张", "subtext": "不想让他看见"},
+                {"character_id": "char_ghost", "action": "走近"},
+                {"character_id": "char_lin", "action": " "}
+            ]
+        });
+        check_shot_performance(&shot, 0, "shot_list[0]", &mut findings);
+        let paths: Vec<_> = findings.iter().map(|f| f.field_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["shot_list[0].performance[1]", "shot_list[0].performance[2]"]
+        );
+    }
+
+    #[test]
     fn direction_accepts_legacy_dialogue_and_checks_speech_and_props() {
         let pipeline = json!({
             "entity_registry": {
@@ -1618,5 +1822,38 @@ mod tests {
             .findings
             .iter()
             .any(|item| item.rule == "referential.shot_prop"));
+    }
+
+    #[test]
+    fn intent_gate_blocks_locked_budget_and_dialogue_coverage() {
+        let pipeline = json!({
+            "target_duration_sec": 60.0,
+            "shot_list": [{
+                "shot_id": "S001_SH01", "scene_id": "S001", "shot_size": "wide",
+                "shot_function": "setup", "duration_sec": 4, "spatial_intent": {}, "spatial": {},
+                "source_start_line": 1, "source_end_line": 1, "excerpt": "林走进房间。",
+                "cast_bindings": [], "prop_ids": [], "dialogue_lines": [],
+                "transition_in": {"kind": "hard_cut", "continuity": "narrative"},
+                "control_mode": "reference", "source_beat_ids": ["b1"]
+            }],
+            "scene_beats": [{"beat_id": "b1"}],
+            "scene_artifacts": {"S001": {
+                "breakdown": {"dialogue_occurrences":[{"occurrence_id":"d1","speaker_id":"char_lin","text":"钥匙在这里。"}]},
+                "analysis": {"beats":[{"beat_id":"b1","beat_type":"setup"}]}
+            }}
+        });
+        let result = run_direction_intent_gate(&pipeline, "林走进房间。\n钥匙在这里。");
+        assert!(result.blocking);
+        for rule in [
+            "budget.episode_duration",
+            "budget.episode_pacing",
+            "coverage.dialogue_occurrence",
+        ] {
+            assert!(
+                result.findings.iter().any(|item| item.rule == rule),
+                "intent gate missing {rule}: {:?}",
+                result.findings
+            );
+        }
     }
 }

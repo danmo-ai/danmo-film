@@ -56,7 +56,11 @@ pub fn process_preview(body: &Value) -> Result<Value, String> {
         .director_profile_id
         .as_deref()
         .unwrap_or("default");
-    let turns = blueprint_turns(&goal_episode, instruction, target, profile);
+    let mut turns = blueprint_turns(&goal_episode, instruction, target, profile);
+    for turn in &mut turns {
+        let stage = turn["stage"].as_str().unwrap_or("").to_string();
+        turn["model"] = json!(authoring::stage_model_label(&stage, &options.model)?);
+    }
     let calls: Vec<Value> = turns
         .iter()
         .map(|turn| {
@@ -64,6 +68,7 @@ pub fn process_preview(body: &Value) -> Result<Value, String> {
                 "id": turn["id"],
                 "stage": turn["stage"],
                 "label": turn["label"],
+                "model": turn["model"],
                 "system": BLUEPRINT_SYSTEM_PROMPT,
                 "user": turn["goal"],
                 "maxCalls": 1,
@@ -458,6 +463,29 @@ mod tests {
 
     #[test]
     fn preview_lists_the_five_blueprint_turns() {
+        let user_data = tempfile::tempdir().expect("user data");
+        std::fs::create_dir_all(user_data.path().join("config")).expect("config dir");
+        std::fs::write(
+            user_data.path().join("config/settings.json"),
+            json!({
+                "version": 2,
+                "defaults": {"chat": "token/qwen4-max", "review_llm": "token/qwen4-plus"},
+                "providers": {"token": {
+                    "name": "Token Plan",
+                    "base_url": "https://example.test/v1",
+                    "api_key": "sk-test",
+                    "protocol": "openai_chat",
+                    "models": {
+                        "qwen4-max": {"enabled": true, "type": "chat"},
+                        "qwen4-plus": {"enabled": true, "type": "chat"}
+                    }
+                }}
+            })
+            .to_string(),
+        )
+        .expect("settings");
+        let previous = std::env::var_os("DANMO_FILM_USER_DATA_DIR");
+        std::env::set_var("DANMO_FILM_USER_DATA_DIR", user_data.path());
         let preview = process_preview(&json!({
             "script_text": "INT. ROOM - DAY\nA courier sets a sealed envelope on the table and waits.",
             "long_video_episode_id": "ep_preview",
@@ -504,6 +532,14 @@ mod tests {
         assert!(rendered.contains("keep the radio scene quiet"));
         assert_eq!(preview["policy"]["turns"], 5);
         assert_eq!(preview["policy"]["maxStepsPerTurn"], 160);
-        assert!(preview["model"].as_str().unwrap_or("").contains('/'));
+        assert_eq!(preview["model"], "token/qwen4-max");
+        assert_eq!(preview["turns"][0]["model"], "token/qwen4-max");
+        assert_eq!(preview["turns"][1]["model"], "token/qwen4-plus");
+        assert_eq!(preview["turns"][2]["model"], "token/qwen4-max");
+        assert_eq!(preview["turns"][4]["model"], "token/qwen4-plus");
+        match previous {
+            Some(value) => std::env::set_var("DANMO_FILM_USER_DATA_DIR", value),
+            None => std::env::remove_var("DANMO_FILM_USER_DATA_DIR"),
+        }
     }
 }

@@ -238,6 +238,20 @@ pub fn saved_chat_resolve(
     Ok((metadata, options, auth_style))
 }
 
+/// Optional blueprint stage model ref (`defaults.story_llm`, `direction_llm`,
+/// `review_llm`) as `provider_id/model_id`; empty when the stage inherits.
+pub fn blueprint_stage_model(key: &str) -> String {
+    load()
+        .ok()
+        .and_then(|settings| {
+            settings
+                .pointer(&format!("/defaults/{key}"))
+                .and_then(Value::as_str)
+                .map(|value| value.trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
 pub fn llm_default_model() -> String {
     load()
         .ok()

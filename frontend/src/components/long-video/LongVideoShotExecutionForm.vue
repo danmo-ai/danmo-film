@@ -27,14 +27,43 @@
         <span>{{ zh ? '景别' : 'Shot size' }}</span>
         <DqSelect v-model="draft.shot_size" size="sm">
           <DqOption label="—" value="" />
-          <DqOption label="远景 / wide" value="wide" />
-          <DqOption label="全景 / full" value="full" />
+          <DqOption label="大远景 / extreme wide" value="extreme_wide" />
+          <DqOption label="全景 / wide" value="wide" />
           <DqOption label="中景 / medium" value="medium" />
-          <DqOption label="近景 / close" value="close" />
-          <DqOption label="特写 / extreme close" value="extreme_close" />
+          <DqOption label="中近景 / medium close" value="medium_close" />
+          <DqOption label="近景特写 / close" value="close" />
+          <DqOption label="大特写 / extreme close" value="extreme_close" />
+          <DqOption label="插入特写 / insert" value="insert" />
+          <DqOption label="空镜 / empty" value="empty" />
+        </DqSelect>
+      </label>
+      <label>
+        <span>{{ zh ? '机位角度' : 'Camera angle' }}</span>
+        <DqSelect v-model="draft.camera_angle" size="sm">
+          <DqOption label="—" value="" />
+          <DqOption label="平视 / eye level" value="eye" />
+          <DqOption label="俯拍 / high" value="high" />
+          <DqOption label="仰拍 / low" value="low" />
+          <DqOption label="顶拍 / overhead" value="overhead" />
+        </DqSelect>
+      </label>
+      <label>
+        <span>{{ zh ? '运镜' : 'Camera move' }}</span>
+        <DqSelect v-model="draft.camera_move" size="sm">
+          <DqOption label="—" value="" />
+          <DqOption label="固定 / static" value="static" />
+          <DqOption label="推 / push in" value="push_in" />
+          <DqOption label="拉 / pull out" value="pull_out" />
+          <DqOption label="摇 / pan" value="pan" />
+          <DqOption label="移 / track" value="track" />
+          <DqOption label="手持 / handheld" value="handheld" />
         </DqSelect>
       </label>
     </div>
+    <label>
+      <span>{{ zh ? '构图' : 'Composition' }}</span>
+      <input v-model="draft.composition" :placeholder="zh ? '例如：前景门框遮挡，人物落在右三分线，左侧留白' : 'e.g. door frame in the foreground, subject on the right third'" />
+    </label>
     <fieldset class="lv-shot-edit__seam">
       <legend>{{ zh ? '与上一镜的接缝' : 'Seam with the previous shot' }}</legend>
       <div class="lv-shot-edit__row">
@@ -111,8 +140,8 @@
       </div>
       <p class="lv-shot-edit__note">
         {{ zh
-          ? '只选择共享 SceneSpace 中已有的锚点；A/B 侧、画面左右、人物朝向和运镜路径由服务器根据坐标计算。修改空间请去场景面板的 SceneSpace 编辑器。'
-          : 'Select anchors from the shared SceneSpace. The server derives axis side, screen direction, facing and camera paths. Edit geometry in the scene panel.' }}
+          ? '推、拉、移需要不同的运镜终点锚点（推的终点离目标更近，拉更远）；固定和摇不设终点。只选择共享 SceneSpace 中已有的锚点；A/B 侧、画面左右、人物朝向和运镜路径由服务器根据坐标计算。修改空间请去场景面板的 SceneSpace 编辑器。'
+          : 'Push, pull and track need a different end station (push ends closer to the target, pull farther); static and pan keep one station. Select anchors from the shared SceneSpace. The server derives axis side, screen direction, facing and camera paths. Edit geometry in the scene panel.' }}
       </p>
     </fieldset>
     <section v-if="proposals.length" class="lv-shot-edit__seam">
@@ -155,13 +184,16 @@ const { locale } = useI18n();
 const zh = locale.value.startsWith('zh');
 
 type ShotEditDraft = Required<Pick<ShotProductionEditPayload,
-  'excerpt' | 'shot_size' | 'shot_function' | 'duration_sec'
+  'excerpt' | 'shot_size' | 'shot_function' | 'camera_angle' | 'camera_move' | 'composition' | 'duration_sec'
 >>;
 
 const draft = reactive<ShotEditDraft>({
   excerpt: props.shot.excerpt ?? '',
   shot_size: props.shot.shot_size ?? '',
   shot_function: props.shot.shot_function ?? 'narrative',
+  camera_angle: props.shot.camera_angle ?? '',
+  camera_move: props.shot.camera_move ?? '',
+  composition: props.shot.composition ?? '',
   duration_sec: props.shot.duration_sec ?? 0,
 });
 const saving = ref(false);

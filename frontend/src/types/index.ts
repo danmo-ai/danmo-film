@@ -804,7 +804,8 @@ export interface LongVideoShotState {
   render_plan?: ScriptRenderPlan;
   visual_action?: string;
   composition?: string;
-  camera_move?: ShotExecutionIR['camera_move'];
+  camera_move?: string;
+  performance?: ShotPerformanceNote[];
   /** Group control condition. continue_tail/extend_tail derive from transition_in. */
   control_mode?: 'reference' | 'keyframe' | 'continue_tail' | 'extend_tail';
   blocking?: ShotBlocking;
@@ -943,6 +944,11 @@ export interface ScriptSceneBeat {
   source_event: string;
   beat_type?: string;
   effect?: string;
+  objective?: string;
+  obstacle?: string;
+  tactic?: string;
+  subtext?: string;
+  value_shift?: string;
   source_start_line?: number;
   source_end_line?: number;
   interpretive?: boolean;
@@ -955,6 +961,8 @@ export interface ScriptSceneAnalysis {
   beats?: ScriptSceneBeat[];
   entry_state?: string;
   exit_state?: string;
+  pov_character_id?: string;
+  dramatic_question?: string;
   deletability?: string;
   confidence?: string;
   open_questions?: string[];
@@ -1094,8 +1102,9 @@ export interface ScriptShotListItem {
   render_plan?: ScriptRenderPlan;
   execution_plans?: Partial<Record<'keyframe' | 'segment', ScriptRenderPlan>>;
   review_status?: ScriptReviewStatus;
-  camera_move?: { type: string; start_framing?: string; end_framing?: string; subject?: string };
+  camera_move?: string;
   composition?: string;
+  performance?: ShotPerformanceNote[];
   shot_function?: 'establishing' | 'narrative' | 'dialogue' | 'emotion' | 'action' | 'insert' | 'long_take';
   spatial_intent?: ShotSpatialIntent;
   spatial?: ShotSpatialPlan;
@@ -1783,13 +1792,22 @@ export interface ProductionSnapshot {
 }
 
 /** Immutable impact reports and hash-verified refs remain available in review contexts. */
+export interface ShotPerformanceNote {
+  character_id: string;
+  action: string;
+  emotion?: string;
+  subtext?: string;
+}
+
 export interface ShotProductionEditPayload {
   excerpt?: string;
   shot_size?: string;
   shot_function?: string;
   camera_angle?: string;
+  camera_move?: string;
   camera_movement?: string;
   composition?: string;
+  performance?: ShotPerformanceNote[];
   visual_action?: string;
   duration_sec?: number;
   continuity_notes?: string;

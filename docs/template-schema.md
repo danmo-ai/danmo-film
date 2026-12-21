@@ -92,9 +92,13 @@ scaffold:
   dramatic_function: "{{dramatic_function}}"
   entry_state: "{{entry_state}}"
   exit_state: "{{exit_state}}"
+  pov_character_id: "{{optional}}"
+  dramatic_question: "{{optional}}"
   confidence: high
   open_questions: []
 ```
+
+`pov_character_id` 是本场跟随谁的体验（观众站在谁身边），必须是本场在场角色。`dramatic_question` 用一句话写本场悬而未决的问题（例如“她会不会当场揭穿他”）。两者都只能从原文推断，不得新增剧情事实。
 
 ### `artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json`
 
@@ -105,12 +109,19 @@ path: artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json
 scaffold:
   beat_type: "{{beat_type}}"
   source_event: "{{source_event}}"
+  objective: "{{optional}}"
+  obstacle: "{{optional}}"
+  tactic: "{{optional}}"
+  subtext: "{{optional}}"
+  value_shift: "{{optional}}"
   occurrence_ids: []
   source_start_line: "{{source_start_line}}"
   source_end_line: "{{source_end_line}}"
 ```
 
 `beat_type` 只取 `setup`、`hook`、`turn`、`reveal`、`reaction`、`action`、`resolution`。
+
+表演依据字段服务导演和演员，不是剧情事实：`objective` 写本节拍主导角色想要什么，`obstacle` 写挡在面前的人或事，`tactic` 写他用什么方式去争取（逼问、示弱、回避……），`subtext` 写台词下面没说出口的意思，`value_shift` 写本节拍造成的情绪或权力变化，格式为 `from->to`（例如 `信任->怀疑`）。`hook`、`turn`、`reveal` 节拍应写 `value_shift`。所有字段只能从原文的动作、台词和上下文推断；原文看不出来就留空。
 
 ### `entities/characters/{{chr_id}}.json`
 
@@ -243,6 +254,8 @@ path: artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.jso
 scaffold:
   shot_size: "{{shot_size}}"
   shot_function: "{{shot_function}}"
+  camera_angle: eye
+  camera_move: static
   duration_sec: "{{duration_sec}}"
   spatial_intent:
     space_id: "{{space_id}}"
@@ -281,6 +294,8 @@ scaffold:
     - character_id: "{{chr_id}}"
       look_id: "{{clk_id}}"
   prop_ids: []
+  composition: "{{optional}}"
+  performance: []
   start_visual: "{{start_visual}}"
   end_visual: "{{end_visual}}"
   video_prompt: "{{video_prompt}}"
@@ -288,6 +303,8 @@ scaffold:
   negative_prompt: "{{optional}}"
 ```
 
-`shot_size` 只取 `wide`、`medium`、`close`、`insert`、`empty`。`entry_marks` / `exit_marks` 分别描述镜头两端的真实位置；未写 `exit_marks` 时由 server 继承入口。`enters` / `exits` 的元素为出场或离场角色的 `character_id` 字符串。`camera_end_station_id` 缺省时为固定机位。
+`shot_size` 只取 `extreme_wide`（大远景）、`wide`（全景）、`medium`（中景）、`medium_close`（中近景）、`close`（近景特写）、`extreme_close`（大特写）、`insert`（物件插入）、`empty`（空镜）。`extreme_wide` 和 `wide` 要求镜头两端所有在场角色都入画。`camera_angle` 取 `eye`、`high`、`low`、`overhead`。`camera_move` 取 `static`、`push_in`、`pull_out`、`pan`、`track`、`handheld`：`static` 和 `pan` 不得设置不同的 `camera_end_station_id`；`push_in`、`pull_out`、`track` 必须设置不同的终点机位，`push_in` 的终点离拍摄目标更近，`pull_out` 更远。景别、角度和运镜在 intent 通过后锁定。
+
+`composition` 写画面构图（前景遮挡、三分位、留白、纵深、对称……），`performance` 每项为 `{character_id, action, emotion, subtext}`，只写 `cast_bindings` 里的角色，`action` 必须是看得见的表演动作，`subtext` 从节拍的潜台词落到这一镜。两者由 execution 写，可以为空。`entry_marks` / `exit_marks` 分别描述镜头两端的真实位置；未写 `exit_marks` 时由 server 继承入口。`enters` / `exits` 的元素为出场或离场角色的 `character_id` 字符串。`camera_end_station_id` 缺省时为固定机位。
 
 `excerpt` 只作原文追溯，不进入配音和口型。`dialogue_lines` 按说话先后排列。`kind` 取 `dialogue` 或 `voiceover`。`dialogue` 必须写 `speaker_id`。`voiceover` 不写 `speaker_id`。`text` 必须能在 `source_start_line` 到 `source_end_line` 的原文里对上。`visibility` 取 `on_camera` 或 `off_camera`。`prop_ids` 只列本镜画面或手中出现的道具。`control_mode` 取 `reference` 或 `keyframe`。`transition_in.kind` 取 `hard_cut`、`cut_on_action`、`match_cut`、`insert`、`dissolve`、`fade`、`sound_bridge`。`continuity` 取 `narrative`、`pixel_frame`、`pixel_video`。

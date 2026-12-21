@@ -52,7 +52,15 @@ pub fn voice_presets() -> Value {
     ])
 }
 
-pub fn director_profile_prompt(id: &str) -> &'static str {
+pub fn director_profile_prompt(id: &str) -> String {
+    format!(
+        "{} {}",
+        director_profile_intent(id),
+        crate::craft_lint::director_grammar_prompt(id)
+    )
+}
+
+fn director_profile_intent(id: &str) -> &'static str {
     match id {
         "hook_fast" => "Strong hook and fast pace: reveal the conflict early, compress repetition, and prefer decisive turns.",
         "emotional_close" => "Emotional close observation: protect reaction time, eyelines, restrained performance and meaningful pauses within the duration budget.",

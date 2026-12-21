@@ -23,6 +23,7 @@ pub fn story_review_rules() -> &'static str {
 - Flag and repair narrative actions, current objectives, temporary states, clothing, environment, props, or scene content that leaked into the wrong field.
 - Dialogue occurrence text stays verbatim with the script. Speaker ids must match the registry.
 - Cross-scene state must stay consistent with the previous scene exit: story day/time, location, cast present, looks, and held props.
+- Dramatic craft: each scene's pov_character_id is a present character and its dramatic_question is what the scene actually keeps open. Each beat's objective/obstacle/tactic/subtext must be readable from the script's actions and lines, and value_shift (from->to) must name a real change; hook, turn and reveal beats must shift something. Tighten vague or generic craft ("情绪变化", "推进剧情"); clear any craft that invents motives the script does not support.
 - Locked scene_index fields stay unchanged. Do not invent canon the script does not support. If a required fact is absent from the script, leave the field empty or stop with needs_human.
 - Do not approve by repeating the generation rationale. Repair the artifact, then re-run gate.story.
 
@@ -48,6 +49,7 @@ pub fn direction_review_rules() -> &'static str {
 - A static frame description and a dynamic video action must not contradict each other.
 - Locations stay environment-only. Do not put people or character action into location text.
 - Story facts, dialogue occurrences, and entity ids stay as the story turn left them. Repair only shot intent and production fields.
+- Director craft: gate.direction also returns non-blocking craft.* findings (rhythm, establishing views, emphasis on hook/turn/reveal, jump cuts, size variety, listener reactions, camera angle vs station height, performance notes). Fix the ones execution fields can fix: performance notes, composition, and prose that makes a reaction or reveal readable. Never reopen locked size, camera or timing to satisfy craft lint; list the remaining structural notes in the summary instead.
 - After every repair, run compile.spatial, then gate.direction with phase=execution.
 - Shot ids, beat/source coverage, dialogue, cast/props, duration, spatial intent and transitions are locked after the intent gate. Restore them from locked-direction.json if execution changed them; a structural problem requires reopening intent, not an execution-side rewrite."#
 }

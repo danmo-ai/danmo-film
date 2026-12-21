@@ -44,6 +44,8 @@ pub fn story_tool_grants() -> Vec<String> {
         "read_file".into(),
         "write".into(),
         "edit".into(),
+        "artifacts.write_many".into(),
+        "story.brief".into(),
         "gate.story".into(),
         "template.list".into(),
         "read_skill".into(),
@@ -55,6 +57,8 @@ pub fn direction_tool_grants() -> Vec<String> {
         "read_file".into(),
         "write".into(),
         "edit".into(),
+        "artifacts.write_many".into(),
+        "story.brief".into(),
         "gate.direction".into(),
         "compile.spatial".into(),
         "template.list".into(),
@@ -132,21 +136,14 @@ impl SkillProvider for FileSkillProvider {
                     "previz.handoff".into(),
                     "previz.render".into(),
                 ],
-                "film-direction" => vec![
-                    "read_file".into(),
-                    "write".into(),
-                    "edit".into(),
-                    "gate.direction".into(),
-                    "compile.spatial".into(),
-                    "template.list".into(),
-                ],
-                _ => vec![
-                    "read_file".into(),
-                    "write".into(),
-                    "edit".into(),
-                    "gate.story".into(),
-                    "template.list".into(),
-                ],
+                "film-direction" => direction_tool_grants()
+                    .into_iter()
+                    .filter(|tool| tool != "read_skill")
+                    .collect(),
+                _ => story_tool_grants()
+                    .into_iter()
+                    .filter(|tool| tool != "read_skill")
+                    .collect(),
             },
         })
         .collect::<Vec<_>>();
@@ -180,26 +177,54 @@ impl SkillProvider for FileSkillProvider {
     }
 }
 
+/// Which model each blueprint stage uses, and the log scope for its calls.
+#[derive(Clone)]
+pub struct ProviderRouting {
+    pub default: StoryLlmConfig,
+    pub stages: std::collections::BTreeMap<String, StoryLlmConfig>,
+    pub operation: String,
+    pub episode_id: String,
+    pub run_id: String,
+}
+
+impl ProviderRouting {
+    pub fn single(llm: StoryLlmConfig, operation: &str, episode_id: &str) -> Self {
+        Self {
+            default: llm,
+            stages: Default::default(),
+            operation: operation.into(),
+            episode_id: episode_id.into(),
+            run_id: format!("{operation}_{}", uuid::Uuid::new_v4().simple()),
+        }
+    }
+
+    fn for_stage(&self, stage: &str) -> &StoryLlmConfig {
+        self.stages.get(stage).unwrap_or(&self.default)
+    }
+}
+
 struct StoryProviderFactory {
-    config: StoryLlmConfig,
+    routing: ProviderRouting,
 }
 
 #[async_trait]
 impl RunProviderFactory for StoryProviderFactory {
     async fn provider_for(
         &self,
-        _run: &agent_core::SubmitRun,
+        run: &agent_core::SubmitRun,
         _snapshot: Option<&Value>,
     ) -> Result<ProviderPreparation, AgentError> {
-        if self.config.api_key.trim().is_empty() && self.config.provider_id != "danmo-make" {
+        let stage = session_stage(&run.external_session_id);
+        let config = self.routing.for_stage(stage);
+        if config.api_key.trim().is_empty() && config.provider_id != "danmo-make" {
             return Err(AgentError::Provider(
                 "story LLM API key is not configured".into(),
             ));
         }
         let (metadata_value, options, auth_style) = film_settings::saved_chat_resolve(
-            &self.config.provider_id,
-            &self.config.model_id,
-            &self.config.base_url,
+            &config.provider_id,
+            &config.model_id,
+            &config.base_url,
         )
         .map_err(AgentError::Provider)?;
         let (context_window, max_output_tokens) =
@@ -227,14 +252,22 @@ impl RunProviderFactory for StoryProviderFactory {
             .resolve_metadata(metadata, options)
             .map_err(|error| AgentError::Provider(error.to_string()))?;
         let mut builder = LlmClient::builder(resolved);
-        if !self.config.api_key.trim().is_empty() {
-            builder = builder.credential(chat_credential(auth_style, &self.config.api_key));
+        if !config.api_key.trim().is_empty() {
+            builder = builder.credential(chat_credential(auth_style, &config.api_key));
         }
         let client = builder
             .build()
             .map_err(|error| AgentError::Provider(error.to_string()))?;
         Ok(ProviderPreparation {
-            provider: Arc::new(StoryChatProvider { client }),
+            provider: Arc::new(StoryChatProvider {
+                client,
+                provider_id: config.provider_id.clone(),
+                model: format!("{}/{}", config.provider_id, config.model_id),
+                operation: self.routing.operation.clone(),
+                episode_id: self.routing.episode_id.clone(),
+                run_id: self.routing.run_id.clone(),
+                stage: stage.to_string(),
+            }),
             profile: ModelProfile {
                 context_window,
                 max_input_tokens,
@@ -259,6 +292,12 @@ fn chat_credential(auth_style: AuthStyle, api_key: &str) -> Credential {
 
 struct StoryChatProvider {
     client: LlmClient,
+    provider_id: String,
+    model: String,
+    operation: String,
+    episode_id: String,
+    run_id: String,
+    stage: String,
 }
 
 #[async_trait]
@@ -268,10 +307,41 @@ impl ChatProvider for StoryChatProvider {
         request: ChatRequest,
         cancellation: CancellationToken,
     ) -> Result<ChatResponse, RunError> {
-        self.client
+        let started = std::time::Instant::now();
+        let messages = request.messages.len();
+        let outcome = self
+            .client
             .chat_cancellable(request, &cancellation)
             .await
-            .map_err(|error| RunError::Llm(error.to_string()))
+            .map_err(|error| RunError::Llm(error.to_string()));
+        let mut call = json!({
+            "kind": "llm",
+            "operation": self.operation,
+            "provider": self.provider_id,
+            "model": self.model,
+            "episode_id": self.episode_id,
+            "run_id": self.run_id,
+            "step": self.stage,
+            "duration_ms": started.elapsed().as_millis() as i64,
+            "request": {"messages": messages},
+        });
+        match &outcome {
+            Ok(response) => {
+                let usage = response.usage.clone().unwrap_or_default();
+                call["status"] = json!("completed");
+                call["input_tokens"] = json!(usage.input_tokens);
+                call["output_tokens"] = json!(usage.output_tokens);
+                call["cache_read_tokens"] = json!(usage.cache_read_tokens);
+                call["cache_creation_tokens"] = json!(usage.cache_write_tokens);
+                call["response"] = json!({"tool_calls": response.tool_calls.len()});
+            }
+            Err(error) => {
+                call["status"] = json!("failed");
+                call["error"] = json!(error.to_string());
+            }
+        }
+        let _ = crate::logs::append(call);
+        outcome
     }
 }
 
@@ -280,6 +350,9 @@ pub struct FilmToolContext {
     pub episode_id: String,
     pub catalog: Value,
     pub source_lock: Value,
+    /// Log scope for gate calls; set from the agent's provider routing.
+    pub operation: String,
+    pub run_id: String,
 }
 
 struct JsonTool {
@@ -291,6 +364,45 @@ struct JsonTool {
 }
 
 impl JsonTool {
+    fn log_gate(&self, context: &agent_core::ToolContext, arguments: &Value, result: &Value) {
+        if self.film.run_id.is_empty() {
+            return;
+        }
+        let findings = result
+            .get("findings")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let count = |blocking: bool| {
+            findings
+                .iter()
+                .filter(|row| row.get("blocking").and_then(Value::as_bool) == Some(blocking))
+                .count()
+        };
+        let craft = findings
+            .iter()
+            .filter(|row| {
+                row.get("rule")
+                    .and_then(Value::as_str)
+                    .is_some_and(|rule| rule.starts_with("craft."))
+            })
+            .count();
+        let _ = crate::logs::append(json!({
+            "kind": "gate",
+            "operation": self.film.operation,
+            "episode_id": self.film.episode_id,
+            "run_id": self.film.run_id,
+            "step": session_stage(&context.session_id),
+            "gate": self.name,
+            "phase": arguments.get("phase").and_then(Value::as_str).unwrap_or(""),
+            "status": "completed",
+            "blocking": result.get("blocking").and_then(Value::as_bool).unwrap_or(false),
+            "blocking_findings": count(true),
+            "minor_findings": count(false),
+            "craft_findings": craft,
+        }));
+    }
+
     fn apply_source_lock(&self, pipeline: &mut Value) {
         for key in [
             "schema_version",
@@ -322,11 +434,24 @@ impl ToolHandler for JsonTool {
     async fn execute(
         &self,
         arguments: Value,
-        _context: &agent_core::ToolContext,
+        context: &agent_core::ToolContext,
         _cancellation: CancellationToken,
     ) -> Result<ToolResult, RunError> {
         let content = match self.name {
             "template.list" => read_template_source(&template_source()).map_err(RunError::Tool)?,
+            "artifacts.write_many" => {
+                let result = crate::brief::write_many(&self.workspace, &arguments)
+                    .map_err(RunError::Tool)?;
+                serde_json::to_string_pretty(&result)
+                    .map_err(|error| RunError::Tool(error.to_string()))?
+            }
+            "story.brief" => {
+                let mut pipeline =
+                    crate::artifacts::load_workspace(&self.workspace).map_err(RunError::Tool)?;
+                self.apply_source_lock(&mut pipeline);
+                serde_json::to_string(&crate::brief::story_brief(&pipeline))
+                    .map_err(|error| RunError::Tool(error.to_string()))?
+            }
             "gate.story" | "gate.direction" => {
                 let source_path = arguments
                     .get("source_path")
@@ -358,6 +483,7 @@ impl ToolHandler for JsonTool {
                     };
                     json!(run_story_gate(&request))
                 };
+                self.log_gate(context, &arguments, &result);
                 serde_json::to_string_pretty(&result)
                     .map_err(|error| RunError::Tool(error.to_string()))?
             }
@@ -411,9 +537,11 @@ pub fn build_story_agent(
     store_path: &Path,
     workspace: PathBuf,
     skills_root: PathBuf,
-    llm: StoryLlmConfig,
-    film: FilmToolContext,
+    routing: ProviderRouting,
+    mut film: FilmToolContext,
 ) -> Result<StoryAgent, String> {
+    film.operation = routing.operation.clone();
+    film.run_id = routing.run_id.clone();
     if let Some(parent) = store_path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
@@ -428,6 +556,39 @@ pub fn build_story_agent(
         &tools,
         "template.list",
         "Return the Film templates",
+        json!({"type":"object","properties":{}}),
+        workspace.clone(),
+        film.clone(),
+    )?;
+    register_json_tool(
+        &tools,
+        "artifacts.write_many",
+        "Write several template JSON files under artifacts/ or entities/ in one call, then report whether the workspace still loads",
+        json!({
+            "type":"object",
+            "properties":{
+                "files":{
+                    "type":"array",
+                    "items":{
+                        "type":"object",
+                        "properties":{
+                            "path":{"type":"string"},
+                            "content":{"type":"object"},
+                            "merge":{"type":"boolean","description":"Patch only the given top-level fields of an existing file"}
+                        },
+                        "required":["path","content"]
+                    }
+                }
+            },
+            "required":["files"]
+        }),
+        workspace.clone(),
+        film.clone(),
+    )?;
+    register_json_tool(
+        &tools,
+        "story.brief",
+        "Return the locked story as one compact table: registry names and looks, per-scene beats, dialogue/action occurrences, SceneSpace anchor ids, and the current shot table",
         json!({"type":"object","properties":{}}),
         workspace.clone(),
         film.clone(),
@@ -494,7 +655,7 @@ pub fn build_story_agent(
     };
     let agent = EmbeddedAgent::with_config(
         Arc::new(store),
-        Arc::new(StoryProviderFactory { config: llm }),
+        Arc::new(StoryProviderFactory { routing }),
         Arc::new(tools),
         config,
     )
@@ -559,15 +720,42 @@ fn resolve_under(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(candidate)
 }
 
+/// Every blueprint turn runs in its own session. The embedded agent replays the
+/// whole session history on each model call, so a shared session made later
+/// turns (and every reparse of the episode) pay for all earlier turns. Stages
+/// hand off through the artifact files and `story.brief`, and a fresh session
+/// also makes the review turns an independent read.
+pub fn blueprint_session_id(episode_id: &str, stage: &str) -> String {
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    format!("blueprint-{episode_id}-{stage}-{}", &nonce[..12])
+}
+
+pub fn session_stage(session_id: &str) -> &'static str {
+    [
+        "story_review",
+        "story",
+        "direction_intent",
+        "direction_execution",
+        "direction_review",
+        "previz",
+    ]
+    .into_iter()
+    .find(|stage| {
+        session_id.contains(&format!("-{stage}-")) || session_id.starts_with(&format!("{stage}-"))
+    })
+    .unwrap_or("")
+}
+
 fn blueprint_submit(
     workspace: &str,
     episode_id: &str,
+    stage: &str,
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
     agent_core::SubmitRun {
         command_id: uuid::Uuid::new_v4().to_string(),
-        external_session_id: format!("blueprint-{episode_id}"),
+        external_session_id: blueprint_session_id(episode_id, stage),
         external_turn_id: uuid::Uuid::new_v4().to_string(),
         parent_run_id: String::new(),
         agent_id: "film-story".into(),
@@ -597,7 +785,21 @@ pub fn story_submit(
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
-    blueprint_submit(workspace, episode_id, goal, llm)
+    blueprint_submit(workspace, episode_id, "story", goal, llm)
+}
+
+fn direction_stage_submit(
+    workspace: &str,
+    episode_id: &str,
+    stage: &str,
+    goal: &str,
+    llm: &StoryLlmConfig,
+) -> agent_core::SubmitRun {
+    let mut submit = blueprint_submit(workspace, episode_id, stage, goal, llm);
+    submit.agent_id = "film-direction".into();
+    submit.skill_grants = vec!["film-direction".into()];
+    submit.tool_grants = direction_tool_grants();
+    submit
 }
 
 pub fn direction_submit(
@@ -606,11 +808,7 @@ pub fn direction_submit(
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
-    let mut submit = blueprint_submit(workspace, episode_id, goal, llm);
-    submit.agent_id = "film-direction".into();
-    submit.skill_grants = vec!["film-direction".into()];
-    submit.tool_grants = direction_tool_grants();
-    submit
+    direction_stage_submit(workspace, episode_id, "direction_intent", goal, llm)
 }
 
 pub fn direction_execution_submit(
@@ -619,7 +817,7 @@ pub fn direction_execution_submit(
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
-    direction_submit(workspace, episode_id, goal, llm)
+    direction_stage_submit(workspace, episode_id, "direction_execution", goal, llm)
 }
 
 pub fn story_review_submit(
@@ -628,7 +826,7 @@ pub fn story_review_submit(
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
-    story_submit(workspace, episode_id, goal, llm)
+    blueprint_submit(workspace, episode_id, "story_review", goal, llm)
 }
 
 pub fn direction_review_submit(
@@ -637,7 +835,7 @@ pub fn direction_review_submit(
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
-    direction_submit(workspace, episode_id, goal, llm)
+    direction_stage_submit(workspace, episode_id, "direction_review", goal, llm)
 }
 
 pub fn previz_submit(
@@ -647,7 +845,7 @@ pub fn previz_submit(
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
-    let mut submit = blueprint_submit(workspace, episode_id, goal, llm);
+    let mut submit = blueprint_submit(workspace, episode_id, "previz", goal, llm);
     submit.external_session_id = format!("previz-{episode_id}-{group_id}");
     submit.agent_id = "film-previz".into();
     submit.skill_grants = vec!["film-previz".into()];
@@ -686,12 +884,36 @@ mod tests {
             direction_execution_submit("/tmp/ep", "ep1", "direction execution", &llm());
         let direction_review =
             direction_review_submit("/tmp/ep", "ep1", "direction review", &llm());
-        assert_eq!(story.external_session_id, "blueprint-ep1");
-        assert_eq!(direction.external_session_id, story.external_session_id);
-        assert_eq!(story_review.external_session_id, story.external_session_id);
+        let sessions = [
+            &story.external_session_id,
+            &story_review.external_session_id,
+            &direction.external_session_id,
+            &direction_execution.external_session_id,
+            &direction_review.external_session_id,
+        ];
+        for (index, session) in sessions.iter().enumerate() {
+            assert!(session.starts_with("blueprint-ep1-"));
+            assert!(
+                !sessions[index + 1..].contains(session),
+                "turns share a session"
+            );
+        }
+        assert_eq!(session_stage(&story.external_session_id), "story");
         assert_eq!(
-            direction_review.external_session_id,
-            story.external_session_id
+            session_stage(&story_review.external_session_id),
+            "story_review"
+        );
+        assert_eq!(
+            session_stage(&direction.external_session_id),
+            "direction_intent"
+        );
+        assert_eq!(
+            session_stage(&direction_execution.external_session_id),
+            "direction_execution"
+        );
+        assert_eq!(
+            session_stage(&direction_review.external_session_id),
+            "direction_review"
         );
         assert_ne!(story.external_turn_id, direction.external_turn_id);
         assert_ne!(

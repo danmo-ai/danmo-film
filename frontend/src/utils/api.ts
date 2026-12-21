@@ -200,6 +200,9 @@ export type FilmSettingsPayload = {
     image?: string;
     video?: string;
     speech?: string;
+    story_llm?: string;
+    direction_llm?: string;
+    review_llm?: string;
   };
   providers: Record<string, FilmProviderSettings>;
   model_params?: {

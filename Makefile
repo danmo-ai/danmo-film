@@ -10,7 +10,7 @@ export DQ_FRONTEND_PORT
 
 .PHONY: help backend rust-server dev start stop \
 	frontend-install frontend-dev frontend-build \
-	test rust-test health clean
+	test rust-test health eval-blueprint clean
 
 help:
 	@echo "Danmo Film"
@@ -23,6 +23,7 @@ help:
 	@echo ""
 	@echo "Frontend:  frontend-install | frontend-dev | frontend-build"
 	@echo "Test:      test | health"
+	@echo "Eval:      eval-blueprint   golden scripts through a running API with real LLM keys (spends tokens; not in CI)"
 	@echo "Clean:     clean"
 
 dev start:
@@ -55,6 +56,10 @@ test:
 rust-test:
 	cd rust-server && cargo test
 	cd ../danmo-agent && cargo test -p model-client --features media
+
+# EVAL_ARGS examples: --only confrontation  --model dashscope/qwen-plus
+eval-blueprint:
+	python3 scripts/eval_blueprint.py --base http://127.0.0.1:$(DQ_BACKEND_PORT) $(EVAL_ARGS)
 
 health:
 	curl -sS "http://127.0.0.1:$(DQ_BACKEND_PORT)/api/system/health"
