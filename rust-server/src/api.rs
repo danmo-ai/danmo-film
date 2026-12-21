@@ -711,6 +711,20 @@ async fn start_authoring_job(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let mut request = body.clone();
+    if let Some(object) = request.as_object_mut() {
+        // The episode remains the script SoR; job logs retain options, not a
+        // second creative copy or a large previous-pipeline/roster payload.
+        object.remove("script_text");
+        object.remove("existing_pipeline");
+        object.remove("existing_roster");
+    }
+    let model_profile = body
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    state.jobs.set_request(&job_id, request, &model_profile);
     let jobs = state.jobs.clone();
     let episode = episode_id.to_string();
     let author = force || !authoring::has_shots(episode_id);
@@ -745,6 +759,7 @@ pub async fn list_jobs(
         jobs.retain(|job| job.get("status").and_then(Value::as_str) == Some(query.status.as_str()));
     }
     jobs.truncate(query.limit.max(1));
+    logs::decorate_titles(&mut jobs);
     Json(json!({ "jobs": jobs }))
 }
 
@@ -1498,7 +1513,8 @@ pub async fn retry_job(
     if episode_id.is_empty() {
         return Err(fail(StatusCode::CONFLICT, "job has no episode to retry"));
     }
-    let started = start_authoring_job(&state, episode_id, &json!({}), true).await?;
+    let request = job.get("request").cloned().unwrap_or_else(|| json!({}));
+    let started = start_authoring_job(&state, episode_id, &request, true).await?;
     Ok(started.1)
 }
 

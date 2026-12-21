@@ -51,7 +51,7 @@ function progressValue(item: FilmTaskItem): number {
   const job = item.job;
   const live = job ? jobsStore.liveProgress[job.id] : undefined;
   const raw = typeof item.progress === 'number' ? item.progress : live;
-  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : 0;
+  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(100, raw * 100)) : 0;
 }
 function haystack(item: FilmTaskItem): string {
   return [item.title, item.subtitle, item.summary, item.episodeTitle, item.episodeId, item.error, item.job?.id, item.job?.provider_task_id, item.job?.model_profile]

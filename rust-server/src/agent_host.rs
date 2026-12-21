@@ -44,8 +44,8 @@ pub fn story_tool_grants() -> Vec<String> {
         "read_file".into(),
         "write".into(),
         "edit".into(),
-        "gate.story".into(),
-        "template.list".into(),
+        "gate_story".into(),
+        "template_list".into(),
         "read_skill".into(),
     ]
 }
@@ -55,9 +55,9 @@ pub fn direction_tool_grants() -> Vec<String> {
         "read_file".into(),
         "write".into(),
         "edit".into(),
-        "gate.direction".into(),
-        "compile.spatial".into(),
-        "template.list".into(),
+        "gate_direction".into(),
+        "compile_spatial".into(),
+        "template_list".into(),
         "read_skill".into(),
     ]
 }
@@ -129,23 +129,23 @@ impl SkillProvider for FileSkillProvider {
                     "read_file".into(),
                     "write".into(),
                     "edit".into(),
-                    "previz.handoff".into(),
-                    "previz.render".into(),
+                    "previz_handoff".into(),
+                    "previz_render".into(),
                 ],
                 "film-direction" => vec![
                     "read_file".into(),
                     "write".into(),
                     "edit".into(),
-                    "gate.direction".into(),
-                    "compile.spatial".into(),
-                    "template.list".into(),
+                    "gate_direction".into(),
+                    "compile_spatial".into(),
+                    "template_list".into(),
                 ],
                 _ => vec![
                     "read_file".into(),
                     "write".into(),
                     "edit".into(),
-                    "gate.story".into(),
-                    "template.list".into(),
+                    "gate_story".into(),
+                    "template_list".into(),
                 ],
             },
         })
@@ -326,8 +326,8 @@ impl ToolHandler for JsonTool {
         _cancellation: CancellationToken,
     ) -> Result<ToolResult, RunError> {
         let content = match self.name {
-            "template.list" => read_template_source(&template_source()).map_err(RunError::Tool)?,
-            "gate.story" | "gate.direction" => {
+            "template_list" => read_template_source(&template_source()).map_err(RunError::Tool)?,
+            "gate_story" | "gate_direction" => {
                 let source_path = arguments
                     .get("source_path")
                     .and_then(Value::as_str)
@@ -340,7 +340,7 @@ impl ToolHandler for JsonTool {
                 self.apply_source_lock(&mut pipeline);
                 let source_text = std::fs::read_to_string(&source_file)
                     .map_err(|error| RunError::Tool(error.to_string()))?;
-                let result = if self.name == "gate.direction" {
+                let result = if self.name == "gate_direction" {
                     {
                         crate::gate_stages::fill_compiled_spatial(&mut pipeline);
                         if arguments.get("phase").and_then(Value::as_str) == Some("intent") {
@@ -361,7 +361,7 @@ impl ToolHandler for JsonTool {
                 serde_json::to_string_pretty(&result)
                     .map_err(|error| RunError::Tool(error.to_string()))?
             }
-            "previz.handoff" => {
+            "previz_handoff" => {
                 let context = read_previz_context(&self.workspace).map_err(RunError::Tool)?;
                 let episode_id = context
                     .get("episode_id")
@@ -376,7 +376,7 @@ impl ToolHandler for JsonTool {
                 serde_json::to_string_pretty(&packet)
                     .map_err(|error| RunError::Tool(error.to_string()))?
             }
-            "previz.render" => {
+            "previz_render" => {
                 let context = read_previz_context(&self.workspace).map_err(RunError::Tool)?;
                 let group_id = context
                     .get("group_id")
@@ -387,7 +387,7 @@ impl ToolHandler for JsonTool {
                 serde_json::to_string_pretty(&result)
                     .map_err(|error| RunError::Tool(error.to_string()))?
             }
-            "compile.spatial" => {
+            "compile_spatial" => {
                 let mut pipeline =
                     crate::artifacts::load_workspace(&self.workspace).map_err(RunError::Tool)?;
                 self.apply_source_lock(&mut pipeline);
@@ -426,7 +426,7 @@ pub fn build_story_agent(
     }
     register_json_tool(
         &tools,
-        "template.list",
+        "template_list",
         "Return the Film templates",
         json!({"type":"object","properties":{}}),
         workspace.clone(),
@@ -434,7 +434,7 @@ pub fn build_story_agent(
     )?;
     register_json_tool(
         &tools,
-        "gate.story",
+        "gate_story",
         "Run the deterministic story gate against the session artifact files",
         json!({
             "type":"object",
@@ -447,7 +447,7 @@ pub fn build_story_agent(
     )?;
     register_json_tool(
         &tools,
-        "gate.direction",
+        "gate_direction",
         "Run the deterministic direction gate against the session artifact files",
         json!({
             "type":"object",
@@ -461,7 +461,7 @@ pub fn build_story_agent(
     )?;
     register_json_tool(
         &tools,
-        "compile.spatial",
+        "compile_spatial",
         "Compile shot spatial geometry, write derived shot state, and return the locked spatial table",
         json!({
             "type":"object",
@@ -472,7 +472,7 @@ pub fn build_story_agent(
     )?;
     register_json_tool(
         &tools,
-        "previz.handoff",
+        "previz_handoff",
         "Read the live previz_handoff.v1 packet for this episode",
         json!({"type":"object","properties":{}}),
         workspace.clone(),
@@ -480,7 +480,7 @@ pub fn build_story_agent(
     )?;
     register_json_tool(
         &tools,
-        "previz.render",
+        "previz_render",
         "Render the prepared shot_config into the group workdir and return projection, frame, and YAVG checks",
         json!({"type":"object","properties":{}}),
         workspace.clone(),
@@ -651,13 +651,13 @@ pub fn previz_submit(
     submit.external_session_id = format!("previz-{episode_id}-{group_id}");
     submit.agent_id = "film-previz".into();
     submit.skill_grants = vec!["film-previz".into()];
-    submit.system_prompt = "You execute the embedded film-previz skill for one approved shot group. Read the live handoff, call previz.render, and write validation.json. Do not change locked camera, SceneSpace, story, or approval. The server binds the guide after you return. Binding is not acceptance. Do not submit paid generation.".into();
+    submit.system_prompt = "You execute the embedded film-previz skill for one approved shot group. Read the live handoff, call previz_render, and write validation.json. Do not change locked camera, SceneSpace, story, or approval. The server binds the guide after you return. Binding is not acceptance. Do not submit paid generation.".into();
     submit.tool_grants = vec![
         "read_file".into(),
         "write".into(),
         "edit".into(),
-        "previz.handoff".into(),
-        "previz.render".into(),
+        "previz_handoff".into(),
+        "previz_render".into(),
         "read_skill".into(),
     ];
     submit.context = format!("workspace={workspace}; episode_id={episode_id}; group_id={group_id}");
@@ -702,7 +702,7 @@ mod tests {
         assert!(direction_execution
             .tool_grants
             .iter()
-            .any(|tool| tool == "compile.spatial"));
+            .any(|tool| tool == "compile_spatial"));
         assert_ne!(story_review.external_turn_id, story.external_turn_id);
         assert_ne!(
             direction_review.external_turn_id,
@@ -716,19 +716,19 @@ mod tests {
         assert!(story_review
             .tool_grants
             .iter()
-            .any(|tool| tool == "gate.story"));
+            .any(|tool| tool == "gate_story"));
         assert!(!story_review
             .tool_grants
             .iter()
-            .any(|tool| tool == "gate.direction"));
+            .any(|tool| tool == "gate_direction"));
         assert!(direction_review
             .tool_grants
             .iter()
-            .any(|tool| tool == "compile.spatial"));
+            .any(|tool| tool == "compile_spatial"));
         assert!(direction_review
             .tool_grants
             .iter()
-            .any(|tool| tool == "gate.direction"));
+            .any(|tool| tool == "gate_direction"));
         assert_eq!(story.system_prompt, story_review.system_prompt);
         assert_eq!(story.system_prompt, direction.system_prompt);
         assert_eq!(story.system_prompt, direction_review.system_prompt);
@@ -736,27 +736,45 @@ mod tests {
         assert!(!story
             .tool_grants
             .iter()
-            .any(|tool| tool == "compile.spatial"));
+            .any(|tool| tool == "compile_spatial"));
         assert!(direction
             .tool_grants
             .iter()
-            .any(|tool| tool == "compile.spatial"));
+            .any(|tool| tool == "compile_spatial"));
         assert!(direction
             .tool_grants
             .iter()
-            .any(|tool| tool == "template.list"));
-        assert!(story.tool_grants.iter().any(|tool| tool == "gate.story"));
+            .any(|tool| tool == "template_list"));
+        assert!(story.tool_grants.iter().any(|tool| tool == "gate_story"));
         assert!(!story
             .tool_grants
             .iter()
-            .any(|tool| tool == "gate.direction"));
+            .any(|tool| tool == "gate_direction"));
         assert!(direction
             .tool_grants
             .iter()
-            .any(|tool| tool == "gate.direction"));
+            .any(|tool| tool == "gate_direction"));
         assert!(!direction
             .tool_grants
             .iter()
-            .any(|tool| tool == "gate.story"));
+            .any(|tool| tool == "gate_story"));
+    }
+
+    #[test]
+    fn film_tool_names_match_openai_function_name_contract() {
+        let previz = previz_submit("/tmp/ep", "ep1", "SG001", "render", &llm());
+        for name in story_tool_grants()
+            .into_iter()
+            .chain(direction_tool_grants())
+            .chain(previz.tool_grants)
+        {
+            assert!(
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'),
+                "invalid provider function name: {name}"
+            );
+        }
     }
 }

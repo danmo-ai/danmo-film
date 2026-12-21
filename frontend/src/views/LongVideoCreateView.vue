@@ -2472,6 +2472,7 @@ function buildRunPreviewRequest(instruction: string): Record<string, unknown> {
     script_text: scriptText.value.trim(),
     title: (lv?.chapter_title || '').trim(),
     locale: uiLocale.value,
+    model: effectiveScriptParseLlmModel.value?.trim() || undefined,
     existing_pipeline: keepExisting ? (activeScriptPipeline.value ?? undefined) : undefined,
     existing_roster: buildSeriesRosterForParse(
       matchedSeriesState.value?.characters,
@@ -2633,11 +2634,13 @@ async function waitForProductionJob(jobId: string): Promise<void> {
   for (;;) {
     const job = await api.jobs.get(jobId);
     const steps = job.steps ?? [];
+    if (job.phase) scriptParseProgressPhase.value = job.phase;
     const current = steps.filter((s) => s.status === 'running').map((s) => s.name).join(', ');
     if (current) {
+      const percent = typeof job.progress === 'number' ? ` · ${Math.round(job.progress * 100)}%` : '';
       scriptParseProgressMessage.value = uiLocale.value.startsWith('zh')
-        ? `执行中：${current}（任务 ${jobId}）`
-        : `Running: ${current} (job ${jobId})`;
+        ? `执行中：${current}${percent}（任务 ${jobId}）`
+        : `Running: ${current}${percent} (job ${jobId})`;
     }
     if (job.status === 'completed') return;
     if (job.status === 'failed') throw new Error(job.error || $tt('video.longVideoChapterAnalyzeFailedGeneric'));

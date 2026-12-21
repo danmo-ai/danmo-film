@@ -11,8 +11,8 @@
       </nav>
       <div class="lv-script-studio__sub">
         <span v-if="editorFootStat">{{ editorFootStat }}</span>
-        <span class="lv-script-studio__status-chip" :data-tone="scriptPipeline ? 'success' : 'neutral'">
-          {{ scriptPipeline ? (locale.startsWith('zh') ? '已解析' : 'Parsed') : (locale.startsWith('zh') ? '未解析' : 'Not parsed') }}
+        <span class="lv-script-studio__status-chip" :data-tone="blueprintApproved ? 'success' : scriptPipeline ? 'warning' : 'neutral'">
+          {{ blueprintApproved ? (locale.startsWith('zh') ? '已解析' : 'Parsed') : scriptPipeline ? (locale.startsWith('zh') ? '待确认' : 'Needs review') : (locale.startsWith('zh') ? '未解析' : 'Not parsed') }}
         </span>
         <span v-if="parseLoading" class="lv-script-studio__status-chip" data-tone="busy">
           {{ locale.startsWith('zh') ? '解析中' : 'Parsing' }}
@@ -146,7 +146,7 @@ const blueprintApproved = computed(() => pipelineBlueprintApproved(props.scriptP
 const reviewSummary = computed(() => {
   const pipe = props.scriptPipeline;
   if (!pipe) return '';
-  return `${locale.value.startsWith('zh') ? '角色、场景与镜头规划已就绪' : 'Cast, scenes and shot planning are ready'} · ${pipe.entity_registry?.characters?.length ?? 0} / ${pipe.entity_registry?.locations?.length ?? 0} / ${pipe.shot_list?.length ?? 0}`;
+  return `${locale.value.startsWith('zh') ? '产物已生成，请检查当前门禁' : 'Artifacts generated; check the current gates'} · ${pipe.entity_registry?.characters?.length ?? 0} / ${pipe.entity_registry?.locations?.length ?? 0} / ${pipe.shot_list?.length ?? 0}`;
 });
 const qualityNotices = computed(() => props.chapterAnalysis?.quality_issues?.length ? props.chapterAnalysis.quality_issues.map((i) => i.message) : props.chapterAnalysis?.quality_warnings ?? []);
 const editorFootStat = computed(() => {
@@ -181,6 +181,7 @@ async function onFileSelected(event: Event) {
 .lv-script-studio__sub { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-height: 20px; color: var(--dq-label-secondary); font-size: var(--film-text-xs); }
 .lv-script-studio__status-chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--dq-fill-muted-control); color: var(--dq-label-secondary); font-size: var(--film-text-2xs); }
 .lv-script-studio__status-chip[data-tone="success"] { background: var(--dq-success-bg); color: var(--dq-success); }
+.lv-script-studio__status-chip[data-tone="warning"] { background: var(--dq-warning-bg); color: var(--dq-warning); }
 .lv-script-studio__status-chip[data-tone="busy"] { background: var(--dq-accent-tint); color: var(--dq-accent); }
 
 .lv-script-studio__view-switch { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--film-radius-md); background: var(--dq-fill-muted-surface); }
