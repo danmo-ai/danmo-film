@@ -41,7 +41,11 @@ impl Default for PrepareOptions {
 pub struct PreparedPipeline {
     pub pipeline: Value,
     pub catalog: Value,
+    /// Scenes whose direction (shots) must be regenerated.
     pub changed_scene_ids: Vec<String>,
+    /// Scenes whose story products must be regenerated; a subset of
+    /// `changed_scene_ids`.
+    pub story_scene_ids: Vec<String>,
     pub no_content_changes: bool,
 }
 
@@ -118,27 +122,42 @@ pub fn prepare(
     let retain_episode_entities =
         options.preserve_characters && options.preserve_scenes && options.preserve_props;
 
-    let mut actually_changed = Vec::new();
+    let all_scene_ids = scene_index
+        .iter()
+        .map(|row| row["scene_id"].as_str().unwrap_or("").to_string())
+        .collect::<Vec<_>>();
+    // Story products depend on scene bytes, contract and retained entities.
+    // Duration and director profile only shape direction. A scene whose bytes
+    // are unchanged but whose lines moved keeps its products, shifted.
+    let mut story_changed = Vec::new();
+    let mut relocations = BTreeMap::new();
     for scene in &scene_index {
         let id = scene["scene_id"].as_str().unwrap_or("").to_string();
-        let same = contract_same
-            && duration_same
-            && profile_same
-            && retain_episode_entities
-            && old_scenes.get(&id).is_some_and(|old| {
-                old.get("source_hash") == scene.get("source_hash")
-                    && old.get("source_start_line") == scene.get("source_start_line")
-                    && old.get("source_end_line") == scene.get("source_end_line")
-            });
-        if !same {
-            actually_changed.push(id);
+        let old = old_scenes
+            .get(&id)
+            .filter(|old| old.get("source_hash") == scene.get("source_hash"));
+        match old {
+            Some(old) if contract_same && retain_episode_entities => {
+                let delta = scene["source_start_line"].as_i64().unwrap_or(0)
+                    - old
+                        .get("source_start_line")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                if delta != 0 {
+                    relocations.insert(id, delta);
+                }
+            }
+            _ => story_changed.push(id),
         }
     }
+    let mut actually_changed = if duration_same && profile_same {
+        story_changed.clone()
+    } else {
+        all_scene_ids.clone()
+    };
     if !has_products {
-        actually_changed = scene_index
-            .iter()
-            .map(|row| row["scene_id"].as_str().unwrap_or("").to_string())
-            .collect();
+        actually_changed = all_scene_ids.clone();
+        story_changed = all_scene_ids.clone();
     }
     actually_changed.sort();
     actually_changed.dedup();
@@ -163,6 +182,14 @@ pub fn prepare(
             .collect()
     } else {
         actually_changed.clone()
+    };
+    let story_scene_ids = if options.only_scene_ids.is_some() {
+        changed_scene_ids.clone()
+    } else {
+        let mut ids = story_changed;
+        ids.sort();
+        ids.dedup();
+        ids
     };
 
     let catalog = catalog_for(
@@ -198,8 +225,16 @@ pub fn prepare(
         }
     }
 
+    for (scene_id, delta) in &relocations {
+        relocate_scene_lines(&mut pipeline, scene_id, *delta);
+    }
+
     if !changed_scene_ids.is_empty() {
         let changed = changed_scene_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        let story_rewrite = story_scene_ids
             .iter()
             .map(String::as_str)
             .collect::<BTreeSet<_>>();
@@ -210,7 +245,7 @@ pub fn prepare(
             .unwrap_or_default();
         let changed_spaces = old_scenes
             .iter()
-            .filter(|(id, _)| changed.contains(id.as_str()))
+            .filter(|(id, _)| story_rewrite.contains(id.as_str()))
             .filter_map(|(_, scene)| {
                 scene
                     .pointer("/breakdown/space_id")
@@ -220,7 +255,7 @@ pub fn prepare(
             .collect::<BTreeSet<_>>();
         let shared_spaces = old_scenes
             .iter()
-            .filter(|(id, _)| !changed.contains(id.as_str()))
+            .filter(|(id, _)| !story_rewrite.contains(id.as_str()))
             .filter_map(|(_, scene)| {
                 scene
                     .pointer("/breakdown/space_id")
@@ -229,7 +264,7 @@ pub fn prepare(
             })
             .collect::<BTreeSet<_>>();
         let mut scenes = old_scenes;
-        for id in &changed {
+        for id in &story_rewrite {
             scenes.remove(*id);
         }
         pipeline["scene_artifacts"] = json!(scenes);
@@ -272,7 +307,46 @@ pub fn prepare(
         catalog,
         no_content_changes: changed_scene_ids.is_empty(),
         changed_scene_ids,
+        story_scene_ids,
     })
+}
+
+fn relocate_scene_lines(pipeline: &mut Value, scene_id: &str, delta: i64) {
+    if let Some(scene) = pipeline.pointer_mut(&format!("/scene_artifacts/{scene_id}")) {
+        shift_source_lines(scene, delta);
+    }
+    for collection in ["shot_list", "scene_beats"] {
+        if let Some(rows) = pipeline.get_mut(collection).and_then(Value::as_array_mut) {
+            for row in rows
+                .iter_mut()
+                .filter(|row| row.get("scene_id").and_then(Value::as_str) == Some(scene_id))
+            {
+                shift_source_lines(row, delta);
+            }
+        }
+    }
+}
+
+fn shift_source_lines(value: &mut Value, delta: i64) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if key == "source_start_line" || key == "source_end_line" {
+                    if let Some(line) = child.as_i64() {
+                        *child = json!(line + delta);
+                    }
+                } else {
+                    shift_source_lines(child, delta);
+                }
+            }
+        }
+        Value::Array(rows) => {
+            for row in rows {
+                shift_source_lines(row, delta);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn catalog_for(
@@ -543,7 +617,53 @@ mod tests {
         )
         .expect("changed prepare");
         assert_eq!(changed.changed_scene_ids, vec!["S001"]);
+        assert_eq!(changed.story_scene_ids, vec!["S001"]);
         assert!(changed.pipeline["shot_list"].as_array().unwrap().is_empty());
+
+        let two = "内景 房间 夜\n林：你好。\n外景 街道 日\n林离开。";
+        let mut two_scene = prepare(episode_id, two, &json!({}), &PrepareOptions::default())
+            .expect("two scenes")
+            .pipeline;
+        two_scene["story_map"]["logline"] = json!("离开");
+        two_scene["scene_artifacts"] = json!({
+            "S001": {"breakdown": {"action_occurrences": []}},
+            "S002": {"breakdown": {"action_occurrences": [{"text": "林离开。", "source_start_line": 4, "source_end_line": 4}]}}
+        });
+        two_scene["shot_list"] = json!([
+            {"shot_id": "S001_SH01", "scene_id": "S001", "source_start_line": 2, "source_end_line": 2},
+            {"shot_id": "S002_SH01", "scene_id": "S002", "source_start_line": 4, "source_end_line": 4}
+        ]);
+        let shifted = prepare(
+            episode_id,
+            "内景 房间 夜\n林：你好。\n林坐下。\n外景 街道 日\n林离开。",
+            &two_scene,
+            &PrepareOptions::default(),
+        )
+        .expect("shifted prepare");
+        assert_eq!(shifted.changed_scene_ids, vec!["S001"]);
+        assert_eq!(shifted.story_scene_ids, vec!["S001"]);
+        assert_eq!(
+            shifted.pipeline["scene_artifacts"]["S002"]["breakdown"]["action_occurrences"][0]
+                ["source_start_line"],
+            5
+        );
+        assert_eq!(shifted.pipeline["shot_list"][0]["shot_id"], "S002_SH01");
+        assert_eq!(shifted.pipeline["shot_list"][0]["source_end_line"], 5);
+
+        let longer = prepare(
+            episode_id,
+            two,
+            &two_scene,
+            &PrepareOptions {
+                target_duration_sec: Some(120.0),
+                ..PrepareOptions::default()
+            },
+        )
+        .expect("duration-only prepare");
+        assert_eq!(longer.changed_scene_ids, vec!["S001", "S002"]);
+        assert!(longer.story_scene_ids.is_empty());
+        assert!(longer.pipeline["scene_artifacts"]["S002"].is_object());
+        assert!(longer.pipeline["shot_list"].as_array().unwrap().is_empty());
 
         library::promote_episode_entity(episode_id, &json!({
             "kind":"character","entity_id":"char_new","entity":{

@@ -161,7 +161,7 @@ pub(crate) fn direction_intent_goal_scoped(
     profile: &str,
 ) -> String {
     format!(
-        "Author direction shot intent for episode {episode_id}. The story gate has passed. Read script.txt, catalog.json and the story artifacts. Use template.list. Write one shot file per shot at artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.json. Cover every assigned beat exactly through source_beat_ids; one shot is one continuous camera take and cannot cross a scene. Own shot structure, positive duration, verbatim dialogue_lines, cast_bindings, prop_ids, spatial_intent and transition_in. Select existing SceneSpace anchors and write entry/exit marks for every visible cast member. Do not write start_visual, end_visual, video_prompt, audio_prompt or negative_prompt in this pass. Director profile: {}. Target duration: {target}s; fit the episode within 80%-110% and at most ceil(target/2) shots, with a hook within 3s and hook/turn at least every 30s. Run compile.spatial, then gate.direction with phase=intent and repair all blockers. Do not rewrite story canon. Do not approve.{}",
+        "Author direction shot intent for episode {episode_id}. The story gate has passed. Read script.txt, catalog.json and the story artifacts. Use template.list. Write one shot file per shot at artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.json. Cover every assigned beat exactly through source_beat_ids; one shot is one continuous camera take and cannot cross a scene. Own shot structure, positive duration, verbatim dialogue_lines, cast_bindings, prop_ids, spatial_intent and transition_in. Every story dialogue occurrence is spoken in exactly one shot. These fields lock after this turn, so the duration budget, pacing and dialogue coverage must pass here. Select existing SceneSpace anchors and write entry/exit marks for every visible cast member. Do not write start_visual, end_visual, video_prompt, audio_prompt or negative_prompt in this pass. Director profile: {}. Target duration: {target}s; fit the episode within 80%-110% and at most ceil(target/2) shots, with a hook within 3s and hook/turn at least every 30s. Run compile.spatial, then gate.direction with phase=intent and repair all blockers. Do not rewrite story canon. Do not approve.{}",
         crate::catalogs::director_profile_prompt(profile),
         scope_rule(scene_ids, "direction")
     )
@@ -238,43 +238,46 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
     let agent = build_story_agent(&store, workspace.clone(), skills, llm.clone(), film)?;
     let workspace_text = workspace.to_string_lossy().to_string();
 
-    let goal = story_goal_scoped(
-        episode_id,
-        &options.instruction,
-        &changed_scene_ids,
-        target,
-        &profile,
-    );
-    let story = agent
-        .agent
-        .submit_and_wait(story_submit(&workspace_text, episode_id, &goal, &llm))
-        .await
-        .map_err(|error| error.to_string())?;
-    require_completed("story", &story.status, &story.summary)?;
-    require_story_gate(
-        &workspace,
-        &script,
-        episode_id,
-        &prepared.catalog,
-        &prepared.pipeline,
-    )?;
-
-    let review_goal = with_scope(
-        story_review_goal(episode_id),
-        &changed_scene_ids,
-        "story review",
-    );
-    let story_review = agent
-        .agent
-        .submit_and_wait(story_review_submit(
-            &workspace_text,
+    let story_scene_ids = prepared.story_scene_ids.clone();
+    if !story_scene_ids.is_empty() || !options.instruction.is_empty() {
+        let goal = story_goal_scoped(
             episode_id,
-            &review_goal,
-            &llm,
-        ))
-        .await
-        .map_err(|error| error.to_string())?;
-    require_completed("story review", &story_review.status, &story_review.summary)?;
+            &options.instruction,
+            &story_scene_ids,
+            target,
+            &profile,
+        );
+        let story = agent
+            .agent
+            .submit_and_wait(story_submit(&workspace_text, episode_id, &goal, &llm))
+            .await
+            .map_err(|error| error.to_string())?;
+        require_completed("story", &story.status, &story.summary)?;
+        require_story_gate(
+            &workspace,
+            &script,
+            episode_id,
+            &prepared.catalog,
+            &prepared.pipeline,
+        )?;
+
+        let review_goal = with_scope(
+            story_review_goal(episode_id),
+            &story_scene_ids,
+            "story review",
+        );
+        let story_review = agent
+            .agent
+            .submit_and_wait(story_review_submit(
+                &workspace_text,
+                episode_id,
+                &review_goal,
+                &llm,
+            ))
+            .await
+            .map_err(|error| error.to_string())?;
+        require_completed("story review", &story_review.status, &story_review.summary)?;
+    }
     require_story_gate(
         &workspace,
         &script,
