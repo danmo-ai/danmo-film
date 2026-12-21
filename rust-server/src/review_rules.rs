@@ -23,6 +23,7 @@ pub fn story_review_rules() -> &'static str {
 - Flag and repair narrative actions, current objectives, temporary states, clothing, environment, props, or scene content that leaked into the wrong field.
 - Dialogue occurrence text stays verbatim with the script. Speaker ids must match the registry.
 - Cross-scene state must stay consistent with the previous scene exit: story day/time, location, cast present, looks, and held props.
+- Dramatic craft: each scene's pov_character_id is a present character and its dramatic_question is what the scene actually keeps open. Each beat's objective/obstacle/tactic/subtext must be readable from the script's actions and lines, and value_shift (from->to) must name a real change; hook, turn and reveal beats must shift something. Tighten vague or generic craft ("情绪变化", "推进剧情"); clear any craft that invents motives the script does not support.
 - Locked scene_index fields stay unchanged. Do not invent canon the script does not support. If a required fact is absent from the script, leave the field empty or stop with needs_human.
 - Do not approve by repeating the generation rationale. Repair the artifact, then re-run gate.story.
 

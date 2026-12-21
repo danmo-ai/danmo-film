@@ -10,6 +10,7 @@ Author Film story artifacts from the artifact templates. Direction starts only a
 - Story files: `artifacts/story.json`, `artifacts/scenes/<scene_id>/breakdown.json`, `analysis.json`, `beats/<beat_id>/beat.json`, and `space.json`.
 - Entity files: `entities/characters/<id>.json`, `character-looks/<id>.json`, `locations/<id>.json`, `location-looks/<id>.json`, and `props/<id>.json`.
 - Copy occurrence text verbatim from its own source lines. Cover every non-heading source line, assign every occurrence to exactly one beat, and use registry ids for speakers, cast, locations, looks and props.
+- Dramatic craft feeds direction and performance: in `analysis.json` write `pov_character_id` (the present character whose experience the scene follows) and a one-line `dramatic_question`; in each beat write `objective`, `obstacle`, `tactic`, `subtext` and `value_shift` (`from->to`). `hook`, `turn` and `reveal` beats need a `value_shift`. Infer these only from the script's actions, lines and context; they are interpretation, not new canon. Leave a field empty when the script gives no evidence.
 - Exactly one protagonist. Keep stable identity, stable appearance, per-look changes, scene state and production proposals in their own fields.
 - Respect the turn's writable scene list; unchanged scenes are read-only during incremental reparse.
 - Write all files of a scene (breakdown, analysis, beats, space, new entities) with one `artifacts.write_many` call instead of one `write` per file. Use `edit` only for small repairs.

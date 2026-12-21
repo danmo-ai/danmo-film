@@ -943,6 +943,11 @@ export interface ScriptSceneBeat {
   source_event: string;
   beat_type?: string;
   effect?: string;
+  objective?: string;
+  obstacle?: string;
+  tactic?: string;
+  subtext?: string;
+  value_shift?: string;
   source_start_line?: number;
   source_end_line?: number;
   interpretive?: boolean;
@@ -955,6 +960,8 @@ export interface ScriptSceneAnalysis {
   beats?: ScriptSceneBeat[];
   entry_state?: string;
   exit_state?: string;
+  pov_character_id?: string;
+  dramatic_question?: string;
   deletability?: string;
   confidence?: string;
   open_questions?: string[];

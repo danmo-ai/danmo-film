@@ -98,6 +98,10 @@
               <span v-if="activeScene.scene && formatSourceLines(activeScene.scene.source_start_line, activeScene.scene.source_end_line)">{{ formatSourceLines(activeScene.scene.source_start_line, activeScene.scene.source_end_line) }}</span>
             </div>
             <p v-if="activeScene.scene?.synopsis">{{ activeScene.scene.synopsis }}</p>
+            <dl v-if="activeScene.artifact?.analysis?.pov_character_id || activeScene.artifact?.analysis?.dramatic_question" class="lv-story-beat__facts">
+              <div v-if="activeScene.artifact?.analysis?.pov_character_id"><dt>{{ copy('视角人物', 'POV') }}</dt><dd>{{ characterName(activeScene.artifact.analysis.pov_character_id) }}</dd></div>
+              <div v-if="activeScene.artifact?.analysis?.dramatic_question"><dt>{{ copy('戏剧问题', 'Dramatic question') }}</dt><dd>{{ activeScene.artifact.analysis.dramatic_question }}</dd></div>
+            </dl>
           </header>
 
           <p v-if="!activeScene.beats.length" class="lv-story-artifacts__empty">{{ copy('该场尚未生成节拍。', 'No beats have been generated for this scene.') }}</p>
@@ -108,6 +112,7 @@
                 <header><span class="lv-story-artifacts__id">{{ entry.beat.beat_id }}</span><span v-if="entry.beat.beat_type">{{ entry.beat.beat_type }}</span></header>
                 <dl class="lv-story-beat__facts">
                   <div><dt>{{ $tt('video.longVideoArtifactsBeatEvent') }} · source_event</dt><dd>{{ entry.beat.source_event || copy('未记录', 'Not recorded') }}</dd></div>
+                  <div v-for="fact in beatCraft(entry.beat)" :key="fact.key"><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>
                 </dl>
                 <p class="lv-story-beat__source">{{ copy('原文行', 'Source') }} · {{ formatSourceLines(entry.beat.source_start_line, entry.beat.source_end_line) || copy('未记录', 'Not recorded') }}</p>
                 <div class="lv-story-beat__shots">
@@ -185,7 +190,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import type { ScriptPipeline, ScriptShotListItem } from '@/types';
+import type { ScriptPipeline, ScriptSceneBeat, ScriptShotListItem } from '@/types';
 import {
   buildStoryProjection,
   dialogueSpeechKindLabel,
@@ -251,6 +256,23 @@ function moveTab(direction: number) {
 function shotLine(shot: ScriptShotListItem) {
   const dialogue = shot.dialogue_lines?.map((line) => line.text).filter(Boolean).join(' ');
   return dialogue || shot.start_visual || shot.excerpt || copy('镜头内容未记录', 'Shot content not recorded');
+}
+function beatCraft(beat: ScriptSceneBeat) {
+  const rows: Array<[keyof ScriptSceneBeat, string, string]> = [
+    ['objective', '目标', 'Objective'],
+    ['obstacle', '阻碍', 'Obstacle'],
+    ['tactic', '策略', 'Tactic'],
+    ['subtext', '潜台词', 'Subtext'],
+    ['value_shift', '价值变化', 'Value shift'],
+  ];
+  return rows
+    .map(([key, zh, en]) => ({ key, label: copy(zh, en), value: String(beat[key] ?? '').trim() }))
+    .filter((row) => row.value);
+}
+function characterName(characterId?: string) {
+  const id = characterId?.trim();
+  if (!id) return '';
+  return props.pipeline?.entity_registry?.characters?.find((row) => row.character_id === id)?.name || id;
 }
 function locationName(locationId?: string) {
   const id = locationId?.trim();

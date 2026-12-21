@@ -92,9 +92,13 @@ scaffold:
   dramatic_function: "{{dramatic_function}}"
   entry_state: "{{entry_state}}"
   exit_state: "{{exit_state}}"
+  pov_character_id: "{{optional}}"
+  dramatic_question: "{{optional}}"
   confidence: high
   open_questions: []
 ```
+
+`pov_character_id` 是本场跟随谁的体验（观众站在谁身边），必须是本场在场角色。`dramatic_question` 用一句话写本场悬而未决的问题（例如“她会不会当场揭穿他”）。两者都只能从原文推断，不得新增剧情事实。
 
 ### `artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json`
 
@@ -105,12 +109,19 @@ path: artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json
 scaffold:
   beat_type: "{{beat_type}}"
   source_event: "{{source_event}}"
+  objective: "{{optional}}"
+  obstacle: "{{optional}}"
+  tactic: "{{optional}}"
+  subtext: "{{optional}}"
+  value_shift: "{{optional}}"
   occurrence_ids: []
   source_start_line: "{{source_start_line}}"
   source_end_line: "{{source_end_line}}"
 ```
 
 `beat_type` 只取 `setup`、`hook`、`turn`、`reveal`、`reaction`、`action`、`resolution`。
+
+表演依据字段服务导演和演员，不是剧情事实：`objective` 写本节拍主导角色想要什么，`obstacle` 写挡在面前的人或事，`tactic` 写他用什么方式去争取（逼问、示弱、回避……），`subtext` 写台词下面没说出口的意思，`value_shift` 写本节拍造成的情绪或权力变化，格式为 `from->to`（例如 `信任->怀疑`）。`hook`、`turn`、`reveal` 节拍应写 `value_shift`。所有字段只能从原文的动作、台词和上下文推断；原文看不出来就留空。
 
 ### `entities/characters/{{chr_id}}.json`
 
