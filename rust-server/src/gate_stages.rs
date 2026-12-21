@@ -286,10 +286,10 @@ fn run_direction_gate_phase(
             ));
         }
     }
-    if execution {
-        check_dialogue_coverage(pipeline, &shots, &mut findings);
-        check_episode_pacing(pipeline, &shots, &mut findings);
-    }
+    // Duration, beat binding and dialogue lines are locked after intent, so the
+    // budget checks must block there; execution only re-verifies them.
+    check_dialogue_coverage(pipeline, &shots, &mut findings);
+    check_episode_pacing(pipeline, &shots, &mut findings);
     StoryGateResponse {
         stage: "direction".into(),
         blocking: findings.iter().any(|item| item.blocking),
@@ -1618,5 +1618,38 @@ mod tests {
             .findings
             .iter()
             .any(|item| item.rule == "referential.shot_prop"));
+    }
+
+    #[test]
+    fn intent_gate_blocks_locked_budget_and_dialogue_coverage() {
+        let pipeline = json!({
+            "target_duration_sec": 60.0,
+            "shot_list": [{
+                "shot_id": "S001_SH01", "scene_id": "S001", "shot_size": "wide",
+                "shot_function": "setup", "duration_sec": 4, "spatial_intent": {}, "spatial": {},
+                "source_start_line": 1, "source_end_line": 1, "excerpt": "林走进房间。",
+                "cast_bindings": [], "prop_ids": [], "dialogue_lines": [],
+                "transition_in": {"kind": "hard_cut", "continuity": "narrative"},
+                "control_mode": "reference", "source_beat_ids": ["b1"]
+            }],
+            "scene_beats": [{"beat_id": "b1"}],
+            "scene_artifacts": {"S001": {
+                "breakdown": {"dialogue_occurrences":[{"occurrence_id":"d1","speaker_id":"char_lin","text":"钥匙在这里。"}]},
+                "analysis": {"beats":[{"beat_id":"b1","beat_type":"setup"}]}
+            }}
+        });
+        let result = run_direction_intent_gate(&pipeline, "林走进房间。\n钥匙在这里。");
+        assert!(result.blocking);
+        for rule in [
+            "budget.episode_duration",
+            "budget.episode_pacing",
+            "coverage.dialogue_occurrence",
+        ] {
+            assert!(
+                result.findings.iter().any(|item| item.rule == rule),
+                "intent gate missing {rule}: {:?}",
+                result.findings
+            );
+        }
     }
 }
