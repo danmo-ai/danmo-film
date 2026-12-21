@@ -225,11 +225,11 @@ fn folded_calls() -> Vec<Value> {
         .into_iter()
         .filter_map(|id| by_id.remove(&id))
         .collect();
-    decorate(&mut items);
+    decorate_titles(&mut items);
     items
 }
 
-fn decorate(items: &mut [Value]) {
+pub fn decorate_titles(items: &mut [Value]) {
     let episodes = episode_index();
     let series = series_index();
     for item in items {

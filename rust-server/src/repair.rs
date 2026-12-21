@@ -80,7 +80,7 @@ pub async fn preview(
             patches.push(json!({
                 "finding_id": finding.finding_id,
                 "field_path": finding.field_path,
-                "action": "compile.spatial",
+                "action": "compile_spatial",
                 "before": before,
                 "after": pointer_value(&pipe, &finding.field_path),
                 "applied_locally": true,

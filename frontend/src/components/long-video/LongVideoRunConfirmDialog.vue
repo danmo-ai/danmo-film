@@ -47,7 +47,7 @@
                   <summary>
                     <span class="lv-run-confirm__turn-head">
                       <span class="lv-run-confirm__block-label">{{ turnLabel(turn.id) }}</span>
-                      <span>{{ turn.skill }} · {{ turn.tools.filter((tool) => tool.startsWith('gate.') || tool.startsWith('compile.')).join(' · ') }}</span>
+                      <span>{{ turn.skill }} · {{ turn.tools.filter((tool) => tool.startsWith('gate_') || tool.startsWith('compile_')).join(' · ') }}</span>
                     </span>
                     <small class="lv-run-confirm__block-meta">{{ formatBytes(turn.goal.length) }}</small>
                   </summary>

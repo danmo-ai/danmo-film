@@ -144,7 +144,7 @@ fn run_direction_gate_phase(
                 "ownership.computed_spatial",
                 &format!("{path}.spatial_intent"),
                 error,
-                "compile.spatial must fill valid spatial geometry before the direction gate passes",
+                "compile_spatial must fill valid spatial geometry before the direction gate passes",
                 "needs_llm",
             ));
         }
@@ -385,7 +385,7 @@ pub fn compile_spatial(pipeline: &mut Value) -> Result<Value, String> {
     let shots = pipeline
         .get_mut("shot_list")
         .and_then(Value::as_array_mut)
-        .ok_or_else(|| "shot_list is required before compile.spatial".to_string())?;
+        .ok_or_else(|| "shot_list is required before compile_spatial".to_string())?;
     let mut compiled = 0;
     let mut errors = Vec::new();
     for shot in shots.iter_mut() {
@@ -445,7 +445,7 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
     let intent = shot
         .get("spatial_intent")
         .cloned()
-        .ok_or_else(|| "spatial_intent is required before compile.spatial".to_string())?;
+        .ok_or_else(|| "spatial_intent is required before compile_spatial".to_string())?;
     let space_id = intent.get("space_id").and_then(Value::as_str).unwrap_or("");
     let space = spaces
         .as_array()
@@ -1607,7 +1607,7 @@ fn finding(
             options: vec![],
             must_not_touch: vec![],
         },
-        verify: format!("gate.direction --rule {rule}"),
+        verify: format!("gate_direction --rule {rule}"),
     }
 }
 
@@ -1636,6 +1636,50 @@ mod tests {
             .findings
             .iter()
             .any(|item| item.rule == "ownership.computed_spatial"));
+    }
+
+    #[test]
+    fn intent_gate_checks_story_beat_pacing_before_structure_is_locked() {
+        let mut pipeline = json!({
+            "target_duration_sec": 10,
+            "shot_list": [
+                {
+                    "shot_id":"SH001", "scene_id":"S001", "shot_size":"close",
+                    "duration_sec":4, "spatial_intent":{}, "spatial":{},
+                    "source_start_line":1, "source_end_line":1, "excerpt":"opening",
+                    "cast_bindings":[], "prop_ids":[], "dialogue_lines":[],
+                    "transition_in":{"kind":"hard_cut","continuity":"narrative"},
+                    "control_mode":"reference", "source_beat_ids":["B001"]
+                },
+                {
+                    "shot_id":"SH002", "scene_id":"S001", "shot_size":"close",
+                    "duration_sec":6, "spatial_intent":{}, "spatial":{},
+                    "source_start_line":2, "source_end_line":2, "excerpt":"danger",
+                    "cast_bindings":[], "prop_ids":[], "dialogue_lines":[],
+                    "transition_in":{"kind":"hard_cut","continuity":"narrative"},
+                    "control_mode":"reference", "source_beat_ids":["B002"]
+                }
+            ],
+            "scene_artifacts": {"S001": {
+                "breakdown": {},
+                "analysis": {"beats":[
+                    {"beat_id":"B001","beat_type":"setup"},
+                    {"beat_id":"B002","beat_type":"hook"}
+                ]}
+            }}
+        });
+        let rejected = run_direction_intent_gate(&pipeline, "opening\ndanger");
+        assert!(rejected
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "budget.episode_pacing"));
+
+        pipeline["scene_artifacts"]["S001"]["analysis"]["beats"][0]["beat_type"] = json!("hook");
+        let accepted = run_direction_intent_gate(&pipeline, "opening\ndanger");
+        assert!(!accepted
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "budget.episode_pacing"));
     }
 
     #[test]

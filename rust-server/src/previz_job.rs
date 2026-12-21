@@ -75,7 +75,7 @@ async fn render_group(episode_id: &str, group_id: &str, output_size: &str) -> Re
         Default::default(),
     )?;
     let goal = format!(
-        "Render the white-model guide for group {group_id}. Follow film-previz. Call previz.handoff, confirm group_id {group_id}, call previz.render, write shots/{group_id}/validation.json, then call previz.handoff again. If the live group is missing or the blueprint is no longer approved, stop. Do not approve, accept, or submit paid generation."
+        "Render the white-model guide for group {group_id}. Follow film-previz. Call previz_handoff, confirm group_id {group_id}, call previz_render, write shots/{group_id}/validation.json, then call previz_handoff again. If the live group is missing or the blueprint is no longer approved, stop. Do not approve, accept, or submit paid generation."
     );
     agent
         .agent

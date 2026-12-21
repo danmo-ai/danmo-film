@@ -505,7 +505,7 @@ mod tests {
         assert!(preview["turns"][1]["system"].is_null());
         let story_goal = preview["turns"][0]["goal"].as_str().unwrap_or("");
         assert!(story_goal.contains("script.txt"));
-        assert!(story_goal.contains("template.list"));
+        assert!(story_goal.contains("template_list"));
         assert!(!story_goal.contains("docs/template-schema.md"));
         assert!(story_goal.contains("keep the radio scene quiet"));
         assert!(story_goal.contains("this story turn only"));
