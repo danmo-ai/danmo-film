@@ -602,15 +602,40 @@ fn resolve_under(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(candidate)
 }
 
+/// Every blueprint turn runs in its own session. The embedded agent replays the
+/// whole session history on each model call, so a shared session made later
+/// turns (and every reparse of the episode) pay for all earlier turns. Stages
+/// hand off through the artifact files and `story.brief`, and a fresh session
+/// also makes the review turns an independent read.
+pub fn blueprint_session_id(episode_id: &str, stage: &str) -> String {
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    format!("blueprint-{episode_id}-{stage}-{}", &nonce[..12])
+}
+
+pub fn session_stage(session_id: &str) -> &'static str {
+    [
+        "story_review",
+        "story",
+        "direction_intent",
+        "direction_execution",
+        "direction_review",
+        "previz",
+    ]
+    .into_iter()
+    .find(|stage| session_id.contains(&format!("-{stage}-")) || session_id.starts_with(&format!("{stage}-")))
+    .unwrap_or("")
+}
+
 fn blueprint_submit(
     workspace: &str,
     episode_id: &str,
+    stage: &str,
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
     agent_core::SubmitRun {
         command_id: uuid::Uuid::new_v4().to_string(),
-        external_session_id: format!("blueprint-{episode_id}"),
+        external_session_id: blueprint_session_id(episode_id, stage),
         external_turn_id: uuid::Uuid::new_v4().to_string(),
         parent_run_id: String::new(),
         agent_id: "film-story".into(),
@@ -640,7 +665,21 @@ pub fn story_submit(
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
-    blueprint_submit(workspace, episode_id, goal, llm)
+    blueprint_submit(workspace, episode_id, "story", goal, llm)
+}
+
+fn direction_stage_submit(
+    workspace: &str,
+    episode_id: &str,
+    stage: &str,
+    goal: &str,
+    llm: &StoryLlmConfig,
+) -> agent_core::SubmitRun {
+    let mut submit = blueprint_submit(workspace, episode_id, stage, goal, llm);
+    submit.agent_id = "film-direction".into();
+    submit.skill_grants = vec!["film-direction".into()];
+    submit.tool_grants = direction_tool_grants();
+    submit
 }
 
 pub fn direction_submit(
@@ -649,11 +688,7 @@ pub fn direction_submit(
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
-    let mut submit = blueprint_submit(workspace, episode_id, goal, llm);
-    submit.agent_id = "film-direction".into();
-    submit.skill_grants = vec!["film-direction".into()];
-    submit.tool_grants = direction_tool_grants();
-    submit
+    direction_stage_submit(workspace, episode_id, "direction_intent", goal, llm)
 }
 
 pub fn direction_execution_submit(
@@ -662,7 +697,7 @@ pub fn direction_execution_submit(
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
-    direction_submit(workspace, episode_id, goal, llm)
+    direction_stage_submit(workspace, episode_id, "direction_execution", goal, llm)
 }
 
 pub fn story_review_submit(
@@ -671,7 +706,7 @@ pub fn story_review_submit(
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
-    story_submit(workspace, episode_id, goal, llm)
+    blueprint_submit(workspace, episode_id, "story_review", goal, llm)
 }
 
 pub fn direction_review_submit(
@@ -680,7 +715,7 @@ pub fn direction_review_submit(
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
-    direction_submit(workspace, episode_id, goal, llm)
+    direction_stage_submit(workspace, episode_id, "direction_review", goal, llm)
 }
 
 pub fn previz_submit(
@@ -690,7 +725,7 @@ pub fn previz_submit(
     goal: &str,
     llm: &StoryLlmConfig,
 ) -> agent_core::SubmitRun {
-    let mut submit = blueprint_submit(workspace, episode_id, goal, llm);
+    let mut submit = blueprint_submit(workspace, episode_id, "previz", goal, llm);
     submit.external_session_id = format!("previz-{episode_id}-{group_id}");
     submit.agent_id = "film-previz".into();
     submit.skill_grants = vec!["film-previz".into()];
@@ -729,13 +764,25 @@ mod tests {
             direction_execution_submit("/tmp/ep", "ep1", "direction execution", &llm());
         let direction_review =
             direction_review_submit("/tmp/ep", "ep1", "direction review", &llm());
-        assert_eq!(story.external_session_id, "blueprint-ep1");
-        assert_eq!(direction.external_session_id, story.external_session_id);
-        assert_eq!(story_review.external_session_id, story.external_session_id);
+        let sessions = [
+            &story.external_session_id,
+            &story_review.external_session_id,
+            &direction.external_session_id,
+            &direction_execution.external_session_id,
+            &direction_review.external_session_id,
+        ];
+        for (index, session) in sessions.iter().enumerate() {
+            assert!(session.starts_with("blueprint-ep1-"));
+            assert!(!sessions[index + 1..].contains(session), "turns share a session");
+        }
+        assert_eq!(session_stage(&story.external_session_id), "story");
+        assert_eq!(session_stage(&story_review.external_session_id), "story_review");
+        assert_eq!(session_stage(&direction.external_session_id), "direction_intent");
         assert_eq!(
-            direction_review.external_session_id,
-            story.external_session_id
+            session_stage(&direction_execution.external_session_id),
+            "direction_execution"
         );
+        assert_eq!(session_stage(&direction_review.external_session_id), "direction_review");
         assert_ne!(story.external_turn_id, direction.external_turn_id);
         assert_ne!(
             direction.external_turn_id,
