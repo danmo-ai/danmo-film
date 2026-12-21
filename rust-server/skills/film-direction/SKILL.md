@@ -8,7 +8,8 @@ Direct in three separate turns: shot intent, execution, then review. Never rewri
 - Write all shots of a scene with one `artifacts.write_many` call.
 - Write each shot at `artifacts/scenes/<scene_id>/beats/<beat_id>/shots/<shot_id>/shot.json`. Put a multi-beat shot under its first beat and write all `source_beat_ids`; omit that field for a single-beat shot because its directory supplies it.
 - Cover every assigned beat. One shot is one continuous take and never crosses a scene.
-- Own shot size/function, duration, source span/excerpt, ordered `dialogue_lines`, `cast_bindings`, `prop_ids`, `spatial_intent` and `transition_in`.
+- Choose the camera like a director, from the beat's craft in `story.brief`: `shot_size` (`extreme_wide`, `wide`, `medium`, `medium_close`, `close`, `extreme_close`, `insert`, `empty`), `camera_angle` (`eye`, `high`, `low`, `overhead`) and `camera_move` (`static`, `push_in`, `pull_out`, `pan`, `track`, `handheld`). Open a new space with a wide establishing view, land reveals and turns on a closer size or an insert, cover the listener's reaction in dialogue, and do not cut between two shots of the same subject at the same size from the same station. `push_in`/`pull_out`/`track` need a different end station (push ends closer to the target, pull farther); `static`/`pan` keep one station.
+- Own shot size/function, camera angle/move, duration, source span/excerpt, ordered `dialogue_lines`, `cast_bindings`, `prop_ids`, `spatial_intent` and `transition_in`.
 - `kind` is explicit: `dialogue` has a registry `speaker_id`; `voiceover` has no `speaker_id`. Spoken text is verbatim inside the shot source span; `excerpt` is trace only.
 - Select existing SceneSpace anchors. Bind every visible cast member to a look and give them entry/exit character marks. Pixel continuity needs written motivation.
 - Do not write visual/audio execution prompts in this pass.
@@ -17,8 +18,8 @@ Direct in three separate turns: shot intent, execution, then review. Never rewri
 
 ## Execution turn
 
-- Call `compile.spatial` and read its locked shot table. Shot ids, coverage, dialogue, cast/props, duration, spatial intent and transitions are read-only.
-- Write `start_visual`, `end_visual`, `video_prompt`, `audio_prompt` and optional `negative_prompt` on the same shot file. Patch a scene's shots in one `artifacts.write_many` call with `merge: true` and only the execution fields, so locked fields stay untouched.
+- Call `compile.spatial` and read its locked shot table. Shot ids, coverage, dialogue, cast/props, shot size, camera angle/move, duration, spatial intent and transitions are read-only.
+- Write `start_visual`, `end_visual`, `video_prompt`, `audio_prompt`, optional `negative_prompt`, `composition` and `performance` on the same shot file. `performance` is `[{character_id, action, emotion, subtext}]` for bound cast only: a visible action the actor can play, the emotion it shows, and the beat subtext underneath it. Patch a scene's shots in one `artifacts.write_many` call with `merge: true` and only the execution fields, so locked fields stay untouched.
 - Use coherent target-picture narration, name the bound characters/looks, and keep appearance definitions in entity files. Performance, lighting, motion and sound must agree with the compiled camera and blocking.
 - Run `gate.direction` with `phase=execution`; repair execution fields only.
 

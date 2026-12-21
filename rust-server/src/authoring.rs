@@ -161,7 +161,7 @@ pub(crate) fn direction_intent_goal_scoped(
     profile: &str,
 ) -> String {
     format!(
-        "Author direction shot intent for episode {episode_id}. The story gate has passed. Read script.txt and call story.brief for the locked story, registry names/looks and SceneSpace anchors; read individual story files only when the brief lacks a detail. Use template.list. Write one shot file per shot at artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.json. Cover every assigned beat exactly through source_beat_ids; one shot is one continuous camera take and cannot cross a scene. Own shot structure, positive duration, verbatim dialogue_lines, cast_bindings, prop_ids, spatial_intent and transition_in. Every story dialogue occurrence is spoken in exactly one shot. These fields lock after this turn, so the duration budget, pacing and dialogue coverage must pass here. Select existing SceneSpace anchors and write entry/exit marks for every visible cast member. Do not write start_visual, end_visual, video_prompt, audio_prompt or negative_prompt in this pass. Director profile: {}. Target duration: {target}s; fit the episode within 80%-110% and at most ceil(target/2) shots, with a hook within 3s and hook/turn at least every 30s. Run compile.spatial, then gate.direction with phase=intent and repair all blockers. Do not rewrite story canon. Do not approve.{}",
+        "Author direction shot intent for episode {episode_id}. The story gate has passed. Read script.txt and call story.brief for the locked story, registry names/looks and SceneSpace anchors; read individual story files only when the brief lacks a detail. Use template.list. Write one shot file per shot at artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.json. Cover every assigned beat exactly through source_beat_ids; one shot is one continuous camera take and cannot cross a scene. Own shot structure, shot_size, camera_angle and camera_move chosen from each beat's objective/subtext/value_shift, positive duration, verbatim dialogue_lines, cast_bindings, prop_ids, spatial_intent and transition_in. Every story dialogue occurrence is spoken in exactly one shot. These fields lock after this turn, so the duration budget, pacing and dialogue coverage must pass here. Select existing SceneSpace anchors and write entry/exit marks for every visible cast member. Do not write start_visual, end_visual, video_prompt, audio_prompt or negative_prompt in this pass. Director profile: {}. Target duration: {target}s; fit the episode within 80%-110% and at most ceil(target/2) shots, with a hook within 3s and hook/turn at least every 30s. Run compile.spatial, then gate.direction with phase=intent and repair all blockers. Do not rewrite story canon. Do not approve.{}",
         crate::catalogs::director_profile_prompt(profile),
         scope_rule(scene_ids, "direction")
     )
@@ -173,7 +173,7 @@ pub(crate) fn direction_execution_goal_scoped(
     profile: &str,
 ) -> String {
     format!(
-        "Author direction execution for episode {episode_id}. Shot structure and spatial intent are locked. Read locked-direction.json and call compile.spatial to read the locked per-shot camera, axis, entry/exit and blocking table. Do not change shot ids, beat/source coverage, dialogue, cast/props, duration, spatial_intent or transition_in. Write coherent start_visual, end_visual, video_prompt, audio_prompt and optional negative_prompt on each assigned shot. Name cast_bindings characters and looks in the visual prose; stable appearance remains in entity files. Performance, lighting and sound must agree with the locked spatial table. Director profile: {}. Run gate.direction with phase=execution and repair execution-field blockers only. Do not approve.{}",
+        "Author direction execution for episode {episode_id}. Shot structure and spatial intent are locked. Read locked-direction.json and call compile.spatial to read the locked per-shot camera, axis, entry/exit and blocking table. Do not change shot ids, beat/source coverage, dialogue, cast/props, shot_size, camera_angle, camera_move, duration, spatial_intent or transition_in. Write coherent start_visual, end_visual, video_prompt, audio_prompt, optional negative_prompt, composition and performance on each assigned shot. performance is [{{character_id, action, emotion, subtext}}] for bound cast only, turning the beat's objective and subtext into a visible, playable action. Name cast_bindings characters and looks in the visual prose; stable appearance remains in entity files. Performance, lighting and sound must agree with the locked spatial table. Director profile: {}. Run gate.direction with phase=execution and repair execution-field blockers only. Do not approve.{}",
         crate::catalogs::director_profile_prompt(profile),
         scope_rule(scene_ids, "direction execution")
     )
@@ -400,6 +400,8 @@ const LOCKED_SHOT_FIELDS: &[&str] = &[
     "source_beat_ids",
     "shot_size",
     "shot_function",
+    "camera_angle",
+    "camera_move",
     "duration_sec",
     "spatial_intent",
     "transition_in",

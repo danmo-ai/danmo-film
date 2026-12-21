@@ -254,6 +254,8 @@ path: artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.jso
 scaffold:
   shot_size: "{{shot_size}}"
   shot_function: "{{shot_function}}"
+  camera_angle: eye
+  camera_move: static
   duration_sec: "{{duration_sec}}"
   spatial_intent:
     space_id: "{{space_id}}"
@@ -292,6 +294,8 @@ scaffold:
     - character_id: "{{chr_id}}"
       look_id: "{{clk_id}}"
   prop_ids: []
+  composition: "{{optional}}"
+  performance: []
   start_visual: "{{start_visual}}"
   end_visual: "{{end_visual}}"
   video_prompt: "{{video_prompt}}"
@@ -299,6 +303,8 @@ scaffold:
   negative_prompt: "{{optional}}"
 ```
 
-`shot_size` 只取 `wide`、`medium`、`close`、`insert`、`empty`。`entry_marks` / `exit_marks` 分别描述镜头两端的真实位置；未写 `exit_marks` 时由 server 继承入口。`enters` / `exits` 的元素为出场或离场角色的 `character_id` 字符串。`camera_end_station_id` 缺省时为固定机位。
+`shot_size` 只取 `extreme_wide`（大远景）、`wide`（全景）、`medium`（中景）、`medium_close`（中近景）、`close`（近景特写）、`extreme_close`（大特写）、`insert`（物件插入）、`empty`（空镜）。`extreme_wide` 和 `wide` 要求镜头两端所有在场角色都入画。`camera_angle` 取 `eye`、`high`、`low`、`overhead`。`camera_move` 取 `static`、`push_in`、`pull_out`、`pan`、`track`、`handheld`：`static` 和 `pan` 不得设置不同的 `camera_end_station_id`；`push_in`、`pull_out`、`track` 必须设置不同的终点机位，`push_in` 的终点离拍摄目标更近，`pull_out` 更远。景别、角度和运镜在 intent 通过后锁定。
+
+`composition` 写画面构图（前景遮挡、三分位、留白、纵深、对称……），`performance` 每项为 `{character_id, action, emotion, subtext}`，只写 `cast_bindings` 里的角色，`action` 必须是看得见的表演动作，`subtext` 从节拍的潜台词落到这一镜。两者由 execution 写，可以为空。`entry_marks` / `exit_marks` 分别描述镜头两端的真实位置；未写 `exit_marks` 时由 server 继承入口。`enters` / `exits` 的元素为出场或离场角色的 `character_id` 字符串。`camera_end_station_id` 缺省时为固定机位。
 
 `excerpt` 只作原文追溯，不进入配音和口型。`dialogue_lines` 按说话先后排列。`kind` 取 `dialogue` 或 `voiceover`。`dialogue` 必须写 `speaker_id`。`voiceover` 不写 `speaker_id`。`text` 必须能在 `source_start_line` 到 `source_end_line` 的原文里对上。`visibility` 取 `on_camera` 或 `off_camera`。`prop_ids` 只列本镜画面或手中出现的道具。`control_mode` 取 `reference` 或 `keyframe`。`transition_in.kind` 取 `hard_cut`、`cut_on_action`、`match_cut`、`insert`、`dissolve`、`fade`、`sound_bridge`。`continuity` 取 `narrative`、`pixel_frame`、`pixel_video`。

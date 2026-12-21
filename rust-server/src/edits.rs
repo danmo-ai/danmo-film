@@ -15,6 +15,10 @@ const SHOT_FIELDS: &[&str] = &[
     "source_beat_ids",
     "shot_size",
     "shot_function",
+    "camera_angle",
+    "camera_move",
+    "composition",
+    "performance",
     "duration_sec",
     "spatial_intent",
     "transition_in",
@@ -64,7 +68,9 @@ pub fn edit_shot(episode_id: &str, shot_id: &str, edit: &Value) -> Result<Value,
         shot.as_object_mut().map(|obj| obj.remove("spatial"));
         shot.as_object_mut().map(|obj| obj.remove("blocking"));
     }
-    let spatial_changed = edit.get("spatial_intent").is_some();
+    let spatial_changed = ["spatial_intent", "camera_move", "shot_size"]
+        .iter()
+        .any(|field| edit.get(*field).is_some());
     if spatial_changed {
         compile_spatial(&mut pipe)?;
     }
