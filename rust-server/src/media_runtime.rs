@@ -331,7 +331,10 @@ fn camera_language(shot: &Value) -> String {
     } else if let Some(start) = start {
         parts.push(derived_angle(start).to_string());
     }
-    if let Some(lens) = start.and_then(|row| row.get("lens_mm")).and_then(Value::as_f64) {
+    if let Some(lens) = start
+        .and_then(|row| row.get("lens_mm"))
+        .and_then(Value::as_f64)
+    {
         parts.push(
             if lens < 28.0 {
                 "广角"
@@ -400,7 +403,12 @@ fn num(value: &Value, key: &str) -> f64 {
     value.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
 
-fn registry_row<'a>(pipe: &'a Value, collection: &str, id_key: &str, id: &str) -> Option<&'a Value> {
+fn registry_row<'a>(
+    pipe: &'a Value,
+    collection: &str,
+    id_key: &str,
+    id: &str,
+) -> Option<&'a Value> {
     if id.is_empty() {
         return None;
     }
@@ -1012,8 +1020,16 @@ mod tests {
         assert!(prompt.contains("刘明出画，本镜之后不再出现"));
         assert!(prompt.contains("衔接：承接上一镜动作切入，拍桌动作延续"));
         for leaked in [
-            "S001", "prp_", "chr_", "clk_", "CAM_INTERNAL_ONLY", "cam_station_a_ots",
-            "{\"x\"", "reference", "cut_on_action", "narrative",
+            "S001",
+            "prp_",
+            "chr_",
+            "clk_",
+            "CAM_INTERNAL_ONLY",
+            "cam_station_a_ots",
+            "{\"x\"",
+            "reference",
+            "cut_on_action",
+            "narrative",
         ] {
             assert!(!prompt.contains(leaked), "prompt leaked {leaked}: {prompt}");
         }

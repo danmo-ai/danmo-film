@@ -35,7 +35,9 @@ pub fn write_many(workspace: &Path, arguments: &Value) -> Result<Value, String> 
             let mut current = crate::library::read_json(&target)
                 .map_err(|error| format!("files[{index}] merge target {path}: {error}"))?;
             let (Some(base), Some(patch)) = (current.as_object_mut(), content.as_object()) else {
-                return Err(format!("files[{index}] merge target {path} is not an object"));
+                return Err(format!(
+                    "files[{index}] merge target {path} is not an object"
+                ));
             };
             for (key, value) in patch {
                 base.insert(key.clone(), value.clone());
@@ -47,7 +49,10 @@ pub fn write_many(workspace: &Path, arguments: &Value) -> Result<Value, String> 
     for (path, content) in &planned {
         write_json(&workspace.join(path), content)?;
     }
-    let written = planned.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>();
+    let written = planned
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect::<Vec<_>>();
     let load = match crate::artifacts::load_workspace(workspace) {
         Ok(_) => json!("ok"),
         Err(error) => json!(error),
@@ -75,7 +80,10 @@ fn validate_artifact_path(path: &str) -> Result<(), String> {
 /// occurrences, beats and SceneSpace anchors (ids and kinds, no coordinates),
 /// plus the current shot table when shots exist.
 pub fn story_brief(pipeline: &Value) -> Value {
-    let registry = pipeline.get("entity_registry").cloned().unwrap_or(json!({}));
+    let registry = pipeline
+        .get("entity_registry")
+        .cloned()
+        .unwrap_or(json!({}));
     let characters = rows(&registry, "characters")
         .iter()
         .map(|row| {
@@ -127,12 +135,7 @@ pub fn story_brief(pipeline: &Value) -> Value {
             scene.insert("scene_id".into(), json!(scene_id));
             scene.insert("heading".into(), json!(text(index, "heading")));
             scene.insert("lines".into(), lines(index));
-            for key in [
-                "story_time",
-                "location_id",
-                "location_look_id",
-                "space_id",
-            ] {
+            for key in ["story_time", "location_id", "location_look_id", "space_id"] {
                 scene.insert(key.into(), json!(text(&breakdown, key)));
             }
             scene.insert(
@@ -276,7 +279,10 @@ fn id_of(value: &Value, key: &str) -> String {
 
 fn lines(value: &Value) -> Value {
     json!([
-        value.get("source_start_line").cloned().unwrap_or(Value::Null),
+        value
+            .get("source_start_line")
+            .cloned()
+            .unwrap_or(Value::Null),
         value.get("source_end_line").cloned().unwrap_or(Value::Null)
     ])
 }
@@ -288,7 +294,12 @@ mod tests {
     #[test]
     fn write_many_rejects_paths_outside_artifacts() {
         let temp = tempfile::tempdir().expect("temp");
-        for path in ["pipeline.json", "artifacts/../pipeline.json", "artifacts/a.txt", "/etc/x.json"] {
+        for path in [
+            "pipeline.json",
+            "artifacts/../pipeline.json",
+            "artifacts/a.txt",
+            "/etc/x.json",
+        ] {
             let result = write_many(
                 temp.path(),
                 &json!({"files": [{"path": path, "content": {}}]}),

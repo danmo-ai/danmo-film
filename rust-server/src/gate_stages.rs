@@ -104,7 +104,10 @@ fn run_direction_gate_phase(
                 "deterministic_local",
             ));
         }
-        for (field, allowed) in [("camera_angle", CAMERA_ANGLES), ("camera_move", CAMERA_MOVES)] {
+        for (field, allowed) in [
+            ("camera_angle", CAMERA_ANGLES),
+            ("camera_move", CAMERA_MOVES),
+        ] {
             let value = shot.get(field).and_then(Value::as_str).unwrap_or("");
             if !value.is_empty() && !allowed.contains(&value) {
                 findings.push(finding(
@@ -515,7 +518,14 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
         return Err("camera start/end cross the declared relationship axis".into());
     }
     validate_cast_marks(shot, &entry, &exit)?;
-    let movement = validate_camera_move(shot, station_id, end_station_id, &station.1, &end_station.1, &target.1)?;
+    let movement = validate_camera_move(
+        shot,
+        station_id,
+        end_station_id,
+        &station.1,
+        &end_station.1,
+        &target.1,
+    )?;
     validate_framing(shot, &start_pose, &entry, "start")?;
     validate_framing(shot, &end_pose, &exit, "end")?;
     let subjects = entry.iter().map(|subject| {
@@ -632,7 +642,10 @@ fn validate_camera_move(
     target: &Value,
 ) -> Result<&'static str, String> {
     let moves = station_id != end_station_id;
-    let authored = shot.get("camera_move").and_then(Value::as_str).unwrap_or("");
+    let authored = shot
+        .get("camera_move")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let distance = |from: &Value| {
         let delta = [
             num(target, "x") - num(from, "x"),
@@ -1461,8 +1474,15 @@ fn check_shot_performance(shot: &Value, index: usize, path: &str, findings: &mut
         })
         .unwrap_or_default();
     for (row_index, row) in rows.iter().enumerate() {
-        let character_id = row.get("character_id").and_then(Value::as_str).unwrap_or("");
-        let action = row.get("action").and_then(Value::as_str).unwrap_or("").trim();
+        let character_id = row
+            .get("character_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let action = row
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         if !cast.contains(&character_id) || action.is_empty() {
             findings.push(finding(
                 &format!("GATE_direction_performance_{index}_{row_index}"),
@@ -1679,8 +1699,14 @@ mod tests {
         };
         let shot = compile("push_in", "cam_far", "cam_near");
         assert_eq!(shot["spatial"]["camera"]["movement"], "push_in");
-        assert_eq!(compile("pull_out", "cam_near", "cam_far")["spatial"]["camera"]["movement"], "pull_out");
-        assert_eq!(compile("", "cam_far", "cam_near")["spatial"]["camera"]["movement"], "dolly");
+        assert_eq!(
+            compile("pull_out", "cam_near", "cam_far")["spatial"]["camera"]["movement"],
+            "pull_out"
+        );
+        assert_eq!(
+            compile("", "cam_far", "cam_near")["spatial"]["camera"]["movement"],
+            "dolly"
+        );
         for (camera_move, start, end, needle) in [
             ("push_in", "cam_near", "cam_far", "closer"),
             ("pull_out", "cam_far", "cam_near", "farther"),
@@ -1688,8 +1714,14 @@ mod tests {
             ("static", "cam_far", "cam_near", "one station"),
         ] {
             let shot = compile(camera_move, start, end);
-            assert!(shot["spatial"].is_null(), "{camera_move} should not compile");
-            assert!(shot["spatial_compile_error"].as_str().unwrap().contains(needle));
+            assert!(
+                shot["spatial"].is_null(),
+                "{camera_move} should not compile"
+            );
+            assert!(shot["spatial_compile_error"]
+                .as_str()
+                .unwrap()
+                .contains(needle));
         }
     }
 
@@ -1706,7 +1738,10 @@ mod tests {
         });
         check_shot_performance(&shot, 0, "shot_list[0]", &mut findings);
         let paths: Vec<_> = findings.iter().map(|f| f.field_path.as_str()).collect();
-        assert_eq!(paths, ["shot_list[0].performance[1]", "shot_list[0].performance[2]"]);
+        assert_eq!(
+            paths,
+            ["shot_list[0].performance[1]", "shot_list[0].performance[2]"]
+        );
     }
 
     #[test]

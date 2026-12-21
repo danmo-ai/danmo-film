@@ -114,8 +114,7 @@ pub fn model_calls(
             row_kind != Some("gate")
         } else {
             row_kind == Some(kind)
-        })
-            && (model.is_empty() || row.get("model").and_then(Value::as_str) == Some(model))
+        }) && (model.is_empty() || row.get("model").and_then(Value::as_str) == Some(model))
             && (status.is_empty() || row.get("status").and_then(Value::as_str) == Some(status))
             && (job_id.is_empty() || row.get("job_id").and_then(Value::as_str) == Some(job_id))
     });
@@ -421,7 +420,10 @@ fn append_call(run: &mut Value, call: &Value) {
 /// work, how often it was still blocked, and whether the first check passed.
 fn record_gate(run: &mut Value, call: &Value) {
     let name = call.get("step").and_then(Value::as_str).unwrap_or("");
-    let blocking = call.get("blocking").and_then(Value::as_bool).unwrap_or(false);
+    let blocking = call
+        .get("blocking")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut steps = run
         .get("steps")
         .and_then(Value::as_array)
@@ -569,9 +571,15 @@ mod tests {
                 &json!({"kind": "gate", "step": "direction_intent", "blocking": blocking, "craft_findings": 2}),
             );
         }
-        record_gate(&mut run, &json!({"kind": "gate", "step": "story", "blocking": false}));
+        record_gate(
+            &mut run,
+            &json!({"kind": "gate", "step": "story", "blocking": false}),
+        );
         let steps = run["steps"].as_array().unwrap();
-        let intent = steps.iter().find(|step| step["name"] == "direction_intent").unwrap();
+        let intent = steps
+            .iter()
+            .find(|step| step["name"] == "direction_intent")
+            .unwrap();
         assert_eq!(intent["calls"], 1);
         assert_eq!(intent["gate_checks"], 2);
         assert_eq!(intent["gate_blocked"], 1);

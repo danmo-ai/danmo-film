@@ -124,7 +124,10 @@ fn check_rhythm(shots: &[Value], grammar: &DirectorGrammar, report: &mut CraftRe
             "split long takes or merge fragments to match the profile rhythm".into(),
         );
     }
-    let tight = shots.iter().filter(|shot| TIGHT_SIZES.contains(&size(shot))).count();
+    let tight = shots
+        .iter()
+        .filter(|shot| TIGHT_SIZES.contains(&size(shot)))
+        .count();
     let share = tight as f64 / shots.len() as f64;
     report.checks += 1;
     if share + 1e-9 < grammar.tight_share_min {
@@ -293,7 +296,8 @@ fn check_dialogue_reactions(shots: &[Value], report: &mut CraftReport) {
                 "craft.dialogue_reaction",
                 &format!("scene {scene}"),
                 format!("dialogue scene {scene} never shows a listener reacting"),
-                "keep the listener in frame for a key line or give the reaction its own shot".into(),
+                "keep the listener in frame for a key line or give the reaction its own shot"
+                    .into(),
             );
         }
     }
@@ -340,7 +344,9 @@ fn check_camera_angles(shots: &[Value], report: &mut CraftReport) {
 
 fn check_performance(shots: &[Value], report: &mut CraftReport) {
     for (index, shot) in shots.iter().enumerate() {
-        if cast(shot).is_empty() || !matches!(size(shot), "medium_close" | "close" | "extreme_close") {
+        if cast(shot).is_empty()
+            || !matches!(size(shot), "medium_close" | "close" | "extreme_close")
+        {
             continue;
         }
         report.checks += 1;
@@ -352,7 +358,10 @@ fn check_performance(shots: &[Value], report: &mut CraftReport) {
             report.push(
                 "craft.performance",
                 &format!("shot_list[{index}].performance"),
-                format!("close shot {} has no performance note", text(shot, "shot_id")),
+                format!(
+                    "close shot {} has no performance note",
+                    text(shot, "shot_id")
+                ),
                 "write the visible action, emotion and subtext the actor plays".into(),
             );
         }
@@ -393,7 +402,10 @@ pub fn craft_summary(report: &CraftReport, limit: usize) -> String {
         report.findings.len()
     )];
     for finding in report.findings.iter().take(limit) {
-        lines.push(format!("- [{}] {} -> {}", finding.rule, finding.problem, finding.expected));
+        lines.push(format!(
+            "- [{}] {} -> {}",
+            finding.rule, finding.problem, finding.expected
+        ));
     }
     lines.join("\n")
 }
@@ -418,7 +430,9 @@ fn station(shot: &Value) -> &str {
 }
 
 fn duration(shot: &Value) -> f64 {
-    shot.get("duration_sec").and_then(Value::as_f64).unwrap_or(0.0)
+    shot.get("duration_sec")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
 }
 
 fn cast(shot: &Value) -> BTreeSet<String> {
@@ -450,7 +464,14 @@ fn coordinate(value: &Value, key: &str) -> f64 {
 mod tests {
     use super::*;
 
-    fn shot(id: &str, scene: &str, size: &str, station: &str, cast: &[&str], beats: &[&str]) -> Value {
+    fn shot(
+        id: &str,
+        scene: &str,
+        size: &str,
+        station: &str,
+        cast: &[&str],
+        beats: &[&str],
+    ) -> Value {
         json!({
             "shot_id": id,
             "scene_id": scene,
@@ -523,7 +544,10 @@ mod tests {
             "target": {"x": 0.0, "y": 0.0, "z": 1.5}
         }}});
         let report = lint_craft(&pipeline(vec![low]), false);
-        assert!(report.findings.iter().any(|f| f.rule == "craft.camera_angle"));
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.rule == "craft.camera_angle"));
     }
 
     #[test]

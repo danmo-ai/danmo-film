@@ -551,7 +551,8 @@ mod tests {
 
     #[test]
     fn golden_eval_scripts_split_into_their_expected_scenes() {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scripts");
+        let dir =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scripts");
         let mut seen = 0;
         for entry in std::fs::read_dir(&dir).expect("fixture dir") {
             let path = entry.expect("fixture").path();
@@ -568,7 +569,12 @@ mod tests {
                 .pointer("/expect/min_scenes")
                 .and_then(Value::as_u64)
                 .unwrap_or(1) as usize;
-            assert!(rows.len() >= expected, "{}: {} scenes", path.display(), rows.len());
+            assert!(
+                rows.len() >= expected,
+                "{}: {} scenes",
+                path.display(),
+                rows.len()
+            );
             seen += 1;
         }
         assert!(seen >= 3, "expected at least three golden scripts");

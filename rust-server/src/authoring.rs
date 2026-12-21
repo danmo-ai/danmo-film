@@ -236,8 +236,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
         source_lock: prepared.pipeline.clone(),
         ..Default::default()
     };
-    let mut routing =
-        ProviderRouting::single(models.story.clone(), "blueprint", episode_id);
+    let mut routing = ProviderRouting::single(models.story.clone(), "blueprint", episode_id);
     routing.stages = models.by_stage();
     let agent = build_story_agent(&store, workspace.clone(), skills, routing, film)?;
     let workspace_text = workspace.to_string_lossy().to_string();
@@ -253,7 +252,12 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
         );
         let story = agent
             .agent
-            .submit_and_wait(story_submit(&workspace_text, episode_id, &goal, &models.story))
+            .submit_and_wait(story_submit(
+                &workspace_text,
+                episode_id,
+                &goal,
+                &models.story,
+            ))
             .await
             .map_err(|error| error.to_string())?;
         require_completed("story", &story.status, &story.summary)?;

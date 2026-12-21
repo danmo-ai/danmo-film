@@ -440,8 +440,8 @@ impl ToolHandler for JsonTool {
         let content = match self.name {
             "template.list" => read_template_source(&template_source()).map_err(RunError::Tool)?,
             "artifacts.write_many" => {
-                let result =
-                    crate::brief::write_many(&self.workspace, &arguments).map_err(RunError::Tool)?;
+                let result = crate::brief::write_many(&self.workspace, &arguments)
+                    .map_err(RunError::Tool)?;
                 serde_json::to_string_pretty(&result)
                     .map_err(|error| RunError::Tool(error.to_string()))?
             }
@@ -740,7 +740,9 @@ pub fn session_stage(session_id: &str) -> &'static str {
         "previz",
     ]
     .into_iter()
-    .find(|stage| session_id.contains(&format!("-{stage}-")) || session_id.starts_with(&format!("{stage}-")))
+    .find(|stage| {
+        session_id.contains(&format!("-{stage}-")) || session_id.starts_with(&format!("{stage}-"))
+    })
     .unwrap_or("")
 }
 
@@ -891,16 +893,28 @@ mod tests {
         ];
         for (index, session) in sessions.iter().enumerate() {
             assert!(session.starts_with("blueprint-ep1-"));
-            assert!(!sessions[index + 1..].contains(session), "turns share a session");
+            assert!(
+                !sessions[index + 1..].contains(session),
+                "turns share a session"
+            );
         }
         assert_eq!(session_stage(&story.external_session_id), "story");
-        assert_eq!(session_stage(&story_review.external_session_id), "story_review");
-        assert_eq!(session_stage(&direction.external_session_id), "direction_intent");
+        assert_eq!(
+            session_stage(&story_review.external_session_id),
+            "story_review"
+        );
+        assert_eq!(
+            session_stage(&direction.external_session_id),
+            "direction_intent"
+        );
         assert_eq!(
             session_stage(&direction_execution.external_session_id),
             "direction_execution"
         );
-        assert_eq!(session_stage(&direction_review.external_session_id), "direction_review");
+        assert_eq!(
+            session_stage(&direction_review.external_session_id),
+            "direction_review"
+        );
         assert_ne!(story.external_turn_id, direction.external_turn_id);
         assert_ne!(
             direction.external_turn_id,
