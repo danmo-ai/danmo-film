@@ -340,6 +340,41 @@ pub fn run_story_gate(request: &StoryGateRequest) -> StoryGateResponse {
         check_scene_space(scene, artifact, &spaces, &mut findings);
     }
 
+    let timed_episode = request
+        .pipeline
+        .get("target_duration_sec")
+        .and_then(Value::as_f64)
+        .is_some_and(|target| target > 0.0);
+    if timed_episode {
+        if let Some(first_scene) = scene_index.first() {
+            let scene_id = first_scene
+                .get("scene_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let first_beat = artifacts
+                .and_then(|map| map.get(scene_id))
+                .and_then(|artifact| artifact.pointer("/analysis/beats/0"));
+            if let Some(first_beat) = first_beat {
+                if first_beat.get("beat_type").and_then(Value::as_str) != Some("hook") {
+                    push(
+                        &mut findings,
+                        "budget.episode_opening_hook",
+                        &format!("artifacts/scenes/{scene_id}/beats"),
+                        &format!("scene_artifacts.{scene_id}.analysis.beats[0].beat_type"),
+                        "blocker",
+                        "the opening story beat must be a hook for the short-drama pacing contract",
+                        "set the first story beat_type to hook; direction pacing reads beat_type, not shot_function",
+                        "needs_llm",
+                        "authored",
+                        "repair the opening beat without changing source occurrences or scene boundaries",
+                        &[],
+                        &[],
+                    );
+                }
+            }
+        }
+    }
+
     let blocking = findings.iter().any(|finding| finding.blocking);
     StoryGateResponse {
         stage: "story".into(),
@@ -2009,7 +2044,7 @@ fn push(
                 .map(|value| (*value).to_string())
                 .collect(),
         },
-        verify: format!("gate.story --rule {rule}"),
+        verify: format!("gate_story --rule {rule}"),
     });
     let _ = BTreeSet::<String>::new();
 }
@@ -2127,6 +2162,24 @@ mod tests {
         let rules: Vec<_> = result.findings.iter().map(|f| f.rule.as_str()).collect();
         assert!(rules.contains(&"referential.scene_pov"));
         assert!(rules.contains(&"craft.value_shift_format"));
+    }
+
+    #[test]
+    fn timed_story_requires_an_opening_hook_beat() {
+        let mut request = valid_request();
+        request.pipeline["target_duration_sec"] = json!(60);
+        request.pipeline["scene_artifacts"]["sc1"]["analysis"]["beats"][0]["beat_type"] =
+            json!("setup");
+        let rejected = run_story_gate(&request);
+        assert!(rejected
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "budget.episode_opening_hook"));
+
+        request.pipeline["scene_artifacts"]["sc1"]["analysis"]["beats"][0]["beat_type"] =
+            json!("hook");
+        let accepted = run_story_gate(&request);
+        assert!(!accepted.blocking, "{:?}", accepted.findings);
     }
 
     #[test]

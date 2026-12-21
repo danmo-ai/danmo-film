@@ -388,7 +388,7 @@ impl CraftReport {
                 options: vec![],
                 must_not_touch: vec![],
             },
-            verify: format!("gate.direction --rule {rule}"),
+            verify: format!("gate_direction --rule {rule}"),
         });
     }
 }

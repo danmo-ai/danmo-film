@@ -95,7 +95,15 @@ pub async fn run_now(
     force: bool,
     options: AuthoringOptions,
 ) -> Result<(), String> {
-    run_blueprint(episode_id, force, &options).await
+    run_blueprint(episode_id, force, &options, None).await
+}
+
+type BlueprintProgress<'a> = Option<(&'a JobStore, &'a str)>;
+
+fn report_progress(progress: BlueprintProgress<'_>, phase: &str, value: f64) {
+    if let Some((jobs, job_id)) = progress {
+        jobs.advance(job_id, phase, value);
+    }
 }
 
 pub async fn run_blueprint_job(
@@ -105,7 +113,7 @@ pub async fn run_blueprint_job(
     force: bool,
     options: AuthoringOptions,
 ) {
-    let result = run_blueprint(&episode_id, force, &options).await;
+    let result = run_blueprint(&episode_id, force, &options, Some((&jobs, &job_id))).await;
     match result {
         Ok(()) => jobs.finish(&job_id, "completed", ""),
         Err(error) => jobs.finish(&job_id, "failed", &error),
@@ -116,8 +124,10 @@ async fn run_blueprint(
     episode_id: &str,
     force: bool,
     options: &AuthoringOptions,
+    progress: BlueprintProgress<'_>,
 ) -> Result<(), String> {
     if !force && has_shots(episode_id) {
+        report_progress(progress, "blueprint", 0.95);
         let gates = run_stage_gates(episode_id)?;
         let story_blocking = gates
             .pointer("/story/blocking")
@@ -132,7 +142,7 @@ async fn run_blueprint(
         }
         return Ok(());
     }
-    author_episode(episode_id, options).await
+    author_episode(episode_id, options, progress).await
 }
 
 pub(crate) fn story_goal_scoped(
@@ -143,7 +153,7 @@ pub(crate) fn story_goal_scoped(
     profile: &str,
 ) -> String {
     let mut goal = format!(
-        "Author story for episode {episode_id}. script.txt is the locked episode script. Read scene_index from pipeline.json and never rewrite pipeline.json. Read catalog.json: it is the authoritative series plus retained episode entity catalog. Reuse a unique name/alias match with its exact catalog id and inherited scope; every genuinely new entity is scope=episode. Use template.list and write each story artifact to its template path. Write artifacts/story.json and only the assigned scenes' breakdown.json, analysis.json, beats/*/beat.json and space.json, plus required entity files. Ground performance: analysis.json carries pov_character_id and dramatic_question, and every beat carries objective, obstacle, tactic, subtext and value_shift (from->to; required in spirit for hook/turn/reveal), inferred only from the script's actions and lines and left empty without evidence. Set director_profile_id={profile}. The episode target is {target} seconds. Run gate.story and repair until no blocking findings remain. Do not write shot files. Do not approve.{}",
+        "Author story for episode {episode_id}. script.txt is the locked episode script. Read scene_index from pipeline.json and never rewrite pipeline.json. Read catalog.json: it is the authoritative series plus retained episode entity catalog. Reuse a unique name/alias match with its exact catalog id and inherited scope; every genuinely new entity is scope=episode. Use template_list and write each story artifact to its template path. Write artifacts/story.json and only the assigned scenes' breakdown.json, analysis.json, beats/*/beat.json and space.json, plus required entity files. Ground performance: analysis.json carries pov_character_id and dramatic_question, and every beat carries objective, obstacle, tactic, subtext and value_shift (from->to; required in spirit for hook/turn/reveal), inferred only from the script's actions and lines and left empty without evidence. Set director_profile_id={profile}. The episode target is {target} seconds. The opening story beat must use beat_type=hook, and hook/turn beats must support the short-drama pacing contract at least every 30 seconds; direction pacing is computed from story beat_type, never shot_function. Run gate_story and repair until no blocking findings remain. Do not write shot files. Do not approve.{}",
         scope_rule(scene_ids, "story")
     );
     let instruction = instruction.trim();
@@ -161,7 +171,7 @@ pub(crate) fn direction_intent_goal_scoped(
     profile: &str,
 ) -> String {
     format!(
-        "Author direction shot intent for episode {episode_id}. The story gate has passed. Read script.txt and call story.brief for the locked story, registry names/looks and SceneSpace anchors; read individual story files only when the brief lacks a detail. Use template.list. Write one shot file per shot at artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.json. Cover every assigned beat exactly through source_beat_ids; one shot is one continuous camera take and cannot cross a scene. Own shot structure, shot_size, camera_angle and camera_move chosen from each beat's objective/subtext/value_shift, positive duration, verbatim dialogue_lines, cast_bindings, prop_ids, spatial_intent and transition_in. Every story dialogue occurrence is spoken in exactly one shot. These fields lock after this turn, so the duration budget, pacing and dialogue coverage must pass here. Select existing SceneSpace anchors and write entry/exit marks for every visible cast member. Do not write start_visual, end_visual, video_prompt, audio_prompt or negative_prompt in this pass. Director profile: {}. Target duration: {target}s; fit the episode within 80%-110% and at most ceil(target/2) shots, with a hook within 3s and hook/turn at least every 30s. Run compile.spatial, then gate.direction with phase=intent and repair all blockers. Do not rewrite story canon. Do not approve.{}",
+        "Author direction shot intent for episode {episode_id}. The story gate has passed. Read script.txt and call story_brief for the locked story, registry names/looks and SceneSpace anchors; read individual story files only when the brief lacks a detail. Use template_list. Write one shot file per shot at artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.json. Cover every assigned beat exactly through source_beat_ids; one shot is one continuous camera take and cannot cross a scene. Own shot structure, shot_size, camera_angle and camera_move chosen from each beat's objective/subtext/value_shift, positive duration, verbatim dialogue_lines, cast_bindings, prop_ids, spatial_intent and transition_in. Every story dialogue occurrence is spoken in exactly one shot. These fields lock after this turn, so the duration budget, pacing and dialogue coverage must pass here. Select existing SceneSpace anchors and write entry/exit marks for every visible cast member. Do not write start_visual, end_visual, video_prompt, audio_prompt or negative_prompt in this pass. Director profile: {}. Target duration: {target}s; fit the episode within 80%-110% and at most ceil(target/2) shots, with a hook within 3s and hook/turn at least every 30s. Pacing is computed from the source story beats' beat_type, not shot_function; the opening shot must bind a hook/turn story beat. Run compile_spatial, then gate_direction with phase=intent and repair all blockers. Do not rewrite story canon. Do not approve.{}",
         crate::catalogs::director_profile_prompt(profile),
         scope_rule(scene_ids, "direction")
     )
@@ -173,12 +183,16 @@ pub(crate) fn direction_execution_goal_scoped(
     profile: &str,
 ) -> String {
     format!(
-        "Author direction execution for episode {episode_id}. Shot structure and spatial intent are locked. Read locked-direction.json and call compile.spatial to read the locked per-shot camera, axis, entry/exit and blocking table. Do not change shot ids, beat/source coverage, dialogue, cast/props, shot_size, camera_angle, camera_move, duration, spatial_intent or transition_in. Write coherent start_visual, end_visual, video_prompt, audio_prompt, optional negative_prompt, composition and performance on each assigned shot. performance is [{{character_id, action, emotion, subtext}}] for bound cast only, turning the beat's objective and subtext into a visible, playable action. Name cast_bindings characters and looks in the visual prose; stable appearance remains in entity files. Performance, lighting and sound must agree with the locked spatial table. Director profile: {}. Run gate.direction with phase=execution and repair execution-field blockers only. Do not approve.{}",
+        "Author direction execution for episode {episode_id}. Shot structure and spatial intent are locked. Read locked-direction.json and call compile_spatial to read the locked per-shot camera, axis, entry/exit and blocking table. Do not change shot ids, beat/source coverage, dialogue, cast/props, shot_size, camera_angle, camera_move, duration, spatial_intent or transition_in. Write coherent start_visual, end_visual, video_prompt, audio_prompt, optional negative_prompt, composition and performance on each assigned shot. performance is [{{character_id, action, emotion, subtext}}] for bound cast only, turning the beat's objective and subtext into a visible, playable action. Name cast_bindings characters and looks in the visual prose; stable appearance remains in entity files. Performance, lighting and sound must agree with the locked spatial table. Director profile: {}. Run gate_direction with phase=execution and repair execution-field blockers only. Do not approve.{}",
         crate::catalogs::director_profile_prompt(profile),
         scope_rule(scene_ids, "direction execution")
     )
 }
-async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<(), String> {
+async fn author_episode(
+    episode_id: &str,
+    options: &AuthoringOptions,
+    progress: BlueprintProgress<'_>,
+) -> Result<(), String> {
     let episode =
         find_episode(episode_id)?.ok_or_else(|| "long video episode not found".to_string())?;
     let script = episode
@@ -212,6 +226,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
     story_context::write_workspace_catalog(&workspace, episode_id, &prepared.catalog)?;
 
     if prepared.no_content_changes && options.instruction.is_empty() {
+        report_progress(progress, "blueprint", 0.95);
         save_pipeline(episode_id, &prepared.pipeline)?;
         let gates = run_stage_gates(episode_id)?;
         if gates
@@ -250,6 +265,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
             target,
             &profile,
         );
+        report_progress(progress, "story_scenes", 0.1);
         let story = agent
             .agent
             .submit_and_wait(story_submit(
@@ -274,6 +290,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
             &story_scene_ids,
             "story review",
         );
+        report_progress(progress, "story_review", 0.28);
         let story_review = agent
             .agent
             .submit_and_wait(story_review_submit(
@@ -296,6 +313,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
 
     let intent_goal =
         direction_intent_goal_scoped(episode_id, &changed_scene_ids, target, &profile);
+    report_progress(progress, "direction_scenes", 0.46);
     let intent = agent
         .agent
         .submit_and_wait(direction_submit(
@@ -315,6 +333,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
     )?;
 
     let execution_goal = direction_execution_goal_scoped(episode_id, &changed_scene_ids, &profile);
+    report_progress(progress, "direction_execution", 0.64);
     let execution = agent
         .agent
         .submit_and_wait(direction_execution_submit(
@@ -327,6 +346,12 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
         .map_err(|error| error.to_string())?;
     require_completed("direction execution", &execution.status, &execution.summary)?;
 
+    let executed = crate::artifacts::load_workspace(&workspace)
+        .map_err(|error| format!("direction execution finished without artifact files: {error}"))?;
+    enforce_direction_lock(&locked_direction, &executed)
+        .map_err(|error| format!("direction execution violated its lock: {error}"))?;
+    require_direction_gate(&workspace, &script, true, &prepared.pipeline)
+        .map_err(|error| format!("direction execution did not satisfy its gate: {error}"))?;
     let executed = crate::artifacts::load_workspace(&workspace)?;
     let craft = crate::craft_lint::lint_craft(&executed, true);
     let review_goal = with_scope(
@@ -338,6 +363,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
         &changed_scene_ids,
         "direction review",
     );
+    report_progress(progress, "direction_review", 0.82);
     let direction_review = agent
         .agent
         .submit_and_wait(direction_review_submit(
@@ -360,7 +386,11 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
             direction_review.summary
         )
     })?;
-    enforce_direction_lock(&locked_direction, &pipeline)?;
+    enforce_direction_lock(&locked_direction, &pipeline)
+        .map_err(|error| format!("direction review violated its lock: {error}"))?;
+    require_direction_gate(&workspace, &script, true, &prepared.pipeline)
+        .map_err(|error| format!("direction review did not satisfy its gate: {error}"))?;
+    report_progress(progress, "blueprint", 0.95);
     apply_source_lock(&mut pipeline, &prepared.pipeline);
     normalize_entity_ownership(&mut pipeline, episode_id, &prepared.catalog);
     if pipeline
@@ -636,6 +666,7 @@ fn require_direction_gate(
 fn finding_summary(findings: &[crate::gate::GateFinding]) -> String {
     findings
         .iter()
+        .filter(|finding| finding.blocking)
         .take(5)
         .map(|finding| format!("{}: {}", finding.field_path, finding.problem))
         .collect::<Vec<_>>()
@@ -772,6 +803,47 @@ pub fn store_script(episode_id: &str, script: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_execution_without_prompt_fields_is_blocked_by_gate() {
+        let temp = tempfile::tempdir().expect("temp workspace");
+        let workspace = temp.path();
+        let mut pipeline = json!({
+            "schema_version":"t1", "contract_version":"t1:spatial-v1",
+            "script_id":"script_test", "source_hash":"hash", "target_duration_sec":10,
+            "scene_index":[{"scene_id":"S001","source_start_line":1,"source_end_line":1}],
+            "scene_artifacts":{"S001":{
+                "breakdown":{"scene_id":"S001","source_start_line":1,"source_end_line":1},
+                "analysis":{"beats":[{"beat_id":"B001","beat_type":"hook","source_start_line":1,"source_end_line":1}]}
+            }},
+            "scene_spaces":[{
+                "space_id":"sp_room","location_id":"loc_room","units":"m","up_axis":"z",
+                "anchors":[
+                    {"anchor_id":"cam","kind":"camera_station","position":{"x":0.0,"y":-3.0,"z":1.5}},
+                    {"anchor_id":"target","kind":"camera_target","position":{"x":0.0,"y":0.0,"z":1.0}}
+                ]
+            }],
+            "shot_list":[{
+                "shot_id":"SH001","scene_id":"S001","source_beat_ids":["B001"],
+                "shot_size":"empty","shot_function":"hook","duration_sec":10,"source_start_line":1,"source_end_line":1,
+                "excerpt":"opening","dialogue_lines":[],"cast_bindings":[],"prop_ids":[],
+                "spatial_intent":{"space_id":"sp_room","camera_station_id":"cam","camera_target_id":"target"},
+                "transition_in":{"kind":"hard_cut","continuity":"narrative"},"control_mode":"reference"
+            }]
+        });
+        crate::artifacts::write_workspace(workspace, &pipeline).expect("write intent");
+        let rejected = require_direction_gate(workspace, "opening", true, &pipeline)
+            .expect_err("empty execution must not pass");
+        assert!(rejected.contains("start_visual"), "{rejected}");
+
+        pipeline["shot_list"][0]["start_visual"] = json!("空实验室");
+        pipeline["shot_list"][0]["end_visual"] = json!("门口亮起");
+        pipeline["shot_list"][0]["video_prompt"] = json!("门口灯光逐渐亮起");
+        pipeline["shot_list"][0]["audio_prompt"] = json!("");
+        crate::artifacts::write_workspace(workspace, &pipeline).expect("write execution");
+        require_direction_gate(workspace, "opening", true, &pipeline)
+            .expect("complete execution passes");
+    }
 
     #[test]
     fn direction_lock_allows_prompts_but_rejects_structural_drift() {

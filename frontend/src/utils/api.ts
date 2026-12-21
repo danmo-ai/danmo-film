@@ -1315,6 +1315,7 @@ export const api = {
       script_text: string;
       title?: string;
       locale?: string;
+      model?: string;
       existing_pipeline?: ScriptPipeline;
       existing_roster?: import('@/utils/longVideoParseRoster').ExistingParseRoster;
       rerun_stage?: string;
