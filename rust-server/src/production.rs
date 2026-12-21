@@ -63,10 +63,11 @@ pub fn pipeline_response(episode_id: &str) -> Result<Value, String> {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let (roster_characters, roster_scenes) = crate::library::roster_from_pipeline(&pipe);
     let mut response = json!({
         "script_pipeline": crate::library::pipeline_for_client(pipe.clone()),
-        "characters": pipe.pointer("/entity_registry/characters").cloned().or_else(|| pipe.get("characters").cloned()).unwrap_or(json!([])),
-        "scenes": pipe.pointer("/entity_registry/locations").cloned().or_else(|| pipe.get("scenes").cloned()).unwrap_or(json!([])),
+        "characters": roster_characters,
+        "scenes": roster_scenes,
         "scene_beats": scene_beats,
         "llm_calls": pipe.get("llm_calls").cloned().unwrap_or(json!(0)),
         "parse_run_id": pipe.get("parse_run_id").cloned().unwrap_or(json!("")),

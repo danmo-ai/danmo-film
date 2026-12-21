@@ -119,7 +119,7 @@ scaffold:
   source_end_line: "{{source_end_line}}"
 ```
 
-`beat_type` 只取 `setup`、`hook`、`turn`、`reveal`、`reaction`、`action`、`resolution`。
+`beat_id` 在本集内全局唯一，必须带场前缀（例如 `S001_B001`、`S002_B001`），不同场不能复用同一个 `B001`，因为镜头 `source_beat_ids` 不带场前缀。`beat_type` 只取 `setup`、`hook`、`turn`、`reveal`、`reaction`、`action`、`resolution`。
 
 表演依据字段服务导演和演员，不是剧情事实：`objective` 写本节拍主导角色想要什么，`obstacle` 写挡在面前的人或事，`tactic` 写他用什么方式去争取（逼问、示弱、回避……），`subtext` 写台词下面没说出口的意思，`value_shift` 写本节拍造成的情绪或权力变化，格式为 `from->to`（例如 `信任->怀疑`）。`hook`、`turn`、`reveal` 节拍应写 `value_shift`。所有字段只能从原文的动作、台词和上下文推断；原文看不出来就留空。
 
