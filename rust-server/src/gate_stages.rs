@@ -317,6 +317,7 @@ fn run_direction_gate_phase(
     // budget checks must block there; execution only re-verifies them.
     check_dialogue_coverage(pipeline, &shots, &mut findings);
     check_episode_pacing(pipeline, &shots, &mut findings);
+    findings.extend(crate::craft_lint::lint_craft(pipeline, execution).findings);
     StoryGateResponse {
         stage: "direction".into(),
         blocking: findings.iter().any(|item| item.blocking),

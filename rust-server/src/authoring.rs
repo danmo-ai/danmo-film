@@ -322,8 +322,14 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
         .map_err(|error| error.to_string())?;
     require_completed("direction execution", &execution.status, &execution.summary)?;
 
+    let executed = crate::artifacts::load_workspace(&workspace)?;
+    let craft = crate::craft_lint::lint_craft(&executed, true);
     let review_goal = with_scope(
-        direction_review_goal(episode_id),
+        format!(
+            "{}\n\n{}",
+            direction_review_goal(episode_id),
+            crate::craft_lint::craft_summary(&craft, 12)
+        ),
         &changed_scene_ids,
         "direction review",
     );

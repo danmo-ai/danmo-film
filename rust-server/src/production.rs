@@ -391,6 +391,7 @@ pub fn run_stage_gates(episode_id: &str) -> Result<Value, String> {
         "compile_spatial": compile.as_ref().ok(),
         "compile_error": compile.err(),
         "direction": direction,
+        "craft": crate::craft_lint::lint_craft(&compiled, true).to_json(),
         "media": media,
     }))
 }

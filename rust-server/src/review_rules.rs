@@ -49,6 +49,7 @@ pub fn direction_review_rules() -> &'static str {
 - A static frame description and a dynamic video action must not contradict each other.
 - Locations stay environment-only. Do not put people or character action into location text.
 - Story facts, dialogue occurrences, and entity ids stay as the story turn left them. Repair only shot intent and production fields.
+- Director craft: gate.direction also returns non-blocking craft.* findings (rhythm, establishing views, emphasis on hook/turn/reveal, jump cuts, size variety, listener reactions, camera angle vs station height, performance notes). Fix the ones execution fields can fix: performance notes, composition, and prose that makes a reaction or reveal readable. Never reopen locked size, camera or timing to satisfy craft lint; list the remaining structural notes in the summary instead.
 - After every repair, run compile.spatial, then gate.direction with phase=execution.
 - Shot ids, beat/source coverage, dialogue, cast/props, duration, spatial intent and transitions are locked after the intent gate. Restore them from locked-direction.json if execution changed them; a structural problem requires reopening intent, not an execution-side rewrite."#
 }

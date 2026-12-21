@@ -6,6 +6,7 @@ mod authoring;
 mod brief;
 mod catalog;
 mod catalogs;
+mod craft_lint;
 mod edits;
 mod edl;
 mod film_settings;
