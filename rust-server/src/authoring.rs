@@ -234,6 +234,7 @@ async fn author_episode(episode_id: &str, options: &AuthoringOptions) -> Result<
         episode_id: episode_id.to_string(),
         catalog: prepared.catalog.clone(),
         source_lock: prepared.pipeline.clone(),
+        ..Default::default()
     };
     let mut routing =
         ProviderRouting::single(models.story.clone(), "blueprint", episode_id);

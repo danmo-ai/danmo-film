@@ -350,6 +350,9 @@ pub struct FilmToolContext {
     pub episode_id: String,
     pub catalog: Value,
     pub source_lock: Value,
+    /// Log scope for gate calls; set from the agent's provider routing.
+    pub operation: String,
+    pub run_id: String,
 }
 
 struct JsonTool {
@@ -361,6 +364,45 @@ struct JsonTool {
 }
 
 impl JsonTool {
+    fn log_gate(&self, context: &agent_core::ToolContext, arguments: &Value, result: &Value) {
+        if self.film.run_id.is_empty() {
+            return;
+        }
+        let findings = result
+            .get("findings")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let count = |blocking: bool| {
+            findings
+                .iter()
+                .filter(|row| row.get("blocking").and_then(Value::as_bool) == Some(blocking))
+                .count()
+        };
+        let craft = findings
+            .iter()
+            .filter(|row| {
+                row.get("rule")
+                    .and_then(Value::as_str)
+                    .is_some_and(|rule| rule.starts_with("craft."))
+            })
+            .count();
+        let _ = crate::logs::append(json!({
+            "kind": "gate",
+            "operation": self.film.operation,
+            "episode_id": self.film.episode_id,
+            "run_id": self.film.run_id,
+            "step": session_stage(&context.session_id),
+            "gate": self.name,
+            "phase": arguments.get("phase").and_then(Value::as_str).unwrap_or(""),
+            "status": "completed",
+            "blocking": result.get("blocking").and_then(Value::as_bool).unwrap_or(false),
+            "blocking_findings": count(true),
+            "minor_findings": count(false),
+            "craft_findings": craft,
+        }));
+    }
+
     fn apply_source_lock(&self, pipeline: &mut Value) {
         for key in [
             "schema_version",
@@ -392,7 +434,7 @@ impl ToolHandler for JsonTool {
     async fn execute(
         &self,
         arguments: Value,
-        _context: &agent_core::ToolContext,
+        context: &agent_core::ToolContext,
         _cancellation: CancellationToken,
     ) -> Result<ToolResult, RunError> {
         let content = match self.name {
@@ -441,6 +483,7 @@ impl ToolHandler for JsonTool {
                     };
                     json!(run_story_gate(&request))
                 };
+                self.log_gate(context, &arguments, &result);
                 serde_json::to_string_pretty(&result)
                     .map_err(|error| RunError::Tool(error.to_string()))?
             }
@@ -495,8 +538,10 @@ pub fn build_story_agent(
     workspace: PathBuf,
     skills_root: PathBuf,
     routing: ProviderRouting,
-    film: FilmToolContext,
+    mut film: FilmToolContext,
 ) -> Result<StoryAgent, String> {
+    film.operation = routing.operation.clone();
+    film.run_id = routing.run_id.clone();
     if let Some(parent) = store_path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }

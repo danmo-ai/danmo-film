@@ -109,7 +109,12 @@ pub fn model_calls(
 ) -> Vec<Value> {
     let mut items = folded_calls();
     items.retain(|row| {
-        (kind.is_empty() || row.get("kind").and_then(Value::as_str) == Some(kind))
+        let row_kind = row.get("kind").and_then(Value::as_str);
+        (if kind.is_empty() {
+            row_kind != Some("gate")
+        } else {
+            row_kind == Some(kind)
+        })
             && (model.is_empty() || row.get("model").and_then(Value::as_str) == Some(model))
             && (status.is_empty() || row.get("status").and_then(Value::as_str) == Some(status))
             && (job_id.is_empty() || row.get("job_id").and_then(Value::as_str) == Some(job_id))
@@ -132,7 +137,12 @@ pub fn model_call(id: &str) -> Option<Value> {
 pub fn model_runs(limit: usize, job_id: &str) -> Vec<Value> {
     let mut calls: Vec<Value> = folded_calls()
         .into_iter()
-        .filter(|row| row.get("kind").and_then(Value::as_str).unwrap_or("llm") == "llm")
+        .filter(|row| {
+            matches!(
+                row.get("kind").and_then(Value::as_str).unwrap_or("llm"),
+                "llm" | "gate"
+            )
+        })
         .filter(|row| {
             job_id.is_empty() || row.get("job_id").and_then(Value::as_str) == Some(job_id)
         })
@@ -160,7 +170,11 @@ pub fn model_runs(limit: usize, job_id: &str) -> Vec<Value> {
             stamped.insert(run_id, index);
             index
         };
-        append_call(&mut runs[slot], &call);
+        if call.get("kind").and_then(Value::as_str) == Some("gate") {
+            record_gate(&mut runs[slot], &call);
+        } else {
+            append_call(&mut runs[slot], &call);
+        }
     }
     runs.sort_by(|a, b| {
         stamp_field(b, "started_at")
@@ -403,6 +417,45 @@ fn append_call(run: &mut Value, call: &Value) {
     bump_step(run, call);
 }
 
+/// Gate tool calls fold into their stage: how often the stage checked its
+/// work, how often it was still blocked, and whether the first check passed.
+fn record_gate(run: &mut Value, call: &Value) {
+    let name = call.get("step").and_then(Value::as_str).unwrap_or("");
+    let blocking = call.get("blocking").and_then(Value::as_bool).unwrap_or(false);
+    let mut steps = run
+        .get("steps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let index = match steps
+        .iter()
+        .position(|step| step.get("name").and_then(Value::as_str) == Some(name))
+    {
+        Some(index) => index,
+        None => {
+            steps.push(json!({
+                "name": name,
+                "calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_read_tokens": 0,
+                "duration_ms": 0,
+                "status": "completed",
+                "error": "",
+            }));
+            steps.len() - 1
+        }
+    };
+    let step = &mut steps[index];
+    step["gate_checks"] = json!(step["gate_checks"].as_i64().unwrap_or(0) + 1);
+    step["gate_blocked"] = json!(step["gate_blocked"].as_i64().unwrap_or(0) + i64::from(blocking));
+    if step.get("gate_first_pass").is_none() {
+        step["gate_first_pass"] = json!(!blocking);
+    }
+    step["craft_findings"] = call.get("craft_findings").cloned().unwrap_or(json!(0));
+    run["steps"] = Value::Array(steps);
+}
+
 fn bump_step(run: &mut Value, call: &Value) {
     let name = call.get("step").and_then(Value::as_str).unwrap_or("");
     let mut steps = run
@@ -502,6 +555,32 @@ pub fn clip_text(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gate_rows_fold_into_stage_first_pass() {
+        let mut run = new_run("blueprint_1");
+        append_call(
+            &mut run,
+            &json!({"kind": "llm", "step": "direction_intent", "input_tokens": 100, "status": "completed"}),
+        );
+        for blocking in [true, false] {
+            record_gate(
+                &mut run,
+                &json!({"kind": "gate", "step": "direction_intent", "blocking": blocking, "craft_findings": 2}),
+            );
+        }
+        record_gate(&mut run, &json!({"kind": "gate", "step": "story", "blocking": false}));
+        let steps = run["steps"].as_array().unwrap();
+        let intent = steps.iter().find(|step| step["name"] == "direction_intent").unwrap();
+        assert_eq!(intent["calls"], 1);
+        assert_eq!(intent["gate_checks"], 2);
+        assert_eq!(intent["gate_blocked"], 1);
+        assert_eq!(intent["gate_first_pass"], false);
+        assert_eq!(intent["craft_findings"], 2);
+        let story = steps.iter().find(|step| step["name"] == "story").unwrap();
+        assert_eq!(story["gate_first_pass"], true);
+        assert_eq!(run["call_count"], 1);
+    }
 
     #[test]
     fn later_line_replaces_same_call_id() {

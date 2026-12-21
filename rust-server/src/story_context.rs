@@ -550,6 +550,31 @@ mod tests {
     }
 
     #[test]
+    fn golden_eval_scripts_split_into_their_expected_scenes() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scripts");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).expect("fixture dir") {
+            let path = entry.expect("fixture").path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("txt") {
+                continue;
+            }
+            let script = std::fs::read_to_string(&path).expect("script");
+            let meta: Value = serde_json::from_str(
+                &std::fs::read_to_string(path.with_extension("json")).expect("fixture meta"),
+            )
+            .expect("fixture meta json");
+            let rows = build_scene_index(&script, &[]).expect("scene index");
+            let expected = meta
+                .pointer("/expect/min_scenes")
+                .and_then(Value::as_u64)
+                .unwrap_or(1) as usize;
+            assert!(rows.len() >= expected, "{}: {} scenes", path.display(), rows.len());
+            seen += 1;
+        }
+        assert!(seen >= 3, "expected at least three golden scripts");
+    }
+
+    #[test]
     fn prepare_bootstraps_fresh_episode_and_reuses_unchanged_scene_hashes() {
         struct RestoreWorkspace(Option<std::ffi::OsString>);
         impl Drop for RestoreWorkspace {
