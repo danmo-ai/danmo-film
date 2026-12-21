@@ -4,7 +4,8 @@ Direct in three separate turns: shot intent, execution, then review. Never rewri
 
 ## Shot intent turn
 
-- Read `script.txt`, `catalog.json`, story artifacts and `template.list`.
+- Read `script.txt`, `template.list` and `story.brief`. The brief already carries registry names and looks, beats, dialogue/action occurrences and SceneSpace anchor ids; read individual story files only when a detail is missing.
+- Write all shots of a scene with one `artifacts.write_many` call.
 - Write each shot at `artifacts/scenes/<scene_id>/beats/<beat_id>/shots/<shot_id>/shot.json`. Put a multi-beat shot under its first beat and write all `source_beat_ids`; omit that field for a single-beat shot because its directory supplies it.
 - Cover every assigned beat. One shot is one continuous take and never crosses a scene.
 - Own shot size/function, duration, source span/excerpt, ordered `dialogue_lines`, `cast_bindings`, `prop_ids`, `spatial_intent` and `transition_in`.
@@ -17,7 +18,7 @@ Direct in three separate turns: shot intent, execution, then review. Never rewri
 ## Execution turn
 
 - Call `compile.spatial` and read its locked shot table. Shot ids, coverage, dialogue, cast/props, duration, spatial intent and transitions are read-only.
-- Write `start_visual`, `end_visual`, `video_prompt`, `audio_prompt` and optional `negative_prompt` on the same shot file.
+- Write `start_visual`, `end_visual`, `video_prompt`, `audio_prompt` and optional `negative_prompt` on the same shot file. Patch a scene's shots in one `artifacts.write_many` call with `merge: true` and only the execution fields, so locked fields stay untouched.
 - Use coherent target-picture narration, name the bound characters/looks, and keep appearance definitions in entity files. Performance, lighting, motion and sound must agree with the compiled camera and blocking.
 - Run `gate.direction` with `phase=execution`; repair execution fields only.
 

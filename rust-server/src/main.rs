@@ -3,6 +3,7 @@ mod api;
 mod artifacts;
 mod assets;
 mod authoring;
+mod brief;
 mod catalog;
 mod catalogs;
 mod edits;

@@ -44,6 +44,8 @@ pub fn story_tool_grants() -> Vec<String> {
         "read_file".into(),
         "write".into(),
         "edit".into(),
+        "artifacts.write_many".into(),
+        "story.brief".into(),
         "gate.story".into(),
         "template.list".into(),
         "read_skill".into(),
@@ -55,6 +57,8 @@ pub fn direction_tool_grants() -> Vec<String> {
         "read_file".into(),
         "write".into(),
         "edit".into(),
+        "artifacts.write_many".into(),
+        "story.brief".into(),
         "gate.direction".into(),
         "compile.spatial".into(),
         "template.list".into(),
@@ -132,21 +136,14 @@ impl SkillProvider for FileSkillProvider {
                     "previz.handoff".into(),
                     "previz.render".into(),
                 ],
-                "film-direction" => vec![
-                    "read_file".into(),
-                    "write".into(),
-                    "edit".into(),
-                    "gate.direction".into(),
-                    "compile.spatial".into(),
-                    "template.list".into(),
-                ],
-                _ => vec![
-                    "read_file".into(),
-                    "write".into(),
-                    "edit".into(),
-                    "gate.story".into(),
-                    "template.list".into(),
-                ],
+                "film-direction" => direction_tool_grants()
+                    .into_iter()
+                    .filter(|tool| tool != "read_skill")
+                    .collect(),
+                _ => story_tool_grants()
+                    .into_iter()
+                    .filter(|tool| tool != "read_skill")
+                    .collect(),
             },
         })
         .collect::<Vec<_>>();
@@ -327,6 +324,19 @@ impl ToolHandler for JsonTool {
     ) -> Result<ToolResult, RunError> {
         let content = match self.name {
             "template.list" => read_template_source(&template_source()).map_err(RunError::Tool)?,
+            "artifacts.write_many" => {
+                let result =
+                    crate::brief::write_many(&self.workspace, &arguments).map_err(RunError::Tool)?;
+                serde_json::to_string_pretty(&result)
+                    .map_err(|error| RunError::Tool(error.to_string()))?
+            }
+            "story.brief" => {
+                let mut pipeline =
+                    crate::artifacts::load_workspace(&self.workspace).map_err(RunError::Tool)?;
+                self.apply_source_lock(&mut pipeline);
+                serde_json::to_string(&crate::brief::story_brief(&pipeline))
+                    .map_err(|error| RunError::Tool(error.to_string()))?
+            }
             "gate.story" | "gate.direction" => {
                 let source_path = arguments
                     .get("source_path")
@@ -428,6 +438,39 @@ pub fn build_story_agent(
         &tools,
         "template.list",
         "Return the Film templates",
+        json!({"type":"object","properties":{}}),
+        workspace.clone(),
+        film.clone(),
+    )?;
+    register_json_tool(
+        &tools,
+        "artifacts.write_many",
+        "Write several template JSON files under artifacts/ or entities/ in one call, then report whether the workspace still loads",
+        json!({
+            "type":"object",
+            "properties":{
+                "files":{
+                    "type":"array",
+                    "items":{
+                        "type":"object",
+                        "properties":{
+                            "path":{"type":"string"},
+                            "content":{"type":"object"},
+                            "merge":{"type":"boolean","description":"Patch only the given top-level fields of an existing file"}
+                        },
+                        "required":["path","content"]
+                    }
+                }
+            },
+            "required":["files"]
+        }),
+        workspace.clone(),
+        film.clone(),
+    )?;
+    register_json_tool(
+        &tools,
+        "story.brief",
+        "Return the locked story as one compact table: registry names and looks, per-scene beats, dialogue/action occurrences, SceneSpace anchor ids, and the current shot table",
         json!({"type":"object","properties":{}}),
         workspace.clone(),
         film.clone(),
