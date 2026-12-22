@@ -637,6 +637,7 @@ export interface CharacterMarkIntent {
   posture?: 'stand' | 'sit' | 'lie';
   gaze_ref?: string;
   hand_props?: string[];
+  worn_props?: string[];
 }
 export interface ShotSpatialIntent {
   space_id: string;

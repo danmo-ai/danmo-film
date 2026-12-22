@@ -747,7 +747,7 @@ const propRows = computed<EntityRef[]>(() => {
   const ids = new Set<string>();
   for (const shot of artifactShots.value) {
     for (const mark of shot.spatial_intent?.entry_marks ?? []) {
-      for (const item of mark.hand_props ?? []) {
+      for (const item of [...(mark.hand_props ?? []), ...(mark.worn_props ?? [])]) {
         const id = item.split(':')[0];
         if (id) ids.add(id);
       }
