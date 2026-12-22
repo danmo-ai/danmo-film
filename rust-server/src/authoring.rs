@@ -237,7 +237,7 @@ fn part_task(part: &Part, opening: bool) -> String {
 
 pub(crate) fn direction_execution_goal_scoped(profile: &str) -> String {
     format!(
-        "Write the execution fields of the listed shots. Their structure, camera, blocking and timing are locked and compiled. Director profile: {}.",
+        "Write the execution fields of the listed shots. Their structure, camera, blocking and timing are locked and compiled. Show every action written in a shot's excerpt. Director profile: {}.",
         crate::catalogs::director_profile_prompt(profile),
     )
 }
