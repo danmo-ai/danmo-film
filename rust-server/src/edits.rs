@@ -428,9 +428,7 @@ fn write_entity_voice(path: &std::path::Path, voice_id: &str) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::{
-        create_series, create_series_episode, update_series, workbench_entities,
-    };
+    use crate::library::{create_series, create_series_episode, update_series, workbench_entities};
 
     #[test]
     fn a_bound_voice_is_still_there_when_the_episode_is_read_again() {

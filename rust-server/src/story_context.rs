@@ -556,12 +556,54 @@ pub(crate) fn is_scene_heading(line: &str) -> bool {
         || upper.starts_with("EXT ")
         || line.starts_with("内景")
         || line.starts_with("外景")
-        || (line.starts_with('第') && line.find('场').is_some_and(|index| index <= 12))
+        || is_numbered_heading(line)
+}
+
+/// 第N场 followed by nothing, a separator, or a time or place word, so prose
+/// such as 第二天广场上 or 第一场雨 is not read as a heading.
+fn is_numbered_heading(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix('第').map(str::trim_start) else {
+        return false;
+    };
+    let after = rest.trim_start_matches(|c: char| {
+        c.is_ascii_digit() || "０１２３４５６７８９零一二三四五六七八九十百两 ".contains(c)
+    });
+    let Some(tail) = after.strip_prefix('场') else {
+        return false;
+    };
+    after.len() < rest.len()
+        && tail
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric() || "日夜晨昏清傍黄内外景".contains(c))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_real_headings_count_as_scene_headings() {
+        for line in [
+            "内景 病房 夜",
+            "INT. ROOM - NIGHT",
+            "第一场",
+            "第 12 场 日 内",
+            "第3场：天台",
+            "第二场夜",
+        ] {
+            assert!(is_scene_heading(line), "{line}");
+        }
+        for line in [
+            "清晨，她一个人走到广场",
+            "第二天广场上站满了人",
+            "第一场雨下了整夜",
+            "第场",
+            "他错过了开场",
+        ] {
+            assert!(!is_scene_heading(line), "{line}");
+        }
+    }
 
     #[test]
     fn prefill_writes_occurrences_only_for_rewritten_screenplay_scenes() {

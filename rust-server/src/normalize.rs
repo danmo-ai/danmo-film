@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::{llm, logs};
+use crate::{llm, logs, story_context::is_scene_heading};
 
 const SPLIT_SYSTEM: &str = r#"你是剧本场次划分助手。输入是带行号的剧本或小说原文。只输出严格 JSON：
 {"scenes":[{"heading":"内景 茶室 夜","int_ext":"INT|EXT|I/E","location_text":"茶室","story_time":"夜","synopsis":"本场一句话内容","source_start_line":1,"source_end_line":6,"boundary_evidence":""}],"open_questions":["需要创作者确认的歧义"]}
@@ -62,7 +62,8 @@ pub async fn normalize_script(body: &Value) -> Result<Value, String> {
     }
 
     let lines: Vec<&str> = text.lines().collect();
-    if has_scene_headings(&lines) {
+    // The parser's own test, so a script that skips the split is one it can read.
+    if lines.iter().any(|line| is_scene_heading(line)) {
         return Ok(json!({
             "mode": mode,
             "script_text": text,
@@ -124,21 +125,6 @@ pub async fn normalize_script(body: &Value) -> Result<Value, String> {
         "dialogue_warnings": dialogue_warnings,
         "scene_hints": hints,
     }))
-}
-
-fn has_scene_headings(lines: &[&str]) -> bool {
-    lines.iter().any(|line| {
-        let trimmed = line.trim();
-        let upper = trimmed.to_ascii_uppercase();
-        upper.starts_with("INT")
-            || upper.starts_with("EXT")
-            || trimmed.starts_with("内景")
-            || trimmed.starts_with("外景")
-            || trimmed.contains("场 ")
-            || trimmed.ends_with('场')
-            || trimmed.contains("场.")
-            || trimmed.contains("场、")
-    })
 }
 
 pub fn validate_hints(lines: &[&str], rows: Vec<Value>) -> Result<Vec<Value>, String> {
