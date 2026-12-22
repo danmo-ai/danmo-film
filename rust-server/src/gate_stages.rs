@@ -269,6 +269,7 @@ fn run_direction_gate_phase(
             (start, end, &lines),
             &mut findings,
         );
+        check_speech_fit(pipeline, shot, index, &path, &mut findings);
         check_shot_props(pipeline, shot, index, &path, &mut findings);
         check_shot_cast_and_presence(pipeline, shot, index, &path, &mut findings);
         if execution {
@@ -291,6 +292,7 @@ fn run_direction_gate_phase(
                 }
             }
             check_shot_performance(shot, index, &path, &mut findings);
+            check_shot_atomicity(shot, index, &path, &mut findings);
             if !shot.get("audio_prompt").is_some_and(Value::is_string) {
                 findings.push(finding(
                     &format!("GATE_direction_execution_{index}_audio"),
@@ -304,6 +306,7 @@ fn run_direction_gate_phase(
         }
     }
     check_shot_seams(&shots, &mut findings);
+    check_camera_directives(&shots, &lines, &mut findings);
     for beat in beat_ids {
         if !covered.contains(&beat) {
             findings.push(finding(
@@ -1447,6 +1450,131 @@ fn check_shot_speech(
     }
 }
 
+/// Room a shot may be short of its lines before it cannot be played.
+const SPEECH_FIT_TOLERANCE_SEC: f64 = 0.25;
+
+fn check_speech_fit(
+    pipeline: &Value,
+    shot: &Value,
+    index: usize,
+    path: &str,
+    findings: &mut Vec<GateFinding>,
+) {
+    let rate = crate::speech::pipeline_rate(pipeline);
+    let needed: f64 = crate::speech::spoken_lines(shot)
+        .iter()
+        .filter_map(|line| line.get("text").and_then(Value::as_str))
+        .map(|text| crate::speech::line_seconds(text, rate) + crate::speech::LINE_GAP_SEC)
+        .sum();
+    let duration = num(shot, "duration_sec");
+    if duration > 0.0 && needed > duration + SPEECH_FIT_TOLERANCE_SEC {
+        findings.push(finding(
+            &format!("GATE_direction_speech_fit_{index}"),
+            "budget.speech_fit",
+            &format!("{path}.duration_sec"),
+            &format!(
+                "dialogue needs {needed:.1}s at {rate} characters a second but the shot lasts {duration:.1}s"
+            ),
+            "lengthen the shot to hold its lines, or move whole lines to another shot",
+            "needs_llm",
+        ));
+    }
+}
+
+/// Wording that puts a second camera setup inside one take.
+const INTERNAL_CUTS: &[&str] = &[
+    "随后切",
+    "镜头切",
+    "画面切",
+    "切换至",
+    "切换到",
+    "切至",
+    "交替近景",
+    "近景交替",
+    "正反打交替",
+    "镜头交替",
+    "交替切换",
+];
+
+fn check_shot_atomicity(shot: &Value, index: usize, path: &str, findings: &mut Vec<GateFinding>) {
+    for field in ["video_prompt", "start_visual", "end_visual", "composition"] {
+        let text = shot.get(field).and_then(Value::as_str).unwrap_or("");
+        if let Some(word) = INTERNAL_CUTS.iter().find(|word| text.contains(*word)) {
+            findings.push(finding(
+                &format!("GATE_direction_internal_cut_{index}_{field}"),
+                "continuity.internal_cut",
+                &format!("{path}.{field}"),
+                &format!("one shot describes a cut inside it ({word})"),
+                "describe one continuous camera take; a cut belongs to the next shot",
+                "needs_llm",
+            ));
+        }
+    }
+}
+
+/// A close-up, push-in or flashback the author wrote must be shot that way by a
+/// shot covering that line.
+fn check_camera_directives(shots: &[Value], lines: &[&str], findings: &mut Vec<GateFinding>) {
+    use crate::script_scan::Directive;
+    for (offset, line) in lines.iter().enumerate() {
+        let number = offset as i64 + 1;
+        let covering = shots
+            .iter()
+            .filter(|shot| {
+                let bound = |key: &str| shot.get(key).and_then(Value::as_i64).unwrap_or(0);
+                bound("source_start_line") <= number && number <= bound("source_end_line")
+            })
+            .collect::<Vec<_>>();
+        if covering.is_empty() {
+            continue;
+        }
+        for directive in crate::script_scan::directives(line) {
+            let is = |shot: &Value, key: &str, values: &[&str]| {
+                values.contains(&shot.get(key).and_then(Value::as_str).unwrap_or(""))
+            };
+            let close: &[&str] = &["close", "extreme_close", "insert"];
+            let (field, expected): (&str, &[&str]) = match directive {
+                Directive::CloseUp => ("shot_size", close),
+                Directive::Insert => ("shot_size", &["insert", "extreme_close"]),
+                Directive::PushIn => ("camera_move", &["push_in"]),
+                Directive::PullOut => ("camera_move", &["pull_out"]),
+                Directive::Pan => ("camera_move", &["pan"]),
+                Directive::Track => ("camera_move", &["track", "handheld"]),
+                Directive::HighAngle => ("camera_angle", &["high", "overhead"]),
+                Directive::LowAngle => ("camera_angle", &["low"]),
+                Directive::Flashback => ("transition_in.kind", &["dissolve", "fade"]),
+            };
+            let honored = covering.iter().any(|shot| {
+                if directive == Directive::Flashback {
+                    shot.get("transition_in")
+                        .is_some_and(|seam| is(seam, "kind", expected))
+                } else {
+                    is(shot, field, expected)
+                }
+            });
+            if !honored {
+                findings.push(finding(
+                    &format!(
+                        "GATE_direction_author_camera_{number}_{}",
+                        directive.label()
+                    ),
+                    "author.camera_direction",
+                    "shot_list",
+                    &format!(
+                        "the script asks for {} on line {number} and no shot covering it does that",
+                        directive.label()
+                    ),
+                    &format!(
+                        "a shot covering line {number} sets {field} to {}",
+                        expected.join(" or ")
+                    ),
+                    "needs_llm",
+                ));
+            }
+        }
+    }
+}
+
 /// Performance notes are authored per visible character; a note for someone
 /// outside cast_bindings would put an unbound face into the prompt.
 fn check_shot_performance(shot: &Value, index: usize, path: &str, findings: &mut Vec<GateFinding>) {
@@ -1786,6 +1914,60 @@ mod tests {
             paths,
             ["shot_list[0].performance[1]", "shot_list[0].performance[2]"]
         );
+    }
+
+    #[test]
+    fn lines_must_fit_their_shot_at_the_series_rate() {
+        let shot = json!({"duration_sec": 2, "dialogue_lines": [{"text": "一二三四五六七八九"}]});
+        let fit = |pipeline: Value| {
+            let mut findings = Vec::new();
+            check_speech_fit(&pipeline, &shot, 0, "shot_list[0]", &mut findings);
+            findings
+        };
+        assert!(fit(json!({})).is_empty());
+        let slow = fit(json!({"speech_chars_per_sec": 3}));
+        assert_eq!(slow[0].rule, "budget.speech_fit");
+        assert!(slow[0].blocking && slow[0].problem.contains("3.2s"));
+    }
+
+    #[test]
+    fn author_camera_directions_must_be_shot() {
+        let lines = ["【特写】回执单。", "镜头推近她。", "（闪回）雨夜。"];
+        let shot = |line: i64, size: &str, movement: &str, seam: &str| {
+            json!({"source_start_line": line, "source_end_line": line, "shot_size": size,
+                "camera_move": movement, "transition_in": {"kind": seam}})
+        };
+        let mut findings = Vec::new();
+        check_camera_directives(
+            &[
+                shot(1, "wide", "static", "hard_cut"),
+                shot(2, "medium", "static", "hard_cut"),
+                shot(3, "medium", "static", "hard_cut"),
+            ],
+            &lines,
+            &mut findings,
+        );
+        assert_eq!(findings.len(), 3);
+        findings.clear();
+        check_camera_directives(
+            &[
+                shot(1, "close", "static", "hard_cut"),
+                shot(2, "medium", "push_in", "hard_cut"),
+                shot(3, "medium", "static", "dissolve"),
+            ],
+            &lines,
+            &mut findings,
+        );
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn a_cut_inside_one_take_is_blocked_but_cutting_food_is_not() {
+        let mut findings = Vec::new();
+        let shot = json!({"video_prompt": "他切到手指后抬头", "end_visual": "随后切至她的脸"});
+        check_shot_atomicity(&shot, 0, "shot_list[0]", &mut findings);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].field_path, "shot_list[0].end_visual");
     }
 
     #[test]

@@ -205,6 +205,7 @@ pub fn prepare(
     pipeline["script_id"] = json!(format!("script_{}", &source_hash[..12]));
     pipeline["source_hash"] = json!(source_hash);
     pipeline["target_duration_sec"] = json!(target_duration_sec);
+    pipeline["speech_chars_per_sec"] = json!(crate::speech::configured_rate(episode_id));
     pipeline["scene_index"] = json!(scene_index);
     if !pipeline.get("story_map").is_some_and(Value::is_object) {
         pipeline["story_map"] = json!({});
@@ -267,6 +268,7 @@ pub fn prepare(
         for id in &story_rewrite {
             scenes.remove(*id);
         }
+        prefill_occurrences(&mut scenes, &scene_index, script, &story_rewrite);
         pipeline["scene_artifacts"] = json!(scenes);
         if let Some(spaces) = pipeline
             .get("scene_spaces")
@@ -309,6 +311,38 @@ pub fn prepare(
         changed_scene_ids,
         story_scene_ids,
     })
+}
+
+/// Screenplay scenes start with their verbatim occurrences already written, so
+/// the story turn only adds analysis and never retypes the script.
+fn prefill_occurrences(
+    scenes: &mut serde_json::Map<String, Value>,
+    scene_index: &[Value],
+    script: &str,
+    rewrite: &BTreeSet<&str>,
+) {
+    let lines = script.split('\n').collect::<Vec<_>>();
+    for scene in scene_index {
+        let id = scene["scene_id"].as_str().unwrap_or("");
+        let line = |key: &str| scene[key].as_u64().unwrap_or(0) as usize;
+        let (start, end) = (line("source_start_line"), line("source_end_line"));
+        if !rewrite.contains(id) || start == 0 {
+            continue;
+        }
+        if let Some((dialogue, actions)) = crate::script_scan::occurrences(id, &lines, start, end) {
+            scenes.insert(
+                id.to_string(),
+                json!({"breakdown": {
+                    "scene_id": id,
+                    "heading": scene["heading"],
+                    "source_start_line": start,
+                    "source_end_line": end,
+                    "dialogue_occurrences": dialogue,
+                    "action_occurrences": actions,
+                }}),
+            );
+        }
+    }
 }
 
 fn relocate_scene_lines(pipeline: &mut Value, scene_id: &str, delta: i64) {
@@ -513,7 +547,7 @@ fn scenes_from_headings(lines: &[&str]) -> Vec<Value> {
         .collect()
 }
 
-fn is_scene_heading(line: &str) -> bool {
+pub(crate) fn is_scene_heading(line: &str) -> bool {
     let line = line.trim();
     let upper = line.to_ascii_uppercase();
     upper.starts_with("INT.")
@@ -528,6 +562,21 @@ fn is_scene_heading(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefill_writes_occurrences_only_for_rewritten_screenplay_scenes() {
+        let script = "内景 房间 夜\n甲：你好。\n外景 街道 日\n他低声说：“走。”";
+        let index = build_scene_index(script, &[]).unwrap();
+        let mut scenes = serde_json::Map::new();
+        prefill_occurrences(&mut scenes, &index, script, &["S001", "S002"].into());
+        assert_eq!(scenes.len(), 1);
+        let row = &scenes["S001"]["breakdown"]["dialogue_occurrences"][0];
+        assert_eq!(row["speaker_name"], "甲");
+        assert_eq!(row["source_start_line"], 2);
+        scenes.clear();
+        prefill_occurrences(&mut scenes, &index, script, &["S002"].into());
+        assert!(scenes.is_empty());
+    }
 
     #[test]
     fn prose_without_headings_defaults_to_one_scene() {

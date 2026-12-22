@@ -1438,7 +1438,12 @@ fn check_breakdown(
                     "artifacts/scenes/{{scene_id}}/breakdown.json",
                     &format!("{path}.{owner_key}"),
                     "blocker",
-                    "occurrence character is missing or unregistered",
+                    &match occurrence.get("speaker_name").and_then(Value::as_str) {
+                        Some(name) if owner.is_empty() => format!(
+                            "no character is named {name}; add it to that character's name or aliases"
+                        ),
+                        _ => "occurrence character is missing or unregistered".to_string(),
+                    },
                     "character references hit the registry",
                     "needs_llm",
                     "authored",

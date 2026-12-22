@@ -211,6 +211,17 @@
             <DqOption v-for="opt in scriptParseLlmModelOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
           </DqSelect>
         </DqPrefRow>
+        <DqPrefRow :label="$tt('video.longVideoSpeechRate')">
+          <DqInput
+            :id="ids.speechRate"
+            type="number"
+            size="sm"
+            class="lv-settings-group__control"
+            :model-value="String(speechCharsPerSec ?? '')"
+            placeholder="4.5"
+            @update:model-value="$emit('update:speechCharsPerSec', String($event ?? ''))"
+          />
+        </DqPrefRow>
         <DqPrefRow :label="$tt('video.longVideoOutputSize')">
           <DqSelect
             :id="ids.size"
@@ -299,6 +310,7 @@ const props = withDefaults(
     audioModelOptions?: Array<{ value: string; label: string }>;
     scriptParseLlmModel?: string;
     scriptParseLlmModelOptions?: Array<{ value: string; label: string }>;
+    speechCharsPerSec?: string | number;
     /** Shared read-only previz world bound to the series. */
     worldId?: string;
     worldOptions?: Array<{ value: string; label: string }>;
@@ -332,6 +344,7 @@ defineEmits<{
   (e: 'update:visualStyleId', value: string): void;
   (e: 'update:audioModel', value: string): void;
   (e: 'update:scriptParseLlmModel', value: string): void;
+  (e: 'update:speechCharsPerSec', value: string): void;
   (e: 'update:worldId', value: string): void;
   (e: 'open-episode-settings'): void;
 }>();
@@ -343,6 +356,7 @@ const ids = {
   keyframe: 'lv-settings-keyframe',
   segment: 'lv-settings-segment',
   size: 'lv-settings-size',
+  speechRate: 'lv-settings-speech-rate',
   duration: 'lv-settings-duration',
   style: 'lv-settings-style',
   audio: 'lv-settings-audio',

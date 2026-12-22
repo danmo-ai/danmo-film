@@ -317,7 +317,7 @@ fn preview_one(
         output_size,
         style_anchor,
     );
-    let mut scene_prompt = String::new();
+    let scene_prompt;
     let mut references = Vec::new();
     let (generate_audio, needs_audio_track, pending_reason, output) = match planned {
         Ok((target, plan)) => {

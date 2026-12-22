@@ -48,6 +48,7 @@
           :audio-model="defaultAudioModel"
           :audio-model-options="audioModelOptions"
           :script-parse-llm-model="seriesState.script_parse_llm_model ?? ''"
+          :speech-chars-per-sec="seriesState.speech_chars_per_sec ?? ''"
           :script-parse-llm-model-options="scriptParseLlmModelOptions"
           :world-id="seriesState.world_id ?? ''"
           :world-options="previzWorldOptions"
@@ -61,6 +62,7 @@
           @update:visual-style-id="onVisualStyleId"
           @update:style-anchor="patchSeriesField('style_anchor', $event)"
           @update:script-parse-llm-model="patchSeriesField('script_parse_llm_model', $event)"
+          @update:speech-chars-per-sec="patchSeriesField('speech_chars_per_sec', $event)"
           @update:world-id="patchSeriesField('world_id', $event)"
         />
         </div>

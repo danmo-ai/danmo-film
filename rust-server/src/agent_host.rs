@@ -410,6 +410,7 @@ impl JsonTool {
             "script_id",
             "source_hash",
             "target_duration_sec",
+            "speech_chars_per_sec",
             "scene_index",
         ] {
             if let Some(value) = self.film.source_lock.get(key) {
@@ -459,6 +460,10 @@ impl ToolHandler for JsonTool {
                     .unwrap_or("script.txt");
                 let source_file =
                     resolve_under(&self.workspace, source_path).map_err(RunError::Tool)?;
+                if self.name == "gate_story" {
+                    crate::artifacts::resolve_occurrence_speakers(&self.workspace)
+                        .map_err(RunError::Tool)?;
+                }
                 let pipeline =
                     crate::artifacts::load_workspace(&self.workspace).map_err(RunError::Tool)?;
                 let mut pipeline = pipeline;

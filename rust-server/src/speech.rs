@@ -1,5 +1,7 @@
 use serde_json::Value;
 
+use crate::library::{find_episode, get_series};
+
 /// Comfortable Mandarin delivery speed for short-drama dialogue.
 pub const CHARS_PER_SEC: f64 = 4.5;
 /// Breath before each line.
@@ -23,6 +25,35 @@ pub fn spoken_units(text: &str) -> f64 {
         }
     }
     units
+}
+
+/// Delivery speed set on the series (else the episode) under
+/// `speech_chars_per_sec`.
+pub fn configured_rate(episode_id: &str) -> f64 {
+    let episode = find_episode(episode_id).ok().flatten();
+    let stored = |value: Option<&Value>| rate_value(value?.pointer("/state/speech_chars_per_sec")?);
+    let series = episode
+        .as_ref()
+        .and_then(|file| file.value.get("series_id").and_then(Value::as_str))
+        .and_then(|id| get_series(id).ok().flatten());
+    stored(series.as_ref())
+        .or_else(|| stored(episode.as_ref().map(|file| &file.value)))
+        .unwrap_or(CHARS_PER_SEC)
+}
+
+fn rate_value(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+        .filter(|rate| (2.0..=8.0).contains(rate))
+}
+
+/// The rate a pipeline was prepared with.
+pub fn pipeline_rate(pipeline: &Value) -> f64 {
+    pipeline
+        .get("speech_chars_per_sec")
+        .and_then(rate_value)
+        .unwrap_or(CHARS_PER_SEC)
 }
 
 pub fn line_seconds(text: &str, chars_per_sec: f64) -> f64 {

@@ -27,6 +27,7 @@
 
       <div class="lv-run-confirm__body">
         <div v-if="warning" class="lv-run-confirm__warning" role="alert">{{ warning }}</div>
+        <div v-for="note in packet?.warnings ?? []" :key="note" class="lv-run-confirm__warning" role="alert">{{ note }}</div>
 
         <div v-if="lastError || packet?.lastError" class="lv-run-confirm__error" role="alert">
           <strong>{{ $tt('video.filmRunPreviousError') }}</strong>

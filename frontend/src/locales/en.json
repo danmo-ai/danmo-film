@@ -1220,6 +1220,7 @@
     "longVideoScriptUploadTxt": "Import .txt",
     "longVideoScriptParseParams": "Parse options",
     "longVideoScriptParseLlm": "Parse model",
+    "longVideoSpeechRate": "Dialogue speed (characters per second)",
     "longVideoScriptParseLlmHint": "LLM for structured script parsing; Qwen3.6 27B recommended",
     "longVideoScriptParseParamsChapter": "Chapter mode: duration is derived from parsed shot count",
     "longVideoScriptModeBrief": "Brief",

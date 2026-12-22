@@ -29,6 +29,7 @@ mod previz_render;
 mod production;
 mod repair;
 mod review_rules;
+mod script_scan;
 mod speech;
 mod story_context;
 mod templates;

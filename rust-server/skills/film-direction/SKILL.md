@@ -14,6 +14,8 @@ Direct in three separate turns: shot intent, execution, then review. Never rewri
 - `kind` is explicit: `dialogue` has a registry `speaker_id`; `voiceover` has no `speaker_id`. Spoken text is verbatim inside the shot source span; `excerpt` is trace only.
 - Select existing SceneSpace anchors. Bind every visible cast member to a look and give them entry/exit character marks. Pixel continuity needs written motivation.
 - Do not write visual/audio execution prompts in this pass.
+- A shot must be long enough to speak its lines (4.5 Chinese characters a second unless the series sets another rate, plus 0.2s per line). Lengthen the shot or move whole lines; never shorten the text.
+- When the script writes a camera direction (特写, 插入镜头, 推镜, 拉镜, 摇镜, 跟拍, 俯拍, 仰拍, 闪回), a shot covering that line must do it. A flashback enters with a `dissolve` or `fade`.
 - Every story dialogue occurrence is spoken in exactly one shot. Episode duration, shot count and hook/turn pacing are checked here because these fields lock after this turn.
 - Run `compile_spatial`, then `gate_direction` with `phase=intent`; repair blockers inside the turn.
 

@@ -32,6 +32,7 @@ const INDEX_KEYS: &[&str] = &[
     "source_hash",
     "locale",
     "target_duration_sec",
+    "speech_chars_per_sec",
     "title",
     "scene_index",
     "shot_order",
@@ -358,6 +359,75 @@ pub fn load_workspace(root: &Path) -> Result<Value, String> {
         return Ok(index);
     }
     Err("session workspace has no pipeline.json or artifact files".into())
+}
+
+/// Fills `speaker_id` on occurrences read from the script, matching the
+/// written name against one character's name or aliases.
+pub fn resolve_occurrence_speakers(root: &Path) -> Result<(), String> {
+    let mut names: std::collections::BTreeMap<String, Option<String>> = Default::default();
+    for entry in fs::read_dir(root.join("entities/characters"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let character = read_json(&entry.path())?;
+        let Some(id) = character.get("character_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let aliases = character
+            .get("aliases")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        for name in character.get("name").into_iter().chain(aliases) {
+            let Some(name) = name.as_str().map(str::trim).filter(|name| !name.is_empty()) else {
+                continue;
+            };
+            let slot = names
+                .entry(name.to_string())
+                .or_insert_with(|| Some(id.to_string()));
+            if slot.as_deref() != Some(id) {
+                *slot = None;
+            }
+        }
+    }
+    for entry in fs::read_dir(root.join("artifacts/scenes"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path().join("breakdown.json");
+        if !path.exists() {
+            continue;
+        }
+        let mut breakdown = read_json(&path)?;
+        let Some(rows) = breakdown
+            .get_mut("dialogue_occurrences")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        let mut changed = false;
+        for row in rows {
+            let empty = row
+                .get("speaker_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .is_empty();
+            let found = row
+                .get("speaker_name")
+                .and_then(Value::as_str)
+                .and_then(|name| names.get(name)?.clone());
+            if let (true, Some(id)) = (empty, found) {
+                row["speaker_id"] = json!(id);
+                changed = true;
+            }
+        }
+        if changed {
+            write_json(&path, &breakdown)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn write_workspace(root: &Path, pipeline: &Value) -> Result<(), String> {
@@ -1651,6 +1721,7 @@ fn occurrence_document(row: &Value) -> Value {
         row,
         &[
             "occurrence_id",
+            "speaker_name",
             "speaker_id",
             "text",
             "source_start_line",
@@ -2225,6 +2296,38 @@ fn row_id(row: &Value, keys: &[&str]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn script_speakers_resolve_to_one_character_by_name_or_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for (id, name, aliases) in [
+            ("chr_zhou", "周敏", json!(["小周"])),
+            ("chr_a", "护士", json!([])),
+            ("chr_b", "护士", json!([])),
+        ] {
+            write_json(
+                &root.join(format!("entities/characters/{id}.json")),
+                &json!({"character_id": id, "name": name, "aliases": aliases}),
+            )
+            .unwrap();
+        }
+        let path = root.join("artifacts/scenes/S001/breakdown.json");
+        write_json(
+            &path,
+            &json!({"dialogue_occurrences": [
+                {"speaker_name": "小周", "speaker_id": ""},
+                {"speaker_name": "护士", "speaker_id": ""},
+                {"speaker_name": "周敏", "speaker_id": "chr_kept"},
+            ]}),
+        )
+        .unwrap();
+        resolve_occurrence_speakers(root).unwrap();
+        let rows = read_json(&path).unwrap()["dialogue_occurrences"].clone();
+        assert_eq!(rows[0]["speaker_id"], "chr_zhou");
+        assert_eq!(rows[1]["speaker_id"], "");
+        assert_eq!(rows[2]["speaker_id"], "chr_kept");
+    }
 
     #[test]
     fn split_and_assemble_round_trip_keeps_shot_and_scene_files() {

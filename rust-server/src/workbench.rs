@@ -75,6 +75,8 @@ pub fn process_preview(body: &Value) -> Result<Value, String> {
             })
         })
         .collect();
+    let rate = crate::speech::configured_rate(&episode_id);
+    let estimate = crate::script_scan::estimate(&script, rate);
     let excerpt: String = script.chars().take(240).collect();
     Ok(json!({
         "contractVersion": "film-run-preview-v3",
@@ -82,6 +84,14 @@ pub fn process_preview(body: &Value) -> Result<Value, String> {
         "sourceHash": crate::library::sha256_hex(script.as_bytes()),
         "model": model,
         "episodeId": episode_id,
+        "estimate": {
+            "totalSec": estimate.total().round(),
+            "dialogueSec": estimate.dialogue_sec.round(),
+            "actionSec": estimate.action_sec.round(),
+            "targetSec": target,
+            "charsPerSec": rate,
+        },
+        "warnings": duration_warning(estimate.total(), target, rate),
         "script": {
             "chars": script.chars().count(),
             "excerpt": excerpt,
@@ -108,6 +118,23 @@ pub fn process_preview(body: &Value) -> Result<Value, String> {
             "noAutoCommit": true,
         },
     }))
+}
+
+/// Said before any model call when the script and the target clearly disagree.
+fn duration_warning(estimated: f64, target: f64, rate: f64) -> Vec<String> {
+    let gap = (estimated - target) / target.max(1.0);
+    if gap.abs() <= 0.15 {
+        return Vec::new();
+    }
+    let (direction, advice) = if gap > 0.0 {
+        ("长", "提高目标时长、删减剧本或拆成两集")
+    } else {
+        ("短", "降低目标时长或补充剧情")
+    };
+    vec![format!(
+        "按对白每秒 {rate} 字、动作每个 2.5 秒估算，剧本约 {estimated:.0} 秒，比目标 {target:.0} 秒{direction} {:.0}%。建议{advice}。",
+        gap.abs() * 100.0
+    )]
 }
 
 fn blueprint_turns(episode_id: &str, instruction: &str, target: f64, profile: &str) -> Vec<Value> {

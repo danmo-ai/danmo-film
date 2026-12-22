@@ -1221,6 +1221,7 @@
     "longVideoScriptUploadTxt": "导入 .txt",
     "longVideoScriptParseParams": "解析参数",
     "longVideoScriptParseLlm": "解析模型",
+    "longVideoSpeechRate": "台词语速（字/秒）",
     "longVideoScriptParseLlmHint": "用于剧本结构化解析的大语言模型；推荐 Qwen3.6 27B",
     "longVideoScriptParseParamsChapter": "章节模式：时长由解析出的分镜镜数自动推算",
     "longVideoScriptModeBrief": "短梗概",

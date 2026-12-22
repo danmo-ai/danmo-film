@@ -67,6 +67,7 @@ scaffold:
   cast_present: []
   dialogue_occurrences:
     - occurrence_id: "{{occurrence_id}}"
+      speaker_name: "{{optional}}"
       speaker_id: "{{chr_id}}"
       text: "{{verbatim_dialogue}}"
       source_start_line: "{{source_start_line}}"

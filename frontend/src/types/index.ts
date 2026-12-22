@@ -1355,6 +1355,8 @@ export interface ScriptRunPreview {
   model?: string;
   episodeId?: string;
   script?: { chars: number; excerpt: string };
+  /** Said before any model call, e.g. the script misses the target duration. */
+  warnings?: string[];
   turns?: ScriptRunPreviewTurn[];
   blocks: ScriptRunPreviewBlock[];
   systemPrompts?: ScriptRunPreviewBlock[];
@@ -1513,6 +1515,8 @@ export interface LongVideoSeriesState {
   /** Fixed visual style preset selected for the series. */
   visual_style_id?: string;
   script_parse_llm_model?: string;
+  /** Delivery speed used to time dialogue; empty means 4.5 characters a second. */
+  speech_chars_per_sec?: string;
   /** Lightweight asset pointer list for reference reuse (no embedded bodies). */
   reference_asset_ids?: string[];
   /** @deprecated legacy roster — removed with the old production UI. */
