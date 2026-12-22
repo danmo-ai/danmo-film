@@ -322,7 +322,11 @@ fn preview_one(
         .pointer("/state/duration_sec")
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
-    let previz = previz_prompt(pipe, &shot_ids, duration, output_size);
+    let (previz, previz_error) =
+        match crate::previz_prompt::build(pipe, &shot_ids, duration, output_size) {
+            Ok(text) => (text, String::new()),
+            Err(error) => (String::new(), error),
+        };
     let shot_specs = shot_specs(pipe, &shot_ids);
     let (shots, packages, mut warnings) = group_artifacts(pipe, &shot_ids);
     let guide = record
@@ -398,6 +402,7 @@ fn preview_one(
         "scene_prompt": scene_prompt,
         "references": references,
         "previz_prompt": previz,
+        "previz_error": previz_error,
         "generate_audio": generate_audio,
         "needs_audio_track": needs_audio_track,
         "pending_reason": pending_reason,
@@ -517,37 +522,6 @@ fn group_artifacts(pipe: &Value, shot_ids: &[Value]) -> (Vec<Value>, Vec<Value>,
         }
     }
     (shots, packages, warnings)
-}
-
-fn previz_prompt(pipe: &Value, shot_ids: &[Value], duration: f64, output_size: &str) -> String {
-    if shot_ids.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from(
-        "你是一名专业 3D 预演师。请根据以下锁定数据制作一段白模预演。\n只做空间体块、人物粗模、站位、朝向、视线、动作节拍、机位与运镜。\n",
-    );
-    out.push_str(&format!(
-        "- 一个连续镜头，总时长 {:.3} 秒，24 fps。\n",
-        duration
-    ));
-    if !output_size.is_empty() {
-        out.push_str(&format!("- 输出分辨率：{output_size}。\n"));
-    }
-    out.push_str("- 米制 Z-up；sensor_fit=HORIZONTAL；kind=wall 做成地板加柱的剖切墙。\n");
-    out.push_str("- 人物替身直立，身高约 1.75 米；wide 镜头必须框住全部出场人物头部。\n");
-    out.push_str("- 严格一个连续机位，不要切镜、不要越轴。\n");
-    for shot_id in shot_ids {
-        let Some(id) = shot_id.as_str() else { continue };
-        let Some(shot) = shot_by_id(pipe, id) else {
-            continue;
-        };
-        out.push_str(&format!("\n## {id}\n"));
-        if let Some(spatial) = shot.get("spatial") {
-            out.push_str(&serde_json::to_string_pretty(spatial).unwrap_or_default());
-            out.push('\n');
-        }
-    }
-    out
 }
 
 fn shot_specs(pipe: &Value, shot_ids: &[Value]) -> Vec<Value> {

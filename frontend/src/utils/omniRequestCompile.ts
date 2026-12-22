@@ -393,6 +393,7 @@ export interface MediaGroupPreview {
   status?: string;
   scene_prompt: string;
   previz_prompt: string;
+  previz_error?: string;
   generate_audio: boolean;
   needs_audio_track: boolean;
   shot_specs: OmniShotSpec[];
@@ -410,6 +411,7 @@ export interface MediaGroupPreview {
   max_attempts?: number | null;
   request?: { requested_duration_sec?: number | null; first_frame_asset_id?: string | null } | null;
   guide_video_asset_ref?: string;
+  guide_video_stale?: boolean;
   spatial_control_level?: 'L0' | 'L1' | 'L2' | 'L3';
   warnings?: string[];
 }

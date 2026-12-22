@@ -314,7 +314,7 @@
           class="lv-prompt-copy"
           size="sm"
           type="text"
-          :disabled="activePromptTab === 'previz' && previzHandoffLoading"
+          :disabled="!activePromptText"
           @click="copyPrompt"
         >{{ copiedPrompt ? (zh ? '已复制' : 'Copied') : (zh ? '复制' : 'Copy') }}</DqButton>
       </div>
@@ -322,12 +322,12 @@
         {{ activePromptTab === 'video'
           ? (zh ? '视频模型实际收到的文本提示词。' : 'The text prompt sent to the video model.')
           : (zh
-            ? '本组白模说明。点击「生成白模」后由 Film 提交内嵌 film-previz。'
-            : 'Blockout notes for this group. Render blockout submits the embedded film-previz skill.') }}
+            ? '复制给外部 3D 工具使用。页面上的「生成白模」直接按空间数据渲染。'
+            : 'For an external 3D tool. Render blockout works from the spatial data directly.') }}
       </p>
-      <p v-if="activePromptTab === 'previz' && previzHandoffLoading" class="lv-prompt-hint">{{ zh ? '正在读取只读交接路径…' : 'Loading read-only handoff paths…' }}</p>
-      <p v-if="activePromptTab === 'previz' && previzHandoffError" class="lv-shot-group-preview__error">{{ previzHandoffError }}</p>
+      <p v-if="activePromptTab === 'previz' && preview.previz_error" class="lv-shot-group-preview__error">{{ preview.previz_error }}</p>
       <pre
+        v-if="activePromptText"
         id="lv-final-prompt"
         class="lv-final-prompt"
         role="tabpanel"
@@ -344,7 +344,7 @@ import { api } from '@/utils/api';
 import { confirm, toast } from '@/utils/feedback';
 import LongVideoShotExecutionForm from './LongVideoShotExecutionForm.vue';
 import LongVideoArtifactFields from './LongVideoArtifactFields.vue';
-import type { GroupMediaBoard, MediaGroupPreview, PrevizHandoff, PrevizHandoffGroup } from '@/utils/omniRequestCompile';
+import type { GroupMediaBoard, MediaGroupPreview } from '@/utils/omniRequestCompile';
 import type { LongVideoCharacter, LongVideoProp, LongVideoScene, LongVideoShotState, MediaReviewResult, ScriptShotListItem } from '@/types';
 import { identityFrontAssetId } from '@/utils/longVideoEpisode';
 
@@ -406,99 +406,26 @@ const guideInput = ref<HTMLInputElement | null>(null);
 const guideAssetId = ref(props.preview?.guide_video_asset_ref ?? '');
 const guideBusy = ref(false);
 const guideError = ref('');
-// The handoff flags a clip rendered from another cut; bind/unbind stays manual.
-const guideStale = computed(() => {
-  const group = previzHandoff.value?.groups?.find((g) => g.group_id === props.preview?.group_id);
-  return group?.guide_video_stale === true;
-});
+// The server flags a clip rendered from another cut; bind/unbind stays manual.
+const guideStale = computed(() => props.preview?.guide_video_stale === true);
 const activePromptTab = ref<'video' | 'previz'>('video');
-const previzHandoff = ref<PrevizHandoff | null>(null);
-const previzHandoffLoading = ref(false);
-const previzHandoffError = ref('');
-let previzHandoffRequest = 0;
-const previzHandoffGroup = computed(() =>
-  previzHandoff.value?.groups.find((group) => group.group_id === props.preview?.group_id),
-);
-const previzAgentBrief = computed(() => {
-  const prompt = props.preview?.previz_prompt ?? '';
-  const handoff = previzHandoff.value;
-  const group = previzHandoffGroup.value;
-  if (!handoff || !group) return prompt;
-  const relativeDir = `shots/${group.group_id}`;
-  const lines = [
-    prompt.trim(),
-    '',
-    zh.value ? '## 白模预演' : '## White-model previz',
-    '- skill: film-previz',
-    `- handoff: ${handoff.contract_version}`,
-    `- episode_id: ${handoff.episode_id}`,
-    `- group_id: ${group.group_id}`,
-    `- output: ${handoff.output_size || (zh.value ? '按分镜画幅' : 'storyboard aspect')} @ ${handoff.fps}fps, ${group.duration_frames} frames`,
-  ];
-  lines.push(handoff.world ? `- world_id: ${handoff.world.world_id}` : '- world: none (build from SceneSpace)');
-  lines.push(
-    `- previz_dir: ${handoff.previz_dir}`,
-    `- shot_config: ${relativeDir}/shot_config.json`,
-    `- output_video: ${relativeDir}/${group.group_id}.mp4`,
-    '',
-    zh.value
-      ? '点击「生成白模」后，Film 提交内嵌 film-previz。prepare、渲染、复核和绑定由 Film 完成。'
-      : 'Render blockout submits the embedded film-previz skill. Film prepares, renders, rechecks, and binds the guide.',
-  );
-  return lines.join('\n');
-});
 const activePromptText = computed(() =>
-  activePromptTab.value === 'previz'
-    ? previzAgentBrief.value
-    : (props.preview?.scene_prompt ?? ''),
+  (activePromptTab.value === 'previz' ? props.preview?.previz_prompt : props.preview?.scene_prompt) ?? '',
 );
 
 function selectPromptTab(tab: 'video' | 'previz') {
   activePromptTab.value = tab;
   copiedPrompt.value = false;
-  if (tab === 'previz') void loadPrevizHandoff();
 }
 
-async function loadPrevizHandoff(): Promise<PrevizHandoffGroup | undefined> {
-  if (!props.episodeId || !props.preview?.group_id) return undefined;
-  if (previzHandoffGroup.value) return previzHandoffGroup.value;
-  const request = ++previzHandoffRequest;
-  const groupID = props.preview.group_id;
-  previzHandoffLoading.value = true;
-  previzHandoffError.value = '';
-  try {
-    const handoff = await api.production.previzHandoff(props.episodeId, {
-      model_profile: props.modelRef || undefined,
-      output_size: props.outputSize || undefined,
-    });
-    if (request !== previzHandoffRequest || groupID !== props.preview?.group_id) return undefined;
-    previzHandoff.value = handoff;
-    const group = handoff.groups.find((item) => item.group_id === groupID);
-    if (!group) {
-      previzHandoffError.value = zh.value ? '交接包中找不到当前镜头组' : 'The current shot group is missing from the handoff';
-    }
-    return group;
-  } catch (error) {
-    if (request === previzHandoffRequest) {
-      previzHandoffError.value = error instanceof Error ? error.message : String(error);
-    }
-    return undefined;
-  } finally {
-    if (request === previzHandoffRequest) previzHandoffLoading.value = false;
-  }
-}
 // A preview component is reused while the operator moves between groups. Never
 // show the previous group's bound blockout on the newly selected group.
 watch(
   () => [props.preview?.group_id, props.preview?.guide_video_asset_ref, props.modelRef, props.outputSize],
   () => {
-    previzHandoffRequest += 1;
     guideAssetId.value = props.preview?.guide_video_asset_ref ?? '';
     guideError.value = '';
     activePromptTab.value = 'video';
-    previzHandoff.value = null;
-    previzHandoffLoading.value = false;
-    previzHandoffError.value = '';
     copiedPrompt.value = false;
   },
 );
@@ -537,18 +464,22 @@ async function onGuideSelected(event: Event) {
   guideBusy.value = true;
   guideError.value = '';
   try {
-    const handoffGroup = await loadPrevizHandoff();
-    if (!handoffGroup) {
-      throw new Error(previzHandoffError.value || (zh.value ? '无法读取当前镜头组的白模交接信息' : 'Cannot read the previz handoff for this group'));
+    const groupID = props.preview.group_id;
+    const handoff = await api.production.previzHandoff(props.episodeId, {
+      model_profile: props.modelRef || undefined,
+      output_size: props.outputSize || undefined,
+    });
+    if (!handoff.groups.some((group) => group.group_id === groupID)) {
+      throw new Error(zh.value ? '交接包中找不到当前镜头组' : 'The current shot group is missing from the handoff');
     }
     const uploaded = (await api.gen.uploadAsset(file, {
-      previz_world_id: previzHandoff.value?.world?.world_id ?? '',
+      previz_world_id: handoff.world?.world_id ?? '',
       previz_cut_count: 1,
-      shot_group_id: handoffGroup.group_id,
+      shot_group_id: groupID,
     })) as { id?: string; asset_id?: string };
     const assetId = uploaded.id ?? uploaded.asset_id;
     if (!assetId) throw new Error(zh.value ? '上传未返回资产 ID' : 'Upload returned no asset id');
-    await api.production.bindGroupGuideVideo(props.episodeId, props.preview.group_id, assetId);
+    await api.production.bindGroupGuideVideo(props.episodeId, groupID, assetId);
     guideAssetId.value = assetId;
     toast.success(zh ? '参考视频已绑定为本组引导' : 'Guide video bound to this group');
   } catch (e) {
