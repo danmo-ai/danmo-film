@@ -122,6 +122,13 @@ fn support_under(space: &Value, position: [f64; 2]) -> Option<&Value> {
         .max_by(|left, right| top(left).total_cmp(&top(right)))
 }
 
+/// Whether a point is within the entity's volume.
+pub fn contains(entity: &Value, at: [f64; 3]) -> bool {
+    covers(entity, [at[0], at[1]])
+        && at[2] >= number(&entity["position"], "z")
+        && at[2] <= top(entity)
+}
+
 /// Whether a ground point is inside the entity's footprint, rotation included.
 fn covers(entity: &Value, position: [f64; 2]) -> bool {
     let center = plane(&entity["position"]);

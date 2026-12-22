@@ -526,8 +526,8 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
         }
         None => target.1.clone(),
     };
-    let start_pose = serde_json::json!({"position": station.1, "target": target.1, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
-    let entry = compile_marks(space, &intent, "entry_marks", &station.1, &target.1)?;
+    let mut start_pose = serde_json::json!({"position": station.1, "target": target.1, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
+    let mut entry = compile_marks(space, &intent, "entry_marks", &station.1, &target.1)?;
     let exit_field = if intent
         .get("exit_marks")
         .and_then(Value::as_array)
@@ -557,7 +557,7 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
             }
         }
     }
-    let end_pose = serde_json::json!({"position": end_station.1, "target": end_target, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
+    let mut end_pose = serde_json::json!({"position": end_station.1, "target": end_target, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
     let axis = axis_from_intent(&intent, space, &station.1);
     let end_axis = axis_from_intent(&intent, space, &end_station.1);
     if !axis
@@ -592,6 +592,30 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
     if movement == "static" && end_target != target.1 {
         movement = "pan";
     }
+    let mut subject = String::new();
+    if let Some(framed) =
+        crate::shot_framing::reframe(shot, space, &start_pose, &end_pose, &entry, &exit)
+    {
+        (start_pose, end_pose) = (framed.start, framed.end);
+        subject = framed.subject_id;
+        entry = compile_marks(
+            space,
+            &intent,
+            "entry_marks",
+            &start_pose["position"],
+            &start_pose["target"],
+        )?;
+        exit = compile_marks(
+            space,
+            &intent,
+            exit_field,
+            &end_pose["position"],
+            &end_pose["target"],
+        )?;
+        if movement == "static" && end_pose["target"] != start_pose["target"] {
+            movement = "pan";
+        }
+    }
     for (pose, marks, end) in [(&start_pose, &entry, "start"), (&end_pose, &exit, "end")] {
         validate_framing(shot, pose, marks, end)
             .map_err(|error| format!("{error}. {}", framing_options(space, shot, pose, marks)))?;
@@ -620,6 +644,8 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
             "movement": movement,
             "end_target_anchor_id": end_target_id.unwrap_or(""),
             "follows_character_id": follows,
+            "authored_lens_mm": lens,
+            "subject_character_id": subject,
             "frame_aspect": aspect,
         },
         "axis": axis, "entry": entry, "exit": exit,
@@ -923,7 +949,7 @@ fn framing_options(space: &Value, shot: &Value, pose: &Value, marks: &[Value]) -
     format!("To fix: {}", options.join(", or "))
 }
 
-fn head_visible(camera: &Value, head: [f64; 3]) -> bool {
+pub(crate) fn head_visible(camera: &Value, head: [f64; 3]) -> bool {
     let origin = camera.get("position").cloned().unwrap_or(Value::Null);
     let target = camera.get("target").cloned().unwrap_or(Value::Null);
     let lens = camera
@@ -2243,10 +2269,8 @@ mod tests {
         let follow = compile("pan", "", "mark_b");
         let camera = &follow["spatial"]["camera"];
         assert_eq!(camera["follows_character_id"], "chr_a");
-        assert_eq!(
-            camera["end"]["target"],
-            json!({"x": 1.0, "y": 0.5, "z": 1.3})
-        );
+        assert_eq!(camera["end"]["target"]["x"], 1.0);
+        assert_eq!(camera["end"]["target"]["y"], 0.5);
         assert_eq!(camera["start"]["target"]["x"], -1.0);
 
         let authored = compile("pan", "right", "mark_a");

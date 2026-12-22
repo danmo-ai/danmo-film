@@ -33,6 +33,7 @@ mod repair;
 mod review_rules;
 mod script_scan;
 mod settle;
+mod shot_framing;
 mod shot_prose;
 mod speech;
 mod stage_calls;
