@@ -26,7 +26,7 @@ Direct in two calls, shot intent then execution, with an optional review. Never 
 - Write `start_visual`, `end_visual`, `video_prompt`, `audio_prompt`, optional `negative_prompt`, `composition` and `performance` for every requested shot. `performance` is for bound cast only: a visible action the actor can play, the emotion it shows, and the beat subtext underneath it.
 - Use coherent target-picture narration and keep appearance definitions in entity files. Performance, lighting, motion and sound must agree with the compiled camera and blocking.
 - Prose goes to the video model as written: call characters, looks and props by their Chinese names, never by an id.
-- Who is on the left or right of the frame is computed. Say 左/右 about a character only as that shot's `screen_positions` states it; never derive it from coordinates.
+- Who is on the left or right of the frame is computed. Say 左/右 about a character only as that shot's `screen_positions` states it; never derive it from coordinates, and never place a character by a side of the furniture or room (no 桌左, 餐桌右侧): write 桌边 or 桌对面.
 - `negative_prompt` is a comma-separated list of what must not appear (e.g. `画面文字，水印`). The field already negates, so never write 不要, 避免 or 禁止 in it.
 
 ## Review
