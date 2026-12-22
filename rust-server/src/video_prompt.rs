@@ -43,6 +43,8 @@ impl Dialect {
 pub enum RefKind {
     /// Tail frame of the previous shot.
     Frame,
+    /// Approved still of the first shot in a group of shots.
+    Still,
     Scene,
     Character,
     Prop,
@@ -53,7 +55,7 @@ impl RefKind {
     /// Lower keeps longer when the model caps reference images.
     fn keep_rank(self) -> u8 {
         match self {
-            Self::Frame => 0,
+            Self::Frame | Self::Still => 0,
             Self::Character => 1,
             Self::Scene => 2,
             Self::Prop => 3,
@@ -63,7 +65,7 @@ impl RefKind {
 
     fn send_rank(self, dialect: Dialect) -> u8 {
         match self {
-            Self::Frame => 0,
+            Self::Frame | Self::Still => 0,
             // Make's multi-subject reference LoRA expects the background last.
             Self::Scene if dialect == Dialect::Make => 5,
             Self::Scene => 1,
@@ -89,7 +91,7 @@ impl Reference {
         let role = match self.kind {
             RefKind::Scene => "location",
             RefKind::Character => "look",
-            RefKind::Frame | RefKind::Prop | RefKind::Extra => "entity",
+            RefKind::Frame | RefKind::Still | RefKind::Prop | RefKind::Extra => "entity",
         };
         json!({
             "asset_ref": self.asset_id,
@@ -134,6 +136,9 @@ fn reference_lines(refs: &[Reference], dialect: Dialect) -> Vec<String> {
             let label = &row.label;
             match row.kind {
                 RefKind::Frame => format!("{tag}：上一镜的结尾画面，本镜从这个画面接续。"),
+                RefKind::Still => {
+                    format!("{tag}：镜头 1 开场的构图参考，之后的镜头按各自描述取景。")
+                }
                 RefKind::Scene => format!(
                     "{tag}：场景“{label}”，只决定空间结构、陈设和光线基调，不要照搬图里的人物。"
                 ),
@@ -564,16 +569,34 @@ fn shot_blocks(pipe: &Value, shot_ids: &[Value], dialect: Dialect) -> String {
         if shot.is_none() && package.is_none() {
             continue;
         }
-        blocks.push(shot_block(shot, package, pipe, dialect));
+        let seconds = shot.map(crate::grouping::duration).unwrap_or(0.0);
+        let several = shot_ids.len() > 1;
+        blocks.push((seconds, shot_block(shot, package, pipe, dialect, several)));
     }
-    if blocks.len() > 1 {
-        blocks = blocks
-            .into_iter()
-            .enumerate()
-            .map(|(index, block)| format!("第 {} 段\n{block}", index + 1))
-            .collect();
+    if blocks.len() < 2 {
+        return blocks.into_iter().map(|(_, block)| block).collect();
     }
-    blocks.join("\n\n")
+    let mut start = 0.0;
+    let timed = blocks
+        .iter()
+        .enumerate()
+        .map(|(index, (seconds, block))| {
+            let end = start + seconds;
+            let head = format!("镜头 {}（{}–{} 秒）", index + 1, clock(start), clock(end));
+            start = end;
+            format!("{head}\n{block}")
+        })
+        .collect::<Vec<_>>();
+    format!(
+        "本片由 {} 个镜头硬切组成，总长 {} 秒，按下面的时间顺序切换。各镜头之间场景、光线、角色长相和服装保持一致；不要叠化，不要增删镜头。\n\n{}",
+        timed.len(),
+        clock(start),
+        timed.join("\n\n")
+    )
+}
+
+fn clock(seconds: f64) -> f64 {
+    (seconds * 10.0).round() / 10.0
 }
 
 fn shot_block(
@@ -581,11 +604,17 @@ fn shot_block(
     package: Option<&Value>,
     pipe: &Value,
     dialect: Dialect,
+    several: bool,
 ) -> String {
     let mut lines = Vec::new();
     if let Some(shot) = shot {
         if let Some(duration) = shot.get("duration_sec").and_then(Value::as_f64) {
-            lines.push(format!("时长：{duration} 秒，一个连续镜头，不切镜。"));
+            let within = if several {
+                "本镜内不切镜"
+            } else {
+                "一个连续镜头，不切镜"
+            };
+            lines.push(format!("时长：{duration} 秒，{within}。"));
         }
         push_fact(&mut lines, "镜头", camera_language(shot, true));
         push_fact(&mut lines, "构图", text_field(shot, "composition"));
@@ -1154,6 +1183,17 @@ mod tests {
             portrait: false,
             first_frame: false,
         })
+    }
+
+    #[test]
+    fn a_group_of_shots_is_one_prompt_with_timed_cuts() {
+        let prompt = compiled(Dialect::Seedance, &["S001_SH01", "S001_SH02"], true).prompt;
+        assert!(prompt.contains("本片由 2 个镜头硬切组成，总长 12 秒"));
+        assert!(prompt.contains("镜头 1（0–9 秒）"));
+        assert!(prompt.contains("镜头 2（9–12 秒）"));
+        assert_eq!(prompt.matches("场景锁定：").count(), 1);
+        assert_eq!(prompt.matches("角色锁定：").count(), 1);
+        assert!(!prompt.contains("一个连续镜头"));
     }
 
     #[test]

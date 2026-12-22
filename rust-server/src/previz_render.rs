@@ -3,7 +3,10 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{
+        mpsc::{self, RecvTimeoutError},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -19,7 +22,7 @@ pub fn render_group(
     handoff: &Value,
     group_id: &str,
     progress: impl Fn(f64),
-    cancelled: impl Fn() -> bool + Send + 'static,
+    cancelled: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<Value, String> {
     let group = handoff
         .get("groups")
@@ -53,33 +56,67 @@ pub fn render_group(
     let _ = std::fs::remove_file(&projection_path);
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/previz_blender.py");
     let blender = blender_bin()?;
-    let mut command = blender_command(&blender)?;
-    command
-        .args(["--background", "--python-exit-code", "1", "--python"])
-        .arg(&script)
-        .arg("--")
-        .arg(&shot_config)
-        .arg(group_id)
-        .current_dir(&workdir);
-    let log_path = workdir.join("blender.log");
-    let mut reason = String::new();
-    // Software GL renders a 720x1280 frame in well under a second; this is the
-    // point where a render is stuck, not slow.
-    let limit = Duration::from_secs(180 + 4 * expected.max(0) as u64);
-    let status = run_watched(command, &log_path, limit, cancelled, |line| {
-        if let Some(frame) = line.strip_prefix("PREVIZ_FRAME ") {
-            if let Ok(frame) = frame.trim().parse::<i64>() {
-                progress(frame as f64 / expected.max(1) as f64);
+    let cancelled = Arc::new(cancelled);
+    let render = Render {
+        blender: &blender,
+        script: &script,
+        shot_config: &shot_config,
+        group_id,
+        workdir: &workdir,
+    };
+    let segments = group
+        .get("segments")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut projections = Vec::new();
+    if segments.len() > 1 {
+        let parts = workdir.join("segments");
+        let _ = std::fs::remove_dir_all(&parts);
+        let mut done = 0;
+        for (index, segment) in segments.iter().enumerate() {
+            let count = segment
+                .get("duration_frames")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let part = parts.join(index.to_string());
+            std::fs::create_dir_all(part.join("frames")).map_err(|error| error.to_string())?;
+            let cancel = cancelled.clone();
+            render
+                .run(
+                    &part,
+                    Some(index),
+                    count,
+                    move || cancel(),
+                    |frame| progress((done + frame) as f64 / expected.max(1) as f64),
+                )
+                .map_err(|error| format!("镜头 {}：{error}", index + 1))?;
+            for frame in 1..=count {
+                std::fs::rename(
+                    part.join("frames")
+                        .join(format!("{group_id}_{frame:04}.png")),
+                    frames_dir.join(format!("{group_id}_{:04}.png", done + frame)),
+                )
+                .map_err(|error| format!("镜头 {} 缺少第 {frame} 帧：{error}", index + 1))?;
             }
-        } else if let Some(message) = line.strip_prefix("PREVIZ_ERROR ") {
-            reason = message.trim().to_string();
+            if index == 0 {
+                let _ = std::fs::copy(part.join("start.png"), workdir.join("start.png"));
+            }
+            if index + 1 == segments.len() {
+                let _ = std::fs::copy(part.join("end.png"), workdir.join("end.png"));
+            }
+            projections.push(read_json(&part.join("projection.json")).unwrap_or(json!({})));
+            done += count;
         }
-    })?;
-    if !status.success() {
-        if reason.is_empty() {
-            reason = format!("Blender 渲染失败（{status}）：{}", last_error(&log_path));
-        }
-        return Err(format!("{reason}。完整日志：{}", log_path.display()));
+    } else {
+        let cancel = cancelled.clone();
+        render.run(
+            &workdir,
+            None,
+            expected,
+            move || cancel(),
+            |frame| progress(frame as f64 / expected.max(1) as f64),
+        )?;
     }
     let rendered = count_frames(&frames_dir, group_id)?;
     if rendered != expected {
@@ -125,8 +162,25 @@ pub fn render_group(
     std::fs::rename(&temp_video, &output_video).map_err(|error| error.to_string())?;
     // start.png and end.png stay; the frame sequence is only encoder input.
     let _ = std::fs::remove_dir_all(&frames_dir);
-    let projection = read_json(&projection_path).unwrap_or(json!({}));
-    let warnings = projection.get("warnings").cloned().unwrap_or(json!([]));
+    let (projection, warnings) = if projections.is_empty() {
+        let projection = read_json(&projection_path).unwrap_or(json!({}));
+        let warnings = projection.get("warnings").cloned().unwrap_or(json!([]));
+        (projection, warnings)
+    } else {
+        let warnings = projections
+            .iter()
+            .enumerate()
+            .flat_map(|(index, row)| {
+                row.get("warnings")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(move |text| format!("镜头 {}：{text}", index + 1))
+            })
+            .collect::<Vec<_>>();
+        (json!({ "segments": projections }), json!(warnings))
+    };
     Ok(json!({
         "group_id": group_id,
         "output_video": output_video,
@@ -143,6 +197,57 @@ pub fn render_group(
         "blender": blender,
         "world_read_only": handoff.pointer("/world/read_only").cloned().unwrap_or(json!(false)),
     }))
+}
+
+struct Render<'a> {
+    blender: &'a Path,
+    script: &'a Path,
+    shot_config: &'a Path,
+    group_id: &'a str,
+    workdir: &'a Path,
+}
+
+impl Render<'_> {
+    /// One Blender run: the whole group, or one shot of a group that cuts.
+    fn run(
+        &self,
+        workdir: &Path,
+        segment: Option<usize>,
+        frames: i64,
+        cancelled: impl Fn() -> bool + Send + 'static,
+        on_frame: impl Fn(i64),
+    ) -> Result<(), String> {
+        let mut command = blender_command(self.blender)?;
+        command
+            .args(["--background", "--python-exit-code", "1", "--python"])
+            .arg(self.script)
+            .arg("--")
+            .arg(self.shot_config)
+            .arg(self.group_id)
+            .args(segment.map(|index| index.to_string()))
+            .current_dir(self.workdir);
+        let log_path = workdir.join("blender.log");
+        let mut reason = String::new();
+        // Software GL renders a 720x1280 frame in well under a second; this is
+        // the point where a render is stuck, not slow.
+        let limit = Duration::from_secs(180 + 4 * frames.max(0) as u64);
+        let status = run_watched(command, &log_path, limit, cancelled, |line| {
+            if let Some(frame) = line.strip_prefix("PREVIZ_FRAME ") {
+                if let Ok(frame) = frame.trim().parse::<i64>() {
+                    on_frame(frame);
+                }
+            } else if let Some(message) = line.strip_prefix("PREVIZ_ERROR ") {
+                reason = message.trim().to_string();
+            }
+        })?;
+        if status.success() {
+            return Ok(());
+        }
+        if reason.is_empty() {
+            reason = format!("Blender 渲染失败（{status}）：{}", last_error(&log_path));
+        }
+        Err(format!("{reason}。完整日志：{}", log_path.display()))
+    }
 }
 
 /// Runs a command with stdout and stderr in `log_path`, feeding stdout lines to
@@ -237,8 +342,12 @@ pub fn validate_clip(handoff: &Value, group_id: &str) -> Result<Value, String> {
                 .find(|row| row.get("group_id").and_then(Value::as_str) == Some(group_id))
         })
         .ok_or_else(|| format!("live handoff has no group {group_id}"))?;
-    if group.get("editorial_cut_count").and_then(Value::as_i64) != Some(1) {
-        return Err(format!("{group_id}: editorial_cut_count must be 1"));
+    let shots = group
+        .get("shot_ids")
+        .and_then(Value::as_array)
+        .map_or(1, Vec::len);
+    if group.get("editorial_cut_count").and_then(Value::as_u64) != Some(shots as u64) {
+        return Err(format!("{group_id}: editorial_cut_count must be {shots}"));
     }
     let clip = PathBuf::from(
         group

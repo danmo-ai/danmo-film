@@ -109,13 +109,17 @@ pub fn build(
     } else {
         format!("{output_size}，")
     };
+    let (take, cuts) = if shots.len() > 1 {
+        (
+            format!("{} 个镜头按下面的时间硬切", shots.len()),
+            "镜头内不切镜，不越轴。",
+        )
+    } else {
+        ("一个连续镜头".to_string(), "不切镜，不越轴。")
+    };
     let mut lines = vec![
-        format!(
-            "白模预演：{} 秒，一个连续镜头，{size}24 fps，输出 MP4。",
-            number(duration)
-        ),
-        "只做灰模体块，不做材质、灯光、五官和服装。人物用不同明度的替身区分，站高约 1.75 米，正面带朝向标记。不切镜，不越轴。"
-            .to_string(),
+        format!("白模预演：{} 秒，{take}，{size}24 fps，输出 MP4。", number(duration)),
+        format!("只做灰模体块，不做材质、灯光、五官和服装。人物用不同明度的替身区分，站高约 1.75 米，正面带朝向标记。{cuts}"),
     ];
 
     let mut space_id = String::new();

@@ -14,6 +14,8 @@ pub struct VideoModelSpec {
     /// Adapters the model needs when it is given reference images.
     pub reference_adapters: Vec<String>,
     pub requires_first_frame: bool,
+    /// One request can hold several shots with cuts between them.
+    pub multi_shot: bool,
 }
 
 pub fn spec_for(
@@ -62,6 +64,12 @@ pub fn spec_for(
         .or_else(|| entry.and_then(|row| row.get("requires_first_frame")))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let multi_shot = user
+        .and_then(|user| user.get("multi_shot"))
+        .or_else(|| entry.and_then(|row| row["capability"].get("multi_shot")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    facts.remove("multi_shot");
     facts.remove("reference_adapters");
     facts.remove("requires_first_frame");
     facts.insert("model_id".into(), json!(model_id));
@@ -74,6 +82,7 @@ pub fn spec_for(
         verified: entry.is_some() || user.is_some(),
         reference_adapters,
         requires_first_frame,
+        multi_shot,
     })
 }
 

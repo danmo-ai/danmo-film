@@ -13,6 +13,7 @@ mod film_settings;
 mod gate;
 mod gate_stages;
 mod generation;
+mod grouping;
 mod jobs;
 mod library;
 mod llm;

@@ -492,6 +492,11 @@ def report_frame(scene, *_):
 def main():
     packet = load()
     group = packet["group"]
+    segment = sys.argv[sys.argv.index("--") + 3 :]
+    if segment:
+        # One shot of a group that cuts: its own camera, cast and frame count.
+        index = int(segment[0])
+        group = {**group, **group["segments"][index], "workdir": os.path.join(group["workdir"], "segments", segment[0])}
     workdir = group["workdir"]
     os.makedirs(os.path.join(workdir, "frames"), exist_ok=True)
     world = packet.get("world") or {}

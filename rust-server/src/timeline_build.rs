@@ -12,6 +12,8 @@ pub struct LineFacts {
     pub text: String,
     pub speaker: String,
     pub voiceover: bool,
+    /// Where this line's shot starts inside the group.
+    pub shot_start_sec: f64,
     /// Dubbed audio asset and its measured length.
     pub audio: Option<(String, f64)>,
 }
@@ -49,7 +51,7 @@ fn place(lines: &[LineFacts]) -> Vec<Placed> {
         .iter()
         .enumerate()
         .map(|(line, facts)| {
-            let start = cursor + LINE_GAP_SEC;
+            let start = f64::max(cursor, facts.shot_start_sec) + LINE_GAP_SEC;
             let length = match &facts.audio {
                 Some((_, seconds)) => *seconds,
                 None => speech::line_seconds(&facts.text, CHARS_PER_SEC),
@@ -275,6 +277,7 @@ mod tests {
             text: text.into(),
             speaker: "chr_a".into(),
             voiceover: false,
+            shot_start_sec: 0.0,
             audio: audio.map(|seconds| ("fas_a".to_string(), seconds)),
         }
     }
@@ -298,6 +301,15 @@ mod tests {
         assert_eq!(timeline["duration_sec"], 2.7);
         assert_eq!(timeline["tracks"][1]["clips"][0]["timeline_start_sec"], 0.2);
         assert_eq!(timeline["tracks"][5]["cues"][0]["end_sec"], 2.7);
+    }
+
+    #[test]
+    fn a_later_shot_in_the_group_speaks_after_its_cut() {
+        let mut second = line("别走", Some(1.0));
+        second.shot_start_sec = 3.0;
+        let groups = [group(5.0, 5.0, false, vec![second])];
+        let timeline = build_timeline("ep", 24, 720, 1280, &groups).unwrap();
+        assert_eq!(timeline["tracks"][5]["cues"][0]["start_sec"], 3.2);
     }
 
     #[test]
