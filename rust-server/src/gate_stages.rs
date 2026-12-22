@@ -1918,8 +1918,9 @@ fn excerpt_matches(lines: &[&str], start: i64, end: i64, excerpt: &str) -> bool 
     if end > lines.len() {
         return false;
     }
-    let span = lines[start..end].join("\n");
-    span.contains(excerpt.trim())
+    // A quote across lines rarely reproduces the line breaks.
+    let solid = |text: &str| text.split_whitespace().collect::<String>();
+    solid(&lines[start..end].join("\n")).contains(&solid(excerpt))
 }
 
 fn finding(
@@ -2405,5 +2406,13 @@ mod tests {
         let options = framing_options(&space, &shot, &pose, &marks);
         assert!(options.contains("use station near or far"), "{options}");
         assert!(options.contains("set lens_mm to 28"), "{options}");
+    }
+
+    #[test]
+    fn an_excerpt_may_drop_the_line_breaks_but_not_the_words() {
+        let lines = ["她推开门。", "  雨还在下。"];
+        assert!(excerpt_matches(&lines, 1, 2, "她推开门。雨还在下。"));
+        assert!(!excerpt_matches(&lines, 1, 2, "她推开门。雨停了。"));
+        assert!(!excerpt_matches(&lines, 1, 1, "雨还在下。"));
     }
 }
