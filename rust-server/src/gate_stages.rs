@@ -452,7 +452,7 @@ pub fn fill_compiled_spatial(pipeline: &mut Value) {
     }
 }
 
-fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
+pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
     let intent = shot
         .get("spatial_intent")
         .cloned()
@@ -581,7 +581,10 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
     )
     .map_err(|error| {
         if matches!(authored_move, "push_in" | "pull_out" | "track") {
-            format!("{error}. {}", move_options(space, authored_move, &target.1, &end_target))
+            format!(
+                "{error}. {}",
+                move_options(space, authored_move, &target.1, &end_target)
+            )
         } else {
             error
         }
@@ -658,7 +661,8 @@ fn compile_marks(
     let Some(marks) = intent.get(field).and_then(Value::as_array) else {
         return Ok(out);
     };
-    for mark in marks {
+    let spread = stacking_offsets(space, marks)?;
+    for (mark, offset) in marks.iter().zip(spread) {
         let character_id = mark
             .get("character_id")
             .and_then(Value::as_str)
@@ -675,9 +679,13 @@ fn compile_marks(
         {
             return Err(format!("anchor {anchor_id} is not a character_mark"));
         }
-        let side = screen_side(camera, target, &placed.1);
+        let mut position = placed.1.clone();
+        if offset != 0.0 {
+            position["x"] = serde_json::json!(num(&position, "x") + offset);
+        }
+        let side = screen_side(camera, target, &position);
         let mut compiled = serde_json::json!({
-            "character_id": character_id, "anchor_id": anchor_id, "position": placed.1,
+            "character_id": character_id, "anchor_id": anchor_id, "position": position,
             "screen_side": side, "facing": "toward", "gaze_ref": mark.get("gaze_ref").cloned().unwrap_or(Value::Null),
             "hand_props": mark.get("hand_props").cloned().unwrap_or(serde_json::json!([])),
         });
@@ -685,6 +693,32 @@ fn compile_marks(
         out.push(compiled);
     }
     Ok(out)
+}
+
+/// Two characters cannot stand in one spot: those sharing a point are spread
+/// shoulder to shoulder along x, in character id order so every shot agrees.
+fn stacking_offsets(space: &Value, marks: &[Value]) -> Result<Vec<f64>, String> {
+    const SHOULDER: f64 = 0.6;
+    let mut groups = std::collections::BTreeMap::<String, Vec<(&str, usize)>>::new();
+    for (index, mark) in marks.iter().enumerate() {
+        let anchor_id = mark.get("anchor_id").and_then(Value::as_str).unwrap_or("");
+        let position = anchor(space, anchor_id)?.1;
+        let spot = format!("{:.1} {:.1}", num(&position, "x"), num(&position, "y"));
+        let id = mark
+            .get("character_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        groups.entry(spot).or_default().push((id, index));
+    }
+    let mut offsets = vec![0.0; marks.len()];
+    for group in groups.values_mut() {
+        group.sort();
+        let middle = (group.len() as f64 - 1.0) / 2.0;
+        for (place, (_, index)) in group.iter().enumerate() {
+            offsets[*index] = (place as f64 - middle) * SHOULDER;
+        }
+    }
+    Ok(offsets)
 }
 
 fn validate_cast_marks(shot: &Value, entry: &[Value], exit: &[Value]) -> Result<(), String> {
@@ -792,7 +826,7 @@ fn validate_framing(
     Ok(())
 }
 
-fn anchors_of_kind<'a>(
+pub(crate) fn anchors_of_kind<'a>(
     space: &'a Value,
     kind: &'a str,
 ) -> impl Iterator<Item = (&'a str, &'a Value)> {
@@ -830,7 +864,9 @@ fn move_options(space: &Value, authored: &str, start: &Value, end: &Value) -> St
     }
     let fallback = "camera_move=static with camera_end_station_id set to null";
     if pairs.is_empty() {
-        return format!("No pair of stations works for {authored} with these targets: use {fallback}");
+        return format!(
+            "No pair of stations works for {authored} with these targets: use {fallback}"
+        );
     }
     pairs.sort_by(|left, right| right.0.total_cmp(&left.0));
     let listed = pairs
@@ -852,6 +888,12 @@ fn framing_options(space: &Value, shot: &Value, pose: &Value, marks: &[Value]) -
             let mut candidate = pose.clone();
             candidate["position"] = (*position).clone();
             fits(&candidate)
+        })
+        .filter(|(id, _)| {
+            let intent = shot.get("spatial_intent");
+            let named = |key: &str| intent.and_then(|row| row.get(key)).and_then(Value::as_str);
+            let other = named("camera_end_station_id").filter(|end| !end.is_empty());
+            other.is_none_or(|end| end != *id || named("camera_station_id") == Some(end))
         })
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
@@ -1032,6 +1074,10 @@ fn check_shot_seams(shots: &[Value], findings: &mut Vec<GateFinding>) {
     for index in 1..shots.len() {
         let previous = &shots[index - 1];
         let current = &shots[index];
+        // A new scene is a new time or place: nothing carries across it.
+        if previous.get("scene_id") != current.get("scene_id") {
+            continue;
+        }
         let previous_exits = previous
             .pointer("/spatial_intent/exits")
             .and_then(Value::as_array)
@@ -1108,7 +1154,7 @@ fn check_shot_seams(shots: &[Value], findings: &mut Vec<GateFinding>) {
                 Some(other) => other.to_string(),
             };
             let mut changes = Vec::new();
-            if same_space && before.get("position") != after.get("position") {
+            if same_space && before.get("anchor_id") != after.get("anchor_id") {
                 changes.push(format!(
                     "position {} -> {}",
                     shown(&before, "anchor_id"),
@@ -1116,6 +1162,10 @@ fn check_shot_seams(shots: &[Value], findings: &mut Vec<GateFinding>) {
                 ));
             }
             for key in ["posture", "screen_side", "facing", "hand_props"] {
+                // Centre to a side is ordinary coverage; only swapping sides crosses the line.
+                if key == "screen_side" && !swaps_sides(&before, after) {
+                    continue;
+                }
                 if before.get(key) != after.get(key) {
                     changes.push(format!(
                         "{key} {} -> {}",
@@ -1146,6 +1196,42 @@ fn check_shot_seams(shots: &[Value], findings: &mut Vec<GateFinding>) {
             ));
         }
     }
+}
+
+fn swaps_sides(before: &Value, after: &Value) -> bool {
+    let side = |mark: &Value| {
+        mark.get("screen_side")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    matches!(
+        (side(before).as_str(), side(after).as_str()),
+        ("left", "right") | ("right", "left")
+    )
+}
+
+/// Whether someone changes screen side across the cut without a written reason.
+pub(crate) fn crosses_the_line(previous: &Value, current: &Value) -> bool {
+    let motivated = current
+        .pointer("/transition_in/motivation")
+        .and_then(Value::as_str)
+        .is_some_and(|text| !text.trim().is_empty());
+    if motivated || previous.get("scene_id") != current.get("scene_id") {
+        return false;
+    }
+    let marks = |shot: &Value, pointer: &str| {
+        shot.pointer(pointer)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let entry = marks(current, "/spatial/entry");
+    marks(previous, "/spatial/exit").iter().any(|before| {
+        entry.iter().any(|after| {
+            after.get("character_id") == before.get("character_id") && swaps_sides(before, after)
+        })
+    })
 }
 
 fn beat_scene_map(pipeline: &Value) -> std::collections::BTreeMap<String, String> {
@@ -1400,6 +1486,35 @@ fn check_dialogue_coverage(pipeline: &Value, shots: &[Value], findings: &mut Vec
     }
 }
 
+/// Positions of the shots that bind a hook or turn beat.
+pub(crate) fn turn_shots(pipeline: &Value, shots: &[Value]) -> Vec<usize> {
+    let beat_types = pipeline
+        .get("scene_artifacts")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|scenes| scenes.values())
+        .filter_map(|scene| scene.pointer("/analysis/beats").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|beat| {
+            let kind = beat.get("beat_type")?.as_str()?;
+            (kind == "hook" || kind == "turn").then(|| beat.get("beat_id")?.as_str())?
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    shots
+        .iter()
+        .enumerate()
+        .filter(|(_, shot)| {
+            shot.get("source_beat_ids")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|id| beat_types.contains(id))
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
 fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<GateFinding>) {
     let Some(target) = pipeline
         .get("target_duration_sec")
@@ -1448,42 +1563,11 @@ fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<Ga
             "needs_llm",
         ));
     }
-    let beat_types = pipeline
-        .get("scene_artifacts")
-        .and_then(Value::as_object)
-        .map(|scenes| {
-            scenes
-                .values()
-                .flat_map(|scene| {
-                    scene
-                        .pointer("/analysis/beats")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default()
-                })
-                .filter_map(|beat| {
-                    Some((
-                        beat.get("beat_id")?.as_str()?.to_string(),
-                        beat.get("beat_type")?.as_str()?.to_string(),
-                    ))
-                })
-                .collect::<std::collections::BTreeMap<_, _>>()
-        })
-        .unwrap_or_default();
     let mut cursor = 0.0;
     let mut turns = Vec::new();
+    let turning = turn_shots(pipeline, shots);
     for (index, shot) in shots.iter().enumerate() {
-        let is_turn = shot
-            .get("source_beat_ids")
-            .and_then(Value::as_array)
-            .is_some_and(|ids| {
-                ids.iter().filter_map(Value::as_str).any(|id| {
-                    beat_types
-                        .get(id)
-                        .is_some_and(|kind| kind == "hook" || kind == "turn")
-                })
-            });
-        if is_turn {
+        if turning.contains(&index) {
             let id = shot.get("shot_id").and_then(Value::as_str).unwrap_or("?");
             turns.push((cursor, id, index));
         }
@@ -1500,7 +1584,9 @@ fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<Ga
                 format!(
                     "{} {}s",
                     shot.get("shot_id").and_then(Value::as_str).unwrap_or("?"),
-                    shot.get("duration_sec").and_then(Value::as_f64).unwrap_or(0.0)
+                    shot.get("duration_sec")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0)
                 )
             })
             .collect::<Vec<_>>()
@@ -1543,7 +1629,7 @@ fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<Ga
             "budget.episode_pacing",
             "shot_list.source_beat_ids",
             &problems.join("; "),
-            "a hook/turn shot starting within 3s and no more than 30s from each to the next or to the end; change shot durations or bind a hook/turn beat to a shot, without dropping story coverage",
+            "a hook/turn shot starting within 3s and no more than 30s from each to the next or to the end; change shot durations, bind a hook/turn beat to a shot, or set beat_type to turn in a middle beat's beat.json, without dropping story coverage",
             "needs_llm",
         ));
     }
@@ -1724,6 +1810,16 @@ fn check_shot_speech(
 /// Room a shot may be short of its lines before it cannot be played.
 const SPEECH_FIT_TOLERANCE_SEC: f64 = 0.25;
 
+/// Seconds the shot's lines take to speak.
+pub(crate) fn speech_need(pipeline: &Value, shot: &Value) -> f64 {
+    let rate = crate::speech::pipeline_rate(pipeline);
+    crate::speech::spoken_lines(shot)
+        .iter()
+        .filter_map(|line| line.get("text").and_then(Value::as_str))
+        .map(|text| crate::speech::line_seconds(text, rate) + crate::speech::LINE_GAP_SEC)
+        .sum()
+}
+
 fn check_speech_fit(
     pipeline: &Value,
     shot: &Value,
@@ -1732,11 +1828,7 @@ fn check_speech_fit(
     findings: &mut Vec<GateFinding>,
 ) {
     let rate = crate::speech::pipeline_rate(pipeline);
-    let needed: f64 = crate::speech::spoken_lines(shot)
-        .iter()
-        .filter_map(|line| line.get("text").and_then(Value::as_str))
-        .map(|text| crate::speech::line_seconds(text, rate) + crate::speech::LINE_GAP_SEC)
-        .sum();
+    let needed = speech_need(pipeline, shot);
     let duration = num(shot, "duration_sec");
     if duration > 0.0 && needed > duration + SPEECH_FIT_TOLERANCE_SEC {
         findings.push(finding(
@@ -1956,7 +2048,7 @@ fn registry_ids(pipeline: &Value, collection: &str, keys: &[&str]) -> Vec<String
         .collect()
 }
 
-fn excerpt_matches(lines: &[&str], start: i64, end: i64, excerpt: &str) -> bool {
+pub(crate) fn excerpt_matches(lines: &[&str], start: i64, end: i64, excerpt: &str) -> bool {
     if start < 1 || end < start {
         return false;
     }

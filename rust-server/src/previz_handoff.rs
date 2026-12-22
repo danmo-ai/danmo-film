@@ -226,7 +226,7 @@ fn handoff_group(
 
 /// Shades plus the names the renderer uses in its findings.
 fn named_cast(pipe: &Value, spatial: &Value) -> Vec<Value> {
-    let mut cast = crate::previz_prompt::cast_shades(spatial);
+    let mut cast = crate::previz_prompt::cast_shades(pipe, spatial);
     for row in &mut cast {
         let id = row["character_id"].as_str().unwrap_or("").to_string();
         let name = crate::video_prompt::character_name(pipe, &id);

@@ -3,6 +3,8 @@
 //! It states the same camera, blocking and seam facts as the video prompt, plus
 //! the geometry a blockout needs. Looks, references, lighting and style are left out.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::{json, Value};
 
 use crate::video_prompt::{
@@ -19,8 +21,7 @@ const SHADES: [(&str, f64); 4] = [
     ("深灰", 0.05),
 ];
 
-/// One shade per character of a shot, entries first. The renderer reads this list.
-pub fn cast_shades(spatial: &Value) -> Vec<Value> {
+fn cast_ids(spatial: &Value) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for key in ["entry", "exit"] {
         for mark in rows(spatial, key) {
@@ -30,9 +31,46 @@ pub fn cast_shades(spatial: &Value) -> Vec<Value> {
             }
         }
     }
-    ids.iter()
+    ids
+}
+
+/// A shade index per character for the whole episode, so a stand-in keeps its
+/// gray from shot to shot and those sharing a frame differ.
+fn episode_shades(pipe: &Value) -> BTreeMap<String, usize> {
+    let casts = rows(pipe, "shot_list")
+        .into_iter()
+        .filter_map(|shot| shot.get("spatial"))
+        .map(cast_ids)
+        .collect::<Vec<_>>();
+    let mut seen = BTreeMap::<&String, usize>::new();
+    for id in casts.iter().flatten() {
+        *seen.entry(id).or_default() += 1;
+    }
+    // The characters on screen most get the two strongest shades.
+    let mut order = seen.into_iter().collect::<Vec<_>>();
+    order.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(right.0)));
+    let mut shades = BTreeMap::<String, usize>::new();
+    for (place, (id, _)) in order.into_iter().enumerate() {
+        let taken = casts
+            .iter()
+            .filter(|cast| cast.contains(id))
+            .flatten()
+            .filter_map(|other| shades.get(other))
+            .collect::<BTreeSet<_>>();
+        let free = (0..SHADES.len()).find(|index| !taken.contains(index));
+        shades.insert(id.clone(), free.unwrap_or(place % SHADES.len()));
+    }
+    shades
+}
+
+/// One shade per character of a shot, entries first. The renderer reads this list.
+pub fn cast_shades(pipe: &Value, spatial: &Value) -> Vec<Value> {
+    let shades = episode_shades(pipe);
+    cast_ids(spatial)
+        .iter()
         .enumerate()
-        .map(|(index, id)| {
+        .map(|(order, id)| {
+            let index = shades.get(id).copied().unwrap_or(order);
             let (label, value) = SHADES[index % SHADES.len()];
             json!({"character_id": id, "label": label, "value": value})
         })
@@ -196,7 +234,7 @@ fn shot_lines(pipe: &Value, space: &Value, shot: &Value, shot_id: &str) -> Vec<S
     if !entry.is_empty() {
         lines.push("人物".into());
     }
-    for shade in cast_shades(spatial) {
+    for shade in cast_shades(pipe, spatial) {
         let id = text_field(&shade, "character_id");
         let find = |key: &str| {
             rows(spatial, key)
@@ -488,6 +526,21 @@ mod tests {
         });
         fill_compiled_spatial(&mut pipe);
         pipe
+    }
+
+    #[test]
+    fn a_character_keeps_one_shade_whoever_enters_first() {
+        let shot = |ids: &[&str]| json!({"spatial": {"entry": ids.iter().map(|id| json!({"character_id": id})).collect::<Vec<_>>()}});
+        let pipe = json!({"shot_list": [shot(&["a", "b"]), shot(&["b", "a"]), shot(&["a"]), shot(&["c", "a"])]});
+        let shade = |index: usize| {
+            cast_shades(&pipe, &pipe["shot_list"][index]["spatial"])
+                .into_iter()
+                .map(|row| (text_field(&row, "character_id"), text_field(&row, "label")))
+                .collect::<BTreeMap<_, _>>()
+        };
+        assert_eq!(shade(0), shade(1));
+        assert_eq!(shade(0)["a"], shade(3)["a"]);
+        assert_ne!(shade(3)["a"], shade(3)["c"]);
     }
 
     #[test]
