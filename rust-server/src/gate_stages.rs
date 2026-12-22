@@ -144,7 +144,7 @@ fn run_direction_gate_phase(
                 "ownership.computed_spatial",
                 &format!("{path}.spatial_intent"),
                 error,
-                "compile_spatial must fill valid spatial geometry before the direction gate passes",
+                "a camera move, station, target, lens and shot size that work together on the scene's anchors",
                 "needs_llm",
             ));
         }
@@ -570,12 +570,21 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
         &end_station.1,
         &target.1,
         &end_target,
-    )?;
+    )
+    .map_err(|error| {
+        if matches!(authored_move, "push_in" | "pull_out" | "track") {
+            format!("{error}. {}", move_options(space, target_id, &target.1))
+        } else {
+            error
+        }
+    })?;
     if movement == "static" && end_target != target.1 {
         movement = "pan";
     }
-    validate_framing(shot, &start_pose, &entry, "start")?;
-    validate_framing(shot, &end_pose, &exit, "end")?;
+    for (pose, marks, end) in [(&start_pose, &entry, "start"), (&end_pose, &exit, "end")] {
+        validate_framing(shot, pose, marks, end)
+            .map_err(|error| format!("{error}. {}", framing_options(space, shot, pose, marks)))?;
+    }
     let subjects = entry.iter().map(|subject| {
         let character_id = subject.get("character_id").and_then(Value::as_str).unwrap_or("");
         let exit_subject = exit.iter().find(|row| row.get("character_id").and_then(Value::as_str) == Some(character_id));
@@ -758,18 +767,90 @@ fn validate_framing(
     if size == "empty" || size == "insert" || marks.is_empty() {
         return Ok(());
     }
-    let visible = marks
+    let outside = marks
         .iter()
-        .filter(|mark| head_visible(camera, crate::mark_pose::head_point(mark)))
-        .count();
+        .filter(|mark| !head_visible(camera, crate::mark_pose::head_point(mark)))
+        .filter_map(|mark| mark.get("character_id").and_then(Value::as_str))
+        .collect::<Vec<_>>();
+    let visible = marks.len() - outside.len();
     let full_cast = size == "wide" || size == "extreme_wide";
     if (full_cast && visible != marks.len()) || (!full_cast && visible == 0) {
         return Err(format!(
-            "{end} framing shows {visible}/{} cast heads for shot_size={size}",
-            marks.len()
+            "{end} framing shows {visible}/{} cast heads for shot_size={size}; out of frame: {}",
+            marks.len(),
+            outside.join(", ")
         ));
     }
     Ok(())
+}
+
+fn anchors_of_kind<'a>(
+    space: &'a Value,
+    kind: &'a str,
+) -> impl Iterator<Item = (&'a str, &'a Value)> {
+    space
+        .get("anchors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(move |row| row.get("kind").and_then(Value::as_str) == Some(kind))
+        .filter_map(|row| Some((row.get("anchor_id")?.as_str()?, row.get("position")?)))
+}
+
+/// Which stations a travelling move can use, nearest to the target first.
+fn move_options(space: &Value, target_id: &str, target: &Value) -> String {
+    let mut stations = anchors_of_kind(space, "camera_station")
+        .map(|(id, position)| {
+            let delta = ["x", "y", "z"].map(|axis| num(position, axis) - num(target, axis));
+            (dot(delta, delta).sqrt(), id)
+        })
+        .collect::<Vec<_>>();
+    stations.sort_by(|left, right| left.0.total_cmp(&right.0));
+    let listed = stations
+        .iter()
+        .map(|(distance, id)| format!("{id} {distance:.1}m"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Stations by distance to {target_id}: {listed}. push_in starts farther and ends nearer, pull_out the reverse; if no pair fits, use camera_move=static and set camera_end_station_id to null"
+    )
+}
+
+/// Station and lens changes that would bring the required heads into frame.
+fn framing_options(space: &Value, shot: &Value, pose: &Value, marks: &[Value]) -> String {
+    let fits = |candidate: &Value| validate_framing(shot, candidate, marks, "").is_ok();
+    let stations = anchors_of_kind(space, "camera_station")
+        .filter(|(_, position)| {
+            let mut candidate = pose.clone();
+            candidate["position"] = (*position).clone();
+            fits(&candidate)
+        })
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    let current = pose.get("lens_mm").and_then(Value::as_f64).unwrap_or(35.0);
+    let lens = [28.0, 24.0, 20.0, 18.0, 15.0]
+        .into_iter()
+        .filter(|lens| *lens < current)
+        .find(|lens| {
+            let mut candidate = pose.clone();
+            candidate["lens_mm"] = serde_json::json!(lens);
+            fits(&candidate)
+        });
+    let mut options = Vec::new();
+    if !stations.is_empty() {
+        options.push(format!(
+            "use station {} with the same target and lens",
+            stations.join(" or ")
+        ));
+    }
+    if let Some(lens) = lens {
+        options.push(format!("set lens_mm to {lens} from the same station"));
+    }
+    if options.is_empty() {
+        options
+            .push("choose a camera_target between the characters, or a tighter shot_size".into());
+    }
+    format!("To fix: {}", options.join(", or "))
 }
 
 fn head_visible(camera: &Value, head: [f64; 3]) -> bool {
@@ -1356,23 +1437,47 @@ fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<Ga
                 })
             });
         if is_turn {
-            turns.push(cursor);
+            let id = shot.get("shot_id").and_then(Value::as_str).unwrap_or("?");
+            turns.push((cursor, id));
         }
         cursor += shot
             .get("duration_sec")
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
     }
-    if turns.first().is_none_or(|time| *time > 3.0)
-        || turns.windows(2).any(|pair| pair[1] - pair[0] > 30.0)
-        || turns.last().is_some_and(|time| cursor - *time > 30.0)
-    {
+    let mut problems = Vec::new();
+    match turns.first() {
+        None => problems.push("no shot binds a hook or turn beat".to_string()),
+        Some((time, id)) if *time > 3.0 => problems.push(format!(
+            "the first hook/turn shot {id} starts at {time:.1}s"
+        )),
+        _ => {}
+    }
+    for pair in turns.windows(2) {
+        let gap = pair[1].0 - pair[0].0;
+        if gap > 30.0 {
+            problems.push(format!(
+                "{gap:.1}s pass between hook/turn shots {} and {}",
+                pair[0].1, pair[1].1
+            ));
+        }
+    }
+    if let Some((time, id)) = turns.last() {
+        let tail = cursor - time;
+        if tail > 30.0 {
+            problems.push(format!(
+                "the last hook/turn shot {id} starts at {time:.1}s and the episode ends at {cursor:.1}s, {:.1}s too long a tail",
+                tail - 30.0
+            ));
+        }
+    }
+    if !problems.is_empty() {
         findings.push(finding(
             "GATE_direction_episode_pacing",
             "budget.episode_pacing",
             "shot_list.source_beat_ids",
-            "episode needs a hook within 3s and a hook/turn at least every 30s",
-            "bind pacing beats to shots without dropping story coverage",
+            &problems.join("; "),
+            "a hook/turn shot starting within 3s and no more than 30s from each to the next or to the end; change shot durations or bind a hook/turn beat to a shot, without dropping story coverage",
             "needs_llm",
         ));
     }
@@ -2256,5 +2361,30 @@ mod tests {
             "shot_list[1].transition_in.motivation"
         );
         assert!(findings[0].expected.contains("entry_marks"));
+    }
+
+    #[test]
+    fn camera_findings_say_which_stations_would_work() {
+        let space = serde_json::json!({"anchors": [
+            {"anchor_id": "near", "kind": "camera_station", "position": {"x": 3.0, "y": 0.0, "z": 1.5}},
+            {"anchor_id": "far", "kind": "camera_station", "position": {"x": 0.0, "y": -8.0, "z": 1.5}}
+        ]});
+        let target = serde_json::json!({"x": 0.0, "y": 0.0, "z": 1.5});
+        assert!(move_options(&space, "tgt", &target).contains("near 3.0m, far 8.0m"));
+
+        let marks = [
+            serde_json::json!({"character_id": "a", "position": {"x": -1.2, "y": 0.0, "z": 0.0}}),
+            serde_json::json!({"character_id": "b", "position": {"x": 1.2, "y": 0.0, "z": 0.0}}),
+        ];
+        let shot = serde_json::json!({"shot_size": "wide"});
+        let pose = serde_json::json!({
+            "position": {"x": 0.0, "y": -2.0, "z": 1.5}, "target": target,
+            "lens_mm": 35.0, "sensor_width_mm": 36, "frame_aspect": 0.5625
+        });
+        let error = validate_framing(&shot, &pose, &marks, "start").expect_err("too close");
+        assert!(error.ends_with("out of frame: a, b"), "{error}");
+        let options = framing_options(&space, &shot, &pose, &marks);
+        assert!(options.contains("use station near or far"), "{options}");
+        assert!(options.contains("set lens_mm to 28"), "{options}");
     }
 }
