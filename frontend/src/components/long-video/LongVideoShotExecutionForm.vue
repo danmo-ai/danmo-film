@@ -120,6 +120,7 @@
       </div>
       <div class="lv-shot-edit__row">
         <label><span>{{ zh ? '运镜终点锚点（可选）' : 'End camera station (optional)' }}</span><input v-model="spatial.camera_end_station_id" placeholder="cam_close" /></label>
+        <label><span>{{ zh ? '摇/移终点目标（可选）' : 'End aim for pan/track (optional)' }}</span><input v-model="spatial.camera_end_target_id" placeholder="target_end" /></label>
         <label><span>{{ zh ? '焦距 mm' : 'Lens mm' }}</span><input v-model.number="spatial.lens_mm" type="number" min="1" /></label>
         <label><span>{{ zh ? '画幅比（宽/高）' : 'Frame aspect (W/H)' }}</span><input v-model.number="spatial.aspect_ratio" type="number" min="0.1" step="0.01" /></label>
       </div>
@@ -146,8 +147,8 @@
       </div>
       <p class="lv-shot-edit__note">
         {{ zh
-          ? '推、拉、移需要不同的运镜终点锚点（推的终点离目标更近，拉更远）；固定和摇不设终点。只选择共享 SceneSpace 中已有的锚点；A/B 侧、画面左右、人物朝向和运镜路径由服务器根据坐标计算。修改空间请去场景面板的 SceneSpace 编辑器。'
-          : 'Push, pull and track need a different end station (push ends closer to the target, pull farther); static and pan keep one station. Select anchors from the shared SceneSpace. The server derives axis side, screen direction, facing and camera paths. Edit geometry in the scene panel.' }}
+          ? '推、拉、移需要不同的运镜终点锚点（推的终点离目标更近，拉更远）；固定和摇只用一个机位。摇、移可另选终点目标，不选则跟随走动的人物。只选择共享 SceneSpace 中已有的锚点；A/B 侧、画面左右、人物朝向和运镜路径由服务器根据坐标计算。修改空间请去场景面板的 SceneSpace 编辑器。'
+          : 'Push, pull and track need a different end station (push ends closer to the target, pull farther); static and pan keep one station. Pan and track can take an end aim, otherwise they follow whoever walks. Select anchors from the shared SceneSpace. The server derives axis side, screen direction, facing and camera paths. Edit geometry in the scene panel.' }}
       </p>
     </fieldset>
     <section v-if="proposals.length" class="lv-shot-edit__seam">
@@ -228,6 +229,7 @@ const spatial = reactive({
   camera_station_id: props.shot.spatial_intent?.camera_station_id ?? '',
   camera_target_id: props.shot.spatial_intent?.camera_target_id ?? '',
   camera_end_station_id: props.shot.spatial_intent?.camera_end_station_id ?? '',
+  camera_end_target_id: props.shot.spatial_intent?.camera_end_target_id ?? '',
   lens_mm: props.shot.spatial_intent?.lens_mm ?? 35,
   aspect_ratio: props.shot.spatial_intent?.aspect_ratio ?? 0.5625,
   axis_from_ref: props.shot.spatial_intent?.axis_from_ref ?? '',
@@ -289,6 +291,7 @@ function continuityPayload(): Pick<ShotProductionEditPayload, 'transition_in' | 
     camera_station_id: spatial.camera_station_id.trim(),
     camera_target_id: spatial.camera_target_id.trim(),
     camera_end_station_id: spatial.camera_end_station_id.trim() || undefined,
+    camera_end_target_id: spatial.camera_end_target_id.trim() || undefined,
     lens_mm: Number(spatial.lens_mm) || 35,
     aspect_ratio: Number(spatial.aspect_ratio) || 0.5625,
     axis_from_ref: spatial.axis_from_ref.trim() || undefined,

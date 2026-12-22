@@ -643,6 +643,7 @@ export interface ShotSpatialIntent {
   camera_station_id: string;
   camera_target_id: string;
   camera_end_station_id?: string;
+  camera_end_target_id?: string;
   lens_mm?: number;
   aspect_ratio?: number;
   axis_from_ref?: string;

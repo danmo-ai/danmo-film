@@ -48,10 +48,11 @@ pub fn pose_mark(
     // A lying body follows the bed, head towards what it looks at or away from camera.
     if let (true, Some(entity)) = (posture == "lie", support) {
         let dims = &entity["dimensions"];
+        let (sin, cos) = number(entity, "yaw_deg").to_radians().sin_cos();
         let along = if number(dims, "x") > number(dims, "y") {
-            [1.0, 0.0]
+            [cos, sin]
         } else {
-            [0.0, 1.0]
+            [-sin, cos]
         };
         let wanted = gaze.map_or_else(
             || direction(plane(camera), position),
@@ -114,14 +115,21 @@ fn support_under(space: &Value, position: [f64; 2]) -> Option<&Value> {
         .and_then(Value::as_array)?
         .iter()
         .filter(|entity| {
-            let center = plane(&entity["position"]);
-            let dims = &entity["dimensions"];
             entity.get("kind").and_then(Value::as_str) != Some("wall")
                 && top(entity) <= MAX_SUPPORT_HEIGHT
-                && (position[0] - center[0]).abs() <= number(dims, "x") / 2.0
-                && (position[1] - center[1]).abs() <= number(dims, "y") / 2.0
+                && covers(entity, position)
         })
         .max_by(|left, right| top(left).total_cmp(&top(right)))
+}
+
+/// Whether a ground point is inside the entity's footprint, rotation included.
+fn covers(entity: &Value, position: [f64; 2]) -> bool {
+    let center = plane(&entity["position"]);
+    let (sin, cos) = (-number(entity, "yaw_deg")).to_radians().sin_cos();
+    let (dx, dy) = (position[0] - center[0], position[1] - center[1]);
+    let dims = &entity["dimensions"];
+    (dx * cos - dy * sin).abs() <= number(dims, "x") / 2.0
+        && (dx * sin + dy * cos).abs() <= number(dims, "y") / 2.0
 }
 
 fn row<'a>(space: &'a Value, collection: &str, key: &str, id: &str) -> Option<&'a Value> {
@@ -186,6 +194,26 @@ mod tests {
         let lie = posed(json!({"posture": "lie"}));
         assert_eq!(lie["heading"], json!({"x": 0.0, "y": 1.0}));
         assert_eq!(head_point(&lie)[1], 0.75);
+    }
+
+    #[test]
+    fn a_turned_bed_moves_its_footprint_and_long_axis() {
+        let bed = json!({"entity_id": "bed", "position": {"x": 0.0, "y": 0.0, "z": 0.0}, "dimensions": {"x": 1.0, "y": 2.0, "z": 0.55}, "yaw_deg": 90.0});
+        assert!(covers(&bed, [0.9, 0.0]));
+        assert!(!covers(&bed, [0.0, 0.9]));
+        let space = json!({"entities": [bed]});
+        let mut compiled = json!({"position": {"x": 0.9, "y": 0.0, "z": 0.0}});
+        let camera = json!({"x": 0.0, "y": -4.0, "z": 1.5});
+        pose_mark(
+            &mut compiled,
+            &json!({"posture": "lie"}),
+            &space,
+            &[],
+            &camera,
+        )
+        .unwrap();
+        assert_eq!(compiled["support_z"], 0.55);
+        assert!(compiled["heading"]["x"].as_f64().unwrap().abs() > 0.99);
     }
 
     #[test]
