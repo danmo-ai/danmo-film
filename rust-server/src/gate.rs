@@ -1903,16 +1903,11 @@ fn check_scene_space(
         .and_then(Value::as_str)
         .unwrap_or("");
     let space_id = breakdown.get("space_id").and_then(Value::as_str);
-    let space = spaces
-        .iter()
-        .find(|space| {
-            space_id.is_some() && space.get("space_id").and_then(Value::as_str) == space_id
-        })
-        .or_else(|| {
-            spaces
-                .iter()
-                .find(|space| space.get("location_id").and_then(Value::as_str) == Some(location_id))
-        });
+    let named = space_id.filter(|id| !id.is_empty());
+    let space = spaces.iter().find(|space| match named {
+        Some(id) => space.get("space_id").and_then(Value::as_str) == Some(id),
+        None => space.get("location_id").and_then(Value::as_str) == Some(location_id),
+    });
     let Some(space) = space else {
         push(
             findings,
@@ -1920,7 +1915,12 @@ fn check_scene_space(
             "artifacts/scenes/{{scene_id}}/space.json",
             &format!("scene_spaces.{location_id}"),
             "blocker",
-            "scene has no SceneSpace",
+            &match named {
+                Some(id) => {
+                    format!("scene {scene_id} names space_id {id} but no space.json defines it")
+                }
+                None => format!("scene {scene_id} has no SceneSpace"),
+            },
             "metric SceneSpace with units=m and up_axis=z",
             "needs_llm",
             "authored",

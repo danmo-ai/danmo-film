@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
 use crate::{
     edits::mark_awaiting_blueprint,
+    episode_plan::{Part, Plan},
     film_settings,
     gate::{run_story_gate, GateFinding, StoryCatalog, StoryGateRequest},
     gate_stages::{compile_spatial, run_direction_gate, run_direction_intent_gate},
@@ -167,10 +168,27 @@ pub(crate) fn story_goal_scoped(
     target: f64,
     profile: &str,
 ) -> String {
-    let mut goal = format!(
-        "Author the story artifacts for this episode in one reply: artifacts/story.json; for every writable scene breakdown.json, analysis.json, space.json and beats/*/beat.json; and every entity, look, location and prop file it needs. Set director_profile_id={profile}. The episode target is {target} seconds. The opening story beat must use beat_type=hook, and hook/turn beats must support the short-drama pacing contract at least every 30 seconds; direction pacing is computed from story beat_type, never shot_function. Do not write shot files.{}",
+    let goal = format!(
+        "Set up the shared story of this episode in one reply: artifacts/story.json; every character, look, location, location look and prop file; for every writable scene a breakdown.json holding only story_time, weather, set_dressing, location_id, location_look_id, space_id and cast_present; and one space.json per place. Scenes in the same place share one set: write its space.json in the first of them with space_id SPC_<that scene id>, and give the later ones that space_id without writing another. A set holds every character_mark, camera station and target its scenes use, and an entity box for each piece of furniture someone sits, lies or works at. Set director_profile_id={profile}. The episode target is {target} seconds. Do not write analysis.json, beats, occurrences or shot files; one call per scene writes the scene's story next.{}",
         scope_rule(scene_ids, "story")
     );
+    with_instruction(goal, instruction)
+}
+
+fn story_scene_goal(instruction: &str, scene_id: &str, seconds: f64, opening: bool) -> String {
+    let opening = if opening {
+        " Its first beat opens the episode and must be beat_type=hook."
+    } else {
+        ""
+    };
+    let turns = (seconds / 25.0).ceil().max(1.0);
+    let goal = format!(
+        "Write the story of scene {scene_id} only: its analysis.json and every beats/<beat_id>/beat.json, with beat ids {scene_id}_B001 upward. If its breakdown.json has no dialogue_occurrences or action_occurrences yet, add them to it; otherwise leave that file alone. Use the registry ids of the story setup. This scene runs about {seconds:.0} seconds of the episode: give it at least {turns} hook or turn beats, one near its start and no stretch over 25 seconds without one, splitting a long stretch into several beats.{opening} Write no other file."
+    );
+    with_instruction(goal, instruction)
+}
+
+fn with_instruction(mut goal: String, instruction: &str) -> String {
     let instruction = instruction.trim();
     if !instruction.is_empty() {
         goal.push_str("\n\nAdditional instruction for this story call only. It cannot override script facts, templates, catalog ownership, or gate rules:\n");
@@ -185,9 +203,35 @@ pub(crate) fn direction_intent_goal_scoped(
     profile: &str,
 ) -> String {
     format!(
-        "Author the direction shot intent for this episode in one reply: a staging.json and the shot.json files of every writable scene. The story gate has passed. Cover every beat exactly through source_beat_ids. Shot ids are unique across the episode: prefix each with its scene id (e.g. S001_SH01). Director profile: {}. Target duration: {target}s; fit the episode within 80%-110% and at most ceil(target/2) shots, with a hook within 3s and hook/turn at least every 30s. Pacing is computed from the source story beats' beat_type, not shot_function; the opening shot must bind a hook/turn story beat. Do not rewrite story canon.{}",
+        "Author direction shot intent for one part of the episode: its shot.json files, and the scene's staging.json when asked. The rest of the episode is written by other calls. The story gate has passed. Cover every listed beat through source_beat_ids and speak each of its dialogue lines once. Director profile: {}. The whole episode targets {target}s, with a hook within 3s and a hook or turn at least every 30s, computed from the source story beats' beat_type, not shot_function. Do not rewrite story canon.{}",
         crate::catalogs::director_profile_prompt(profile),
         scope_rule(scene_ids, "direction")
+    )
+}
+
+/// What one direction call has to cover and how long it may run.
+fn part_task(part: &Part, opening: bool) -> String {
+    let plan = part
+        .beats
+        .iter()
+        .map(|beat| format!("{} {:.0} ({})", beat.id, beat.seconds, beat.kind))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let seconds = part.seconds();
+    let staging = if part.index == 0 {
+        "Write the scene's staging.json."
+    } else {
+        "The scene's staging.json is written by its first part; do not write it."
+    };
+    let opening = if opening {
+        " The first shot opens the episode: it binds the hook beat."
+    } else {
+        ""
+    };
+    format!(
+        "Scene {}. Screen time per beat, in seconds: {plan}. Keep this part's shot durations summing to about {seconds:.0}s with at most {} shots, each long enough to speak its lines. A hook or turn beat gets its own shot at the start of that beat. {staging}{opening}",
+        part.scene_id,
+        (seconds / 2.0).ceil().max(1.0)
     )
 }
 
@@ -200,6 +244,9 @@ pub(crate) fn direction_execution_goal_scoped(profile: &str) -> String {
 
 /// Shots per execution call; the calls run side by side.
 const SHOTS_PER_CALL: usize = 6;
+const SHOTS_PER_REVIEW: usize = 30;
+/// Model calls in flight at once.
+const CALLS_AT_ONCE: usize = 8;
 /// Repair calls a blocked stage gets before the run fails.
 const MAX_REPAIRS: usize = 3;
 /// Further calls allowed while every open finding is one the model has not been
@@ -318,6 +365,104 @@ impl Blueprint {
         )
     }
 
+    fn plan(&self, pipeline: &Value) -> Plan {
+        Plan::new(&self.script, pipeline)
+    }
+
+    /// Sends calls side by side; replies come back in the order given.
+    async fn ask_all(
+        &self,
+        stage: Stage,
+        kind: Kind,
+        users: Vec<String>,
+    ) -> Result<Vec<Result<Value, String>>, String> {
+        let system = kind.system(&self.templates);
+        let mut replies = users.iter().map(|_| Err(String::new())).collect::<Vec<_>>();
+        let mut calls = tokio::task::JoinSet::new();
+        for (index, user) in users.into_iter().enumerate() {
+            let (caller, system) = (self.caller.clone(), system.clone());
+            let model = self.models.of(stage).to_string();
+            calls.spawn(async move {
+                let reply = caller.ask(stage.key(), &model, &system, &user).await;
+                (index, reply)
+            });
+        }
+        while let Some(done) = calls.join_next().await {
+            let (index, reply) = done.map_err(|error| error.to_string())?;
+            replies[index] = reply;
+        }
+        Ok(replies)
+    }
+
+    /// Writes the story: the shared setup first, then each scene on its own.
+    async fn author_story(&self, instruction: &str) -> Result<(), String> {
+        let scope = &self.prepared.story_scene_ids;
+        let goal = story_goal_scoped(instruction, scope, self.target, &self.profile);
+        let user = format!("{}{}", self.story_context(), block("Task", goal));
+        let reply = self.ask(Stage::Story, Kind::Story, &user).await?;
+        let applied = stage_calls::apply_files(&self.workspace, &reply, |path| {
+            stage_calls::is_story_setup_path(path, scope)
+        })?;
+        self.note_rejected(Stage::Story, &applied.rejected);
+
+        let all = self.scene_ids();
+        let scenes = if scope.is_empty() { &all } else { scope };
+        let pipeline = self.load()?;
+        let plan = self.plan(&pipeline);
+        let scene_index = self
+            .prepared
+            .pipeline
+            .get("scene_index")
+            .cloned()
+            .unwrap_or_default();
+        let shared = format!(
+            "{}{}{}{}",
+            self.script_block(),
+            block("Scene index (locked)", scene_index),
+            block("Catalog", &self.prepared.catalog),
+            block(
+                "Story setup",
+                stage_calls::files_listing(&self.workspace, |path| {
+                    path == "artifacts/story.json" || path.starts_with("entities/")
+                })
+            )
+        );
+        let users = scenes
+            .iter()
+            .map(|id| {
+                let breakdown = format!("artifacts/scenes/{id}/breakdown.json");
+                let goal = story_scene_goal(
+                    instruction,
+                    id,
+                    plan.scene_seconds(id),
+                    all.first() == Some(id),
+                );
+                format!(
+                    "{shared}{}{}",
+                    block(
+                        "This scene",
+                        stage_calls::files_listing(&self.workspace, |path| path == breakdown)
+                    ),
+                    block("Task", goal)
+                )
+            })
+            .collect();
+        let replies = self.ask_all(Stage::Story, Kind::Story, users).await?;
+        for (id, reply) in scenes.iter().zip(replies) {
+            // The story gate reports a scene left unwritten and repair fills it.
+            let Some(reply) = readable(reply)? else {
+                continue;
+            };
+            let applied = stage_calls::apply_files(&self.workspace, &reply, |path| {
+                stage_calls::is_scene_story_path(path, id)
+            })?;
+            self.note_rejected(Stage::Story, &applied.rejected);
+        }
+        crate::artifacts::normalize_duplicate_beat_ids(&self.workspace)?;
+        Ok(())
+    }
+
+    /// One call over the whole story, for review and repair.
     async fn write_story(&self, stage: Stage, kind: Kind, task: &str) -> Result<(), String> {
         let user = format!("{}{}", block("Task", task), self.story_context());
         let reply = self.ask(stage, kind, &user).await?;
@@ -345,46 +490,151 @@ impl Blueprint {
         Ok(brief)
     }
 
-    fn spaces(&self, scene_ids: &[String]) -> String {
-        stage_calls::files_listing(&self.workspace, |path| {
-            scene_ids
-                .iter()
-                .any(|id| path == format!("artifacts/scenes/{id}/space.json"))
-        })
+    /// The file holding the set a scene is shot on; scenes may share one.
+    fn space_path(&self, pipeline: &Value, scene_id: &str) -> String {
+        let path = |id: &str| format!("artifacts/scenes/{id}/space.json");
+        let wanted = pipeline
+            .pointer(&format!("/scene_artifacts/{scene_id}/breakdown/space_id"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        self.scene_ids()
+            .iter()
+            .map(|id| path(id))
+            .find(|candidate| {
+                read_json(&self.workspace.join(candidate))
+                    .ok()
+                    .is_some_and(|space| {
+                        space.get("space_id").and_then(Value::as_str) == Some(wanted)
+                    })
+            })
+            .unwrap_or_else(|| path(scene_id))
     }
 
-    async fn write_intent(&self, task: &str, repairing: bool) -> Result<(), String> {
-        let scenes = self.direction_scenes();
-        let mut user = format!(
-            "{}{}{}{}",
-            block("Task", task),
+    /// Script, story table and set for direction calls about one scene. The
+    /// script comes first so every call shares a cached prefix.
+    fn scene_context(
+        &self,
+        pipeline: &Value,
+        part: Option<&Part>,
+        scene_id: &str,
+    ) -> Result<String, String> {
+        let mut brief = self.brief(&[scene_id.to_string()])?;
+        if let Some(part) = part {
+            keep_part(&mut brief, part);
+        }
+        let space = self.space_path(pipeline, scene_id);
+        Ok(format!(
+            "{}{}{}",
             self.script_block(),
-            block("Story brief", self.brief(&scenes)?),
-            block("SceneSpace", self.spaces(&scenes)),
+            block("Story brief", brief),
+            block(
+                "SceneSpace",
+                stage_calls::files_listing(&self.workspace, |path| path == space)
+            ),
+        ))
+    }
+
+    /// First pass of shot intent: one call per part, side by side.
+    async fn author_intent(&self) -> Result<(), String> {
+        let scenes = self.direction_scenes();
+        let pipeline = self.load()?;
+        let parts = self.plan(&pipeline).parts(&pipeline, &scenes);
+        if parts.is_empty() {
+            return Err("story has no beats to direct".into());
+        }
+        let opening = self.scene_ids().first().cloned();
+        let goal = direction_intent_goal_scoped(
+            &self.prepared.changed_scene_ids,
+            self.target,
+            &self.profile,
         );
-        if repairing {
-            user.push_str(&block(
-                "Current direction files",
-                stage_calls::files_listing(&self.workspace, |path| {
-                    stage_calls::is_direction_path(path, &scenes)
-                }),
-            ));
+        let users = parts
+            .iter()
+            .map(|part| {
+                let opens = part.index == 0 && opening.as_deref() == Some(&part.scene_id);
+                Ok(format!(
+                    "{}{}",
+                    self.scene_context(&pipeline, Some(part), &part.scene_id)?,
+                    block("Task", format!("{goal}\n\n{}", part_task(part, opens)))
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let replies = self.ask_all(Stage::Intent, Kind::Intent, users).await?;
+        // A garbled part leaves its beats uncovered, which the gate hands to repair.
+        let replies = replies
+            .into_iter()
+            .map(|reply| Ok(readable(reply)?.unwrap_or_default()))
+            .collect::<Result<Vec<Value>, String>>()?;
+        remove_shots(&self.workspace, &scenes)?;
+        let mut written = Vec::new();
+        let mut counts = BTreeMap::<String, usize>::new();
+        for (part, mut reply) in parts.iter().zip(replies) {
+            stage_calls::drop_execution_fields(&mut reply);
+            let count = counts.entry(part.scene_id.clone()).or_default();
+            stage_calls::number_shots(&mut reply, &part.scene_id, count);
+            let applied =
+                stage_calls::apply_files(&self.workspace, &reply, |path| is_part_path(path, part))?;
+            self.note_rejected(Stage::Intent, &applied.rejected);
+            written.extend(applied.written);
         }
-        let reply = self.ask(Stage::Intent, Kind::Intent, &user).await?;
-        if !repairing {
-            remove_shots(&self.workspace, &scenes)?;
+        self.order_shots(&written, false)
+    }
+
+    /// One repair call per scene that has findings, side by side.
+    async fn repair_intent(&self, open: &[String]) -> Result<(), String> {
+        let pipeline = self.load()?;
+        let routed = route_findings(&pipeline, &self.direction_scenes(), open);
+        let users = routed
+            .iter()
+            .map(|(scene_id, lines)| {
+                let mine = [scene_id.clone()];
+                Ok(format!(
+                    "{}{}{}",
+                    self.scene_context(&pipeline, None, scene_id)?,
+                    block(
+                        "Current direction files",
+                        stage_calls::files_listing(&self.workspace, |path| {
+                            stage_calls::is_direction_path(path, &mine)
+                        })
+                    ),
+                    block(
+                        "Task",
+                        format!("{} Only scene {scene_id} is yours.", repair_task(lines))
+                    )
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let replies = self.ask_all(Stage::Intent, Kind::Intent, users).await?;
+        let mut written = Vec::new();
+        let mut failure = None;
+        for ((scene_id, lines), reply) in routed.iter().zip(replies) {
+            let mut reply = match reply {
+                Ok(reply) => reply,
+                Err(error) => {
+                    failure = Some(error);
+                    continue;
+                }
+            };
+            stage_calls::drop_execution_fields(&mut reply);
+            let pacing = lines.iter().any(|line| line.contains("hook/turn"));
+            if pacing {
+                stage_calls::keep_beat_type_only(&mut reply);
+            }
+            let mine = [scene_id.clone()];
+            let space = self.space_path(&pipeline, scene_id);
+            let beats = format!("artifacts/scenes/{scene_id}/beats/");
+            let applied = stage_calls::apply_files(&self.workspace, &reply, |path| {
+                // A blocked repair may need a camera station the scene lacks, or
+                // a turn where the story left too long a stretch without one.
+                stage_calls::is_direction_path(path, &mine)
+                    || path == space
+                    || (pacing && path.starts_with(&beats) && path.ends_with("/beat.json"))
+            })?;
+            self.note_rejected(Stage::Intent, &applied.rejected);
+            written.extend(applied.written);
         }
-        let mut reply = reply;
-        stage_calls::drop_execution_fields(&mut reply);
-        let applied = stage_calls::apply_files(&self.workspace, &reply, |path| {
-            // A blocked repair may need a camera station the scene lacks.
-            stage_calls::is_direction_path(path, &scenes)
-                || (repairing
-                    && path.ends_with("/space.json")
-                    && stage_calls::is_story_path(path, &scenes))
-        })?;
-        self.note_rejected(Stage::Intent, &applied.rejected);
-        self.order_shots(&applied.written, repairing)
+        self.order_shots(&written, true)?;
+        failure.map_or(Ok(()), Err)
     }
 
     /// Records the editorial order. A repair keeps the current order of the
@@ -506,13 +756,16 @@ impl Blueprint {
             let model = self.models.of(Stage::Execution).to_string();
             calls.spawn(async move {
                 let stage = Stage::Execution.key();
-                let reply = caller.ask(stage, &model, &system, &user).await?;
-                Ok::<_, String>((batch, reply))
+                let reply = caller.ask(stage, &model, &system, &user).await;
+                (batch, reply)
             });
         }
         while let Some(done) = calls.join_next().await {
-            let (batch, reply) = done.map_err(|error| error.to_string())??;
-            stage_calls::apply_shots(&mut pipeline, &reply, &batch);
+            let (batch, reply) = done.map_err(|error| error.to_string())?;
+            // The gate names the shots a garbled batch left empty.
+            if let Some(reply) = readable(reply)? {
+                stage_calls::apply_shots(&mut pipeline, &reply, &batch);
+            }
         }
         crate::artifacts::write_workspace(&self.workspace, &pipeline)
     }
@@ -540,12 +793,22 @@ impl Blueprint {
         let mut repairs = 0;
         let mut told = BTreeSet::new();
         loop {
-            let open = self.blockers(stage)?;
-            self.log_gate(stage, open.len());
+            let mut open = self.blockers(stage)?;
+            let required = open.len();
+            self.log_gate(stage, required);
+            // Estimated story pacing earns one repair and never blocks.
+            if matches!(stage, Stage::Story | Stage::StoryReview) && (repairs == 0 || required > 0)
+            {
+                let pipeline = self.load()?;
+                open.extend(self.plan(&pipeline).pacing_gaps(&pipeline));
+            }
             if open.is_empty() {
                 return Ok(repairs > 0);
             }
             if !may_repair(repairs, &told, &open) {
+                if required == 0 {
+                    return Ok(true);
+                }
                 return Err(format!(
                     "{} gate is blocking: {}",
                     stage.key().replace('_', " "),
@@ -554,10 +817,7 @@ impl Blueprint {
             }
             repairs += 1;
             told.extend(open.iter().map(|line| finding_key(line).to_string()));
-            let task = format!(
-                "The gate still blocks. Fix only what these findings name and return only what you change. Do not rewrite, add or delete anything else.\n\n- {}",
-                open.join("\n- ")
-            );
+            let task = repair_task(&open);
             let repaired = match stage {
                 Stage::Story | Stage::StoryReview => {
                     let kind = if stage == Stage::Story {
@@ -567,7 +827,7 @@ impl Blueprint {
                     };
                     self.write_story(stage, kind, &task).await
                 }
-                Stage::Intent => self.write_intent(&task, true).await,
+                Stage::Intent => self.repair_intent(&open).await,
                 Stage::Execution | Stage::DirectionReview => {
                     let pipeline = self.load()?;
                     let targets = self.target_shots(&pipeline);
@@ -622,6 +882,115 @@ impl Blueprint {
     }
 }
 
+/// `None` for a reply that could not be read even when asked again.
+fn readable(reply: Result<Value, String>) -> Result<Option<Value>, String> {
+    match reply {
+        Ok(reply) => Ok(Some(reply)),
+        Err(error) if error.contains(stage_calls::UNREADABLE) => {
+            tracing::warn!(%error, "stage reply ignored");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn repair_task(open: &[String]) -> String {
+    format!(
+        "The gate still blocks. Fix only what these findings name and return only what you change. Do not rewrite, add or delete anything else.\n\n- {}",
+        open.join("\n- ")
+    )
+}
+
+/// Narrows a story brief to the beats of one part and the lines they cover.
+fn keep_part(brief: &mut Value, part: &Part) {
+    let inside = |row: &Value| {
+        let start = row.pointer("/lines/0").and_then(Value::as_u64).unwrap_or(0) as usize;
+        part.beats
+            .iter()
+            .any(|beat| (beat.lines.0..=beat.lines.1).contains(&start))
+    };
+    let Some(scene) = brief.pointer_mut("/scenes/0") else {
+        return;
+    };
+    if let Some(beats) = scene.get_mut("beats").and_then(Value::as_array_mut) {
+        beats.retain(|row| {
+            let id = row.get("beat_id").and_then(Value::as_str).unwrap_or("");
+            part.beats.iter().any(|beat| beat.id == id)
+        });
+    }
+    for key in ["dialogue", "actions"] {
+        if let Some(rows) = scene.get_mut(key).and_then(Value::as_array_mut) {
+            rows.retain(|row| inside(row));
+        }
+    }
+}
+
+/// The files a direction call for this part may write.
+fn is_part_path(path: &str, part: &Part) -> bool {
+    let mine = [part.scene_id.clone()];
+    if !stage_calls::is_direction_path(path, &mine) {
+        return false;
+    }
+    match path.split('/').collect::<Vec<_>>().as_slice() {
+        [.., "staging.json"] => part.index == 0,
+        [.., "beats", beat, "shots", _, "shot.json"] => {
+            part.beats.iter().any(|row| row.id == *beat)
+        }
+        _ => false,
+    }
+}
+
+/// Each scene's findings, going by the shot, beat, line or scene ids they name.
+/// A finding that names none goes to every scene.
+fn route_findings(
+    pipeline: &Value,
+    scenes: &[String],
+    open: &[String],
+) -> Vec<(String, Vec<String>)> {
+    let mut owner = BTreeMap::<String, String>::new();
+    let shots = pipeline.get("shot_list").and_then(Value::as_array);
+    for shot in shots.into_iter().flatten() {
+        let text = |key: &str| shot.get(key).and_then(Value::as_str);
+        if let (Some(id), Some(scene)) = (text("shot_id"), text("scene_id")) {
+            owner.insert(id.into(), scene.into());
+        }
+    }
+    for scene in scenes {
+        owner.insert(scene.clone(), scene.clone());
+        for (pointer, key) in [
+            ("analysis/beats", "beat_id"),
+            ("breakdown/dialogue_occurrences", "occurrence_id"),
+        ] {
+            let rows = pipeline
+                .pointer(&format!("/scene_artifacts/{scene}/{pointer}"))
+                .and_then(Value::as_array);
+            for row in rows.into_iter().flatten() {
+                if let Some(id) = row.get(key).and_then(Value::as_str) {
+                    owner.insert(id.into(), scene.clone());
+                }
+            }
+        }
+    }
+    let mut routed = vec![Vec::new(); scenes.len()];
+    for line in open {
+        let named = line
+            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '-'))
+            .filter_map(|word| owner.get(word))
+            .collect::<BTreeSet<_>>();
+        for (index, scene) in scenes.iter().enumerate() {
+            if named.is_empty() || named.contains(scene) {
+                routed[index].push(line.clone());
+            }
+        }
+    }
+    scenes
+        .iter()
+        .cloned()
+        .zip(routed)
+        .filter(|(_, lines)| !lines.is_empty())
+        .collect()
+}
+
 /// The file or field a blocker line is about, without its changing detail.
 fn finding_key(line: &str) -> &str {
     line.split_once(':').map_or(line, |(key, _)| key)
@@ -655,7 +1024,9 @@ fn editorial_order(
     sorted.sort_by_key(|shot| {
         let id = text(shot, "shot_id");
         (
-            scenes.iter().position(|scene| *scene == text(shot, "scene_id")),
+            scenes
+                .iter()
+                .position(|scene| *scene == text(shot, "scene_id")),
             shot.get("source_start_line").and_then(Value::as_i64),
             previous
                 .iter()
@@ -767,6 +1138,7 @@ async fn author_episode(
             thinking: options
                 .thinking
                 .unwrap_or_else(|| film_settings::blueprint_flag("blueprint_thinking")),
+            limit: std::sync::Arc::new(tokio::sync::Semaphore::new(CALLS_AT_ONCE)),
         },
     };
     let review = options.reviews();
@@ -775,13 +1147,7 @@ async fn author_episode(
 
     if !run.prepared.story_scene_ids.is_empty() || !options.instruction.is_empty() {
         report_progress(progress, "story_scenes", 0.1);
-        let task = story_goal_scoped(
-            &options.instruction,
-            &run.prepared.story_scene_ids,
-            run.target,
-            &run.profile,
-        );
-        run.write_story(Stage::Story, Kind::Story, &task).await?;
+        run.author_story(&options.instruction).await?;
         if run.close_gate(Stage::Story).await? {
             repairs.push("story");
         }
@@ -814,9 +1180,7 @@ async fn author_episode(
     }
 
     report_progress(progress, "direction_scenes", 0.46);
-    let task =
-        direction_intent_goal_scoped(&run.prepared.changed_scene_ids, run.target, &run.profile);
-    run.write_intent(&task, false).await?;
+    run.author_intent().await?;
     if run.close_gate(Stage::Intent).await? {
         repairs.push("direction_intent");
     }
@@ -841,12 +1205,17 @@ async fn author_episode(
             direction_review_goal(),
             crate::craft_lint::craft_summary(&craft, 12)
         );
-        let user = run.shot_message(&task, &before, &targets)?;
-        let reply = run
-            .ask(Stage::DirectionReview, Kind::DirectionReview, &user)
+        let users = targets
+            .chunks(SHOTS_PER_REVIEW)
+            .map(|batch| run.shot_message(&task, &before, batch))
+            .collect::<Result<Vec<_>, _>>()?;
+        let replies = run
+            .ask_all(Stage::DirectionReview, Kind::DirectionReview, users)
             .await?;
         let mut pipeline = run.load()?;
-        stage_calls::apply_shots(&mut pipeline, &reply, &targets);
+        for (batch, reply) in targets.chunks(SHOTS_PER_REVIEW).zip(replies) {
+            stage_calls::apply_shots(&mut pipeline, &reply?, batch);
+        }
         crate::artifacts::write_workspace(&run.workspace, &pipeline)?;
         if run.close_gate(Stage::DirectionReview).await? {
             repairs.push("direction_review");
@@ -997,6 +1366,9 @@ fn direction_gate_blockers(
 ) -> Result<Vec<String>, String> {
     let mut pipeline = crate::artifacts::load_workspace(workspace)?;
     apply_source_lock(&mut pipeline, source_lock);
+    if !execution {
+        crate::settle::settle(&mut pipeline, script);
+    }
     compile_spatial(&mut pipeline)?;
     crate::artifacts::write_workspace(workspace, &pipeline)?;
     let gate = if execution {
@@ -1300,6 +1672,23 @@ mod tests {
             editorial_order(&shots, &scenes, &json!(["D", "A", "B", "C"]), &["A"]),
             ["D", "A", "B", "C"]
         );
+    }
+
+    #[test]
+    fn findings_reach_only_the_scenes_they_name() {
+        let pipeline = json!({
+            "shot_list": [{"shot_id": "S001_SH01", "scene_id": "S001"}, {"shot_id": "S002_SH01", "scene_id": "S002"}],
+            "scene_artifacts": {"S002": {"breakdown": {"dialogue_occurrences": [{"occurrence_id": "D7"}]}}}
+        });
+        let scenes = ["S001".to_string(), "S002".to_string()];
+        let open = [
+            "S001_SH01.duration_sec: too short".to_string(),
+            "shot_list.dialogue_lines: story dialogue occurrence D7 is not covered".to_string(),
+            "shot_list: too many shots".to_string(),
+        ];
+        let routed = route_findings(&pipeline, &scenes, &open);
+        assert_eq!(routed[0].1, [open[0].clone(), open[2].clone()]);
+        assert_eq!(routed[1].1, [open[1].clone(), open[2].clone()]);
     }
 
     #[test]

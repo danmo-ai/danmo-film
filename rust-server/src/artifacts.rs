@@ -293,10 +293,7 @@ pub fn normalize_duplicate_beat_ids(root: &Path) -> Result<usize, String> {
         let analysis_path = scenes_root.join(&scene_id).join("analysis.json");
         if analysis_path.exists() {
             let mut analysis = read_json(&analysis_path)?;
-            if let Some(beats) = analysis
-                .get_mut("beats")
-                .and_then(Value::as_array_mut)
-            {
+            if let Some(beats) = analysis.get_mut("beats").and_then(Value::as_array_mut) {
                 for row in beats {
                     if row.get("beat_id").and_then(Value::as_str) == Some(beat_id.as_str()) {
                         row["beat_id"] = json!(canonical);
@@ -315,10 +312,7 @@ pub fn normalize_duplicate_beat_ids(root: &Path) -> Result<usize, String> {
     Ok(renamed)
 }
 
-fn rewrite_shot_text(
-    dir: &Path,
-    replacements: &[(&str, String, String)],
-) -> Result<(), String> {
+fn rewrite_shot_text(dir: &Path, replacements: &[(&str, String, String)]) -> Result<(), String> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Ok(());
     };
@@ -370,8 +364,8 @@ pub fn load_workspace(root: &Path) -> Result<Value, String> {
     Err("session workspace has no pipeline.json or artifact files".into())
 }
 
-/// Fills `speaker_id` on occurrences read from the script, matching the
-/// written name against one character's name or aliases.
+/// Fills the character ids of occurrences read from the script: a speaker from
+/// the written name, an action from the one character it names.
 pub fn resolve_occurrence_speakers(root: &Path) -> Result<(), String> {
     let mut names: std::collections::BTreeMap<String, Option<String>> = Default::default();
     // Character files name their id by file name, so read them through the loader.
@@ -406,14 +400,31 @@ pub fn resolve_occurrence_speakers(root: &Path) -> Result<(), String> {
             continue;
         }
         let mut breakdown = read_json(&path)?;
-        let Some(rows) = breakdown
-            .get_mut("dialogue_occurrences")
-            .and_then(Value::as_array_mut)
-        else {
-            continue;
-        };
         let mut changed = false;
-        for row in rows {
+        let actions = breakdown
+            .get_mut("action_occurrences")
+            .and_then(Value::as_array_mut);
+        for row in actions.into_iter().flatten() {
+            let text = row.get("text").and_then(Value::as_str).unwrap_or("");
+            let empty = row
+                .get("character_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .is_empty();
+            let named = names
+                .iter()
+                .filter(|(name, _)| text.contains(name.as_str()))
+                .map(|(_, id)| id.as_deref())
+                .collect::<std::collections::BTreeSet<_>>();
+            if let (true, 1, Some(Some(id))) = (empty, named.len(), named.first()) {
+                row["character_id"] = json!(id);
+                changed = true;
+            }
+        }
+        let rows = breakdown
+            .get_mut("dialogue_occurrences")
+            .and_then(Value::as_array_mut);
+        for row in rows.into_iter().flatten() {
             let empty = row
                 .get("speaker_id")
                 .and_then(Value::as_str)
@@ -2760,9 +2771,15 @@ mod tests {
         .expect("unique beat");
         let renamed = normalize_duplicate_beat_ids(&root).expect("normalize");
         assert_eq!(renamed, 2);
-        assert!(root.join("artifacts/scenes/S001/beats/S001_B001/beat.json").exists());
-        assert!(root.join("artifacts/scenes/S002/beats/S002_B001/beat.json").exists());
-        assert!(root.join("artifacts/scenes/S001/beats/B002/beat.json").exists());
+        assert!(root
+            .join("artifacts/scenes/S001/beats/S001_B001/beat.json")
+            .exists());
+        assert!(root
+            .join("artifacts/scenes/S002/beats/S002_B001/beat.json")
+            .exists());
+        assert!(root
+            .join("artifacts/scenes/S001/beats/B002/beat.json")
+            .exists());
         assert!(!root.join("artifacts/scenes/S001/beats/B001").exists());
         let assembled = load_workspace(&root).expect("load");
         let s1 = assembled["scene_artifacts"]["S001"]["analysis"]["beats"]

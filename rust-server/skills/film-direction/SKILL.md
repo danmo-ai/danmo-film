@@ -1,6 +1,6 @@
 # film-direction
 
-Direct in two calls, shot intent then execution, with an optional review. Never rewrite story canon or approve the blueprint.
+Direct in two passes, shot intent then execution, with an optional review. Intent is written one scene (or part of a long scene) per call. Never rewrite story canon or approve the blueprint.
 
 ## Shot intent
 
@@ -14,7 +14,7 @@ Direct in two calls, shot intent then execution, with an optional review. Never 
 - Choose the camera like a director, from the beat's craft in the story brief: `shot_size` (`extreme_wide`, `wide`, `medium`, `medium_close`, `close`, `extreme_close`, `insert`, `empty`), `camera_angle` (`eye`, `high`, `low`, `overhead`) and `camera_move` (`static`, `push_in`, `pull_out`, `pan`, `track`, `handheld`). Open a new space with a wide establishing view, land reveals and turns on a closer size or an insert, cover the listener's reaction in dialogue, and do not cut between two shots of the same subject at the same size from the same station. `push_in`/`pull_out`/`track` need a different end station (push ends closer to the target, pull farther); `static`/`pan` keep one station. A `pan` turns from `camera_target_id` to `camera_end_target_id`; set it unless the pan follows a character who walks in this shot.
 - Own shot size/function, camera angle/move, duration, source span/excerpt, ordered `dialogue_lines`, `cast_bindings`, `prop_ids`, `spatial_intent` and `transition_in`.
 - `kind` is explicit: `dialogue` has a registry `speaker_id`; `voiceover` has no `speaker_id`. Spoken text is verbatim inside the shot source span; `excerpt` is trace only.
-- Select existing SceneSpace anchors. `camera_station_id` takes a `camera_station`, `camera_target_id` a `camera_target` (never a character mark), and `entry_marks`/`exit_marks` take a `character_mark`. Bind every visible cast member to a look and give them entry/exit character marks. A mark may set `posture` to `sit` or `lie` when the script has the character seated or lying at that point (leave it out for standing), and uses the anchor on that seat or bed. Pixel continuity needs written motivation.
+- Select existing SceneSpace anchors. `camera_station_id` takes a `camera_station`, `camera_target_id` a `camera_target` (never a character mark), and `entry_marks`/`exit_marks` take a `character_mark`. Bind every visible cast member to a look and give them entry/exit character marks. Every mark states `posture` (`stand`, `sit` or `lie`) and, when the character looks at someone or something, `gaze_ref` (that character, anchor or set entity id). A seated or lying character uses the anchor on that seat or bed, and two characters never share one anchor. When two characters face each other, set `axis_from_ref` and `axis_to_ref` to `character:<character_id>` on their shots. Pixel continuity needs written motivation.
 - Leave out the execution fields (`start_visual`, `end_visual`, `video_prompt`, `audio_prompt`, `negative_prompt`, `composition`, `performance`).
 - A shot must be long enough to speak its lines (4.5 Chinese characters a second unless the series sets another rate, plus 0.2s per line). Lengthen the shot or move whole lines; never shorten the text.
 - When the script writes a camera direction (特写, 插入镜头, 推镜, 拉镜, 摇镜, 跟拍, 俯拍, 仰拍, 闪回), a shot covering that line must do it. A flashback enters with a `dissolve` or `fade`.

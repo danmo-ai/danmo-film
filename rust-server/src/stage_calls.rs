@@ -218,6 +218,21 @@ pub fn is_story_path(path: &str, scope: &[String]) -> bool {
     story_file && in_scope(path, scope)
 }
 
+/// What the shared story setup writes: the registry, and each scene's header
+/// and set.
+pub fn is_story_setup_path(path: &str, scope: &[String]) -> bool {
+    is_story_path(path, scope)
+        && (path.starts_with("entities/")
+            || path == "artifacts/story.json"
+            || path.ends_with("/breakdown.json")
+            || path.ends_with("/space.json"))
+}
+
+/// What the story call of one scene writes.
+pub fn is_scene_story_path(path: &str, scene_id: &str) -> bool {
+    scene_of(path) == Some(scene_id) && !path.ends_with("/space.json") && is_story_path(path, &[])
+}
+
 pub fn is_direction_path(path: &str, scope: &[String]) -> bool {
     let Some(rest) = path.strip_prefix("artifacts/scenes/") else {
         return false;
@@ -293,6 +308,45 @@ pub fn apply_files(
     Ok(applied)
 }
 
+/// Gives the shots of a reply the next ids of their scene, so calls that share
+/// a scene cannot collide.
+pub fn number_shots(reply: &mut Value, scene_id: &str, count: &mut usize) {
+    let mut renamed = std::collections::BTreeMap::<String, String>::new();
+    let files = reply.get_mut("files").and_then(Value::as_array_mut);
+    for file in files.into_iter().flatten() {
+        let path = file.get("path").and_then(Value::as_str).unwrap_or("");
+        let parts = path.trim().split('/').collect::<Vec<_>>();
+        let [head @ .., "shots", old, "shot.json"] = parts.as_slice() else {
+            continue;
+        };
+        let id = renamed.entry((*old).to_string()).or_insert_with(|| {
+            *count += 1;
+            format!("{scene_id}_SH{count:02}")
+        });
+        let path = format!("{}/shots/{id}/shot.json", head.join("/"));
+        file["path"] = json!(path);
+        if let Some(content) = file.get_mut("content").and_then(Value::as_object_mut) {
+            content.remove("shot_id");
+        }
+    }
+}
+
+/// A direction repair may change a beat's type and nothing else about it.
+pub fn keep_beat_type_only(reply: &mut Value) {
+    let files = reply.get_mut("files").and_then(Value::as_array_mut);
+    for file in files.into_iter().flatten() {
+        let is_beat = file
+            .get("path")
+            .and_then(Value::as_str)
+            .is_some_and(|path| path.trim().ends_with("/beat.json"));
+        if let Some(content) = file.get_mut("content").and_then(Value::as_object_mut) {
+            if is_beat {
+                content.retain(|key, _| key == "beat_type");
+            }
+        }
+    }
+}
+
 /// Removes execution fields an intent reply wrote anyway.
 pub fn drop_execution_fields(reply: &mut Value) {
     let files = reply.get_mut("files").and_then(Value::as_array_mut);
@@ -359,6 +413,8 @@ pub struct Caller {
     pub run_id: String,
     pub job_id: String,
     pub thinking: bool,
+    /// Bounds the calls in flight across a run.
+    pub limit: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 impl Caller {
@@ -377,6 +433,11 @@ impl Caller {
         scope.job_id = self.job_id.clone();
         scope.step = stage.to_string();
         let thinking = self.thinking;
+        let _slot = self
+            .limit
+            .acquire()
+            .await
+            .map_err(|error| error.to_string())?;
         logs::scoped(scope, async {
             let reply = llm::chat_authoring(system, user, model, thinking).await?;
             match llm::parse_json_object(&reply) {
