@@ -128,7 +128,7 @@ fn render_and_bind(
     warnings.extend(rendered["warnings"].as_array().cloned().unwrap_or_default());
     let warnings = Value::Array(warnings);
     set_guide_warnings(episode_id, group_id, &warnings)?;
-    compile_groups(episode_id, output_size)?;
+    compile_groups(episode_id)?;
     Ok(warnings)
 }
 
