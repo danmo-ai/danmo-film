@@ -913,20 +913,29 @@ async fn ingest_url(
     base_url: &str,
     api_key: &str,
 ) -> Result<String, String> {
-    let mut request = reqwest::Client::new().get(url);
-    // The key belongs to the provider host only, never to a CDN result link.
-    let base = base_url.trim_end_matches('/');
-    if !api_key.is_empty() && !base.is_empty() && url.starts_with(&format!("{base}/")) {
-        request = request.bearer_auth(api_key);
-    }
-    let bytes = request
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|error| error.to_string())?
-        .bytes()
-        .await
-        .map_err(|error| error.to_string())?;
+    let bytes = if let Some(data) = url.strip_prefix("data:") {
+        let (_, encoded) = data
+            .split_once(";base64,")
+            .ok_or("inline result is not base64")?;
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+            .map_err(|error| format!("inline result: {error}"))?
+    } else {
+        let mut request = reqwest::Client::new().get(url);
+        // The key belongs to the provider host only, never to a CDN result link.
+        let base = base_url.trim_end_matches('/');
+        if !api_key.is_empty() && !base.is_empty() && url.starts_with(&format!("{base}/")) {
+            request = request.bearer_auth(api_key);
+        }
+        request
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|error| error.to_string())?
+            .bytes()
+            .await
+            .map_err(|error| error.to_string())?
+            .to_vec()
+    };
     let mime = match kind {
         "video" => "video/mp4",
         "audio" => "audio/wav",
@@ -1020,4 +1029,18 @@ fn result_url(raw: &Value) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn an_inline_result_is_stored_without_a_download() {
+        let _workspace = crate::paths::TestWorkspace::new();
+        let id = super::ingest_url("data:audio/wav;base64,UklGRg==", "audio", "", "")
+            .await
+            .expect("ingest");
+        let asset = crate::assets::get(&id).expect("lookup").expect("asset");
+        let path = crate::assets::resolved_path(&asset);
+        assert_eq!(std::fs::read(path).expect("bytes"), b"RIFF");
+    }
 }

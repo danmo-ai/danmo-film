@@ -96,7 +96,7 @@ Settings file `~/.danmo-film/config/settings.json` is version 2: `defaults`, a `
 Film UI / API  →  rust-server generation  →  model-client
                                               ├─ video → Make / Volcengine / DashScope / MiniMax
                                               ├─ image → Make / Volcengine / DashScope / MiniMax / OpenAI Images
-                                              └─ speech → Make / Volcengine SeedAudio / DashScope Qwen TTS / MiniMax
+                                              └─ speech → Make / Volcengine SeedAudio / DashScope Qwen TTS / MiniMax / OpenAI-compatible
 ```
 
 **One video request planner** (`video_plan.rs`) serves both preview and submit. It picks the duration tier, resolution and aspect from the output size (series, then episode, default `720x1280`), collects references, turns native audio off when the lines are dubbed, and blocks submit when a reference-mode shot's cast look has no reference image or the model cannot take what the shot needs. Per-model facts live in `video_capabilities.json` (keyed by protocol and model id; date and `:variant` suffixes also match); a user can override or add them with `providers.<id>.models.<model>.capability`. An unlisted model gets no duration limits and a preview warning, except Make, which fails because its fps is unknown. For video, `model-client` sends every field it is given or returns an error; image and speech requests can still drop fields. A new capability entry has to pass `every_listed_model_accepts_what_the_planner_sends`.
@@ -181,6 +181,7 @@ Audio jobs carry text plus a vendor voice id and go to a speech model on a versi
 
 - **Volcengine** (`volcengine`): Ark SeedAudio `POST /api/v3/contents/generations`, synchronous result URL. Voice catalog is the documented 豆包语音合成模型 2.0 static list (`rust-server/src/voices_catalog.json`); Ark has no live voice-list endpoint.
 - **Qwen Token Plan** (catalog `alibaba-token-plan-cn`): DashScope `POST /api/v1/services/audio/tts/SpeechSynthesizer`, base URL `https://token-plan.cn-beijing.maas.aliyuncs.com`. The regular `dashscope` audio preset targets the open-platform host; model ids stay vendor-owned and live-refreshed.
+- **OpenAI-compatible** (`openai`): `POST /audio/speech`, which replies with the audio itself; model-client returns it as a `data:` URL and Film stores it without a download. There is no voice list, so the voice id is typed in. OpenAI's own `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` shut down on 2027-01-06, and its Realtime replacement is not supported.
 - Settings **Models** lists speech models on each connection; default speech model is `defaults.speech` as `provider_id/model_id`.
 - Series settings pin a per-series `audio_model` (`provider_id/model_id`); the cast panel uses it for new voice bindings, and the server synthesizes with the character's `voice_vendor_id` and `voice_model_ref`: a series character's from the series, an episode character's from `episode.json`, where `POST /api/productions/episode/{episode_id}/voices/bind` writes it. Narrator voiceover has no voice yet. A synchronous speech reply without an audio URL fails with the vendor's message. If unset, the first enabled speech model is shown. A request without `provider/model` uses `defaults.speech`.
 
