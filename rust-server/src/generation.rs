@@ -98,6 +98,8 @@ pub async fn submit_group(
         "resolution": request.resolution,
         "aspect_ratio": request.aspect_ratio,
         "generate_audio": request.generate_audio,
+        // Group ids outlive a recompile; this says which compile paid for the take.
+        "compile_id": group.pointer("/state/compile_id").cloned().unwrap_or(json!("")),
     });
     let started = std::time::Instant::now();
     let request_log = json!({
@@ -778,7 +780,8 @@ async fn finish_video_job(
         .and_then(Value::as_str)
         .unwrap_or("");
     let live = crate::media_runtime::require_blueprint_approved(episode_id).is_ok()
-        && crate::media_runtime::require_live_group(episode_id, group_id).is_ok();
+        && crate::media_runtime::require_live_group(episode_id, group_id)
+            .is_ok_and(|group| same_compile(&group, &facts));
     let mut take = json!({
         "kind": "media_take",
         "id": take_id,
@@ -824,6 +827,17 @@ async fn finish_video_job(
         json!({ "asset_ids": [finished_asset], "take_id": take_id, "group_id": group_id }),
     );
     Ok(finished_asset)
+}
+
+fn same_compile(group: &Value, facts: &Value) -> bool {
+    let id = |value: &Value, pointer: &str| {
+        value
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    id(group, "/state/compile_id") == id(facts, "/compile_id")
 }
 
 async fn poll_video(

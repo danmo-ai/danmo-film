@@ -249,6 +249,7 @@ fn ensure_groups(episode_id: &str) -> Result<(), String> {
         .and_then(Value::as_str)
         .unwrap_or("");
     let production_id = format!("prod_{episode_id}");
+    let compile_id = uuid::Uuid::new_v4().simple().to_string();
     let mut previous = String::new();
     for shot in shots {
         let shot_id = shot.get("shot_id").and_then(Value::as_str).unwrap_or("");
@@ -275,6 +276,7 @@ fn ensure_groups(episode_id: &str) -> Result<(), String> {
             "status": "locked",
             "state": {
                 "production_id": production_id,
+                "compile_id": compile_id,
                 "compiled_group_id": group_id,
                 "shot_ids": [shot_id],
                 "scene_id": shot.get("scene_id").cloned().unwrap_or(json!("")),
