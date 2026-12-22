@@ -640,8 +640,16 @@ fn start_previz_job(
     group_id: &str,
     output_size: &str,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
+    static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let series_id = crate::previz_job::episode_series_id(episode_id)
         .map_err(|error| fail(StatusCode::NOT_FOUND, error))?;
+    let _starting = STARTING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // A second click joins the render already under way.
+    if let Some(job) = state.jobs.running("previz", episode_id, group_id) {
+        return Ok(json!({"job_id": job["id"], "status": job["status"]}));
+    }
     let job = state
         .jobs
         .create_scoped("previz", episode_id, &series_id, group_id, "");

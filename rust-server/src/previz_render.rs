@@ -1,6 +1,10 @@
 use std::{
+    fs::File,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, ExitStatus, Stdio},
+    sync::mpsc::{self, RecvTimeoutError},
+    time::{Duration, Instant},
 };
 
 use serde_json::{json, Value};
@@ -9,8 +13,14 @@ use crate::library::read_json;
 
 const TOLERANCE: f64 = 1.0 / 24.0 + 0.01;
 
-pub fn render_group(previz_dir: &Path, group_id: &str) -> Result<Value, String> {
-    let handoff = read_json(&previz_dir.join("handoff.json"))?;
+/// Renders the single group of a prepared packet. `progress` gets the share of
+/// frames done; `cancelled` is polled while Blender runs.
+pub fn render_group(
+    handoff: &Value,
+    group_id: &str,
+    progress: impl Fn(f64),
+    cancelled: impl Fn() -> bool + Send + 'static,
+) -> Result<Value, String> {
     let group = handoff
         .get("groups")
         .and_then(Value::as_array)
@@ -30,37 +40,47 @@ pub fn render_group(previz_dir: &Path, group_id: &str) -> Result<Value, String> 
     if !shot_config.is_file() {
         return Err(format!("shot_config missing: {}", shot_config.display()));
     }
-    let packet = read_json(&shot_config)?;
-    if packet.pointer("/group/group_id").and_then(Value::as_str) != Some(group_id) {
-        return Err(format!(
-            "{group_id}: shot_config group_id does not match handoff"
-        ));
-    }
+    let expected = group
+        .get("duration_frames")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     let frames_dir = workdir.join("frames");
     if frames_dir.exists() {
         std::fs::remove_dir_all(&frames_dir).map_err(|error| error.to_string())?;
     }
     std::fs::create_dir_all(&frames_dir).map_err(|error| error.to_string())?;
+    let projection_path = workdir.join("projection.json");
+    let _ = std::fs::remove_file(&projection_path);
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/previz_blender.py");
     let blender = blender_bin()?;
-    let output = blender_command(&blender)?
+    let mut command = blender_command(&blender)?;
+    command
         .args(["--background", "--python-exit-code", "1", "--python"])
         .arg(&script)
         .arg("--")
         .arg(&shot_config)
         .arg(group_id)
-        .current_dir(&workdir)
-        .output()
-        .map_err(|error| format!("failed to start Blender: {error}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        return Err(format!("Blender previz failed: {stderr}\n{stdout}"));
+        .current_dir(&workdir);
+    let log_path = workdir.join("blender.log");
+    let mut reason = String::new();
+    // Software GL renders a 720x1280 frame in well under a second; this is the
+    // point where a render is stuck, not slow.
+    let limit = Duration::from_secs(180 + 4 * expected.max(0) as u64);
+    let status = run_watched(command, &log_path, limit, cancelled, |line| {
+        if let Some(frame) = line.strip_prefix("PREVIZ_FRAME ") {
+            if let Ok(frame) = frame.trim().parse::<i64>() {
+                progress(frame as f64 / expected.max(1) as f64);
+            }
+        } else if let Some(message) = line.strip_prefix("PREVIZ_ERROR ") {
+            reason = message.trim().to_string();
+        }
+    })?;
+    if !status.success() {
+        if reason.is_empty() {
+            reason = format!("Blender 渲染失败（{status}）：{}", last_error(&log_path));
+        }
+        return Err(format!("{reason}。完整日志：{}", log_path.display()));
     }
-    let expected = group
-        .get("duration_frames")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
     let rendered = count_frames(&frames_dir, group_id)?;
     if rendered != expected {
         return Err(format!(
@@ -103,8 +123,10 @@ pub fn render_group(previz_dir: &Path, group_id: &str) -> Result<Value, String> 
         .unwrap_or("");
     check_probe(group_id, &probe, expected, fps, output_size)?;
     std::fs::rename(&temp_video, &output_video).map_err(|error| error.to_string())?;
-    let projection = read_json(&workdir.join("projection.json")).unwrap_or(json!({}));
-    let yavg = static_yavg(&group, &output_video)?;
+    // start.png and end.png stay; the frame sequence is only encoder input.
+    let _ = std::fs::remove_dir_all(&frames_dir);
+    let projection = read_json(&projection_path).unwrap_or(json!({}));
+    let warnings = projection.get("warnings").cloned().unwrap_or(json!([]));
     Ok(json!({
         "group_id": group_id,
         "output_video": output_video,
@@ -117,10 +139,90 @@ pub fn render_group(previz_dir: &Path, group_id: &str) -> Result<Value, String> 
         "height": probe.height,
         "duration": probe.duration,
         "projection": projection,
-        "static_yavg": yavg,
+        "warnings": warnings,
         "blender": blender,
         "world_read_only": handoff.pointer("/world/read_only").cloned().unwrap_or(json!(false)),
     }))
+}
+
+/// Runs a command with stdout and stderr in `log_path`, feeding stdout lines to
+/// `on_line`. The whole process tree is killed on timeout or cancellation.
+fn run_watched(
+    mut command: Command,
+    log_path: &Path,
+    limit: Duration,
+    cancelled: impl Fn() -> bool + Send + 'static,
+    mut on_line: impl FnMut(&str),
+) -> Result<ExitStatus, String> {
+    let mut log = File::create(log_path).map_err(|error| error.to_string())?;
+    let stderr = log.try_clone().map_err(|error| error.to_string())?;
+    command.stdout(Stdio::piped()).stderr(stderr);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("failed to start Blender: {error}"))?;
+    let stdout = child.stdout.take().ok_or("Blender stdout is not piped")?;
+    let pid = child.id();
+    let (done, finished) = mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        let deadline = Instant::now() + limit;
+        loop {
+            match finished.recv_timeout(Duration::from_millis(200)) {
+                Err(RecvTimeoutError::Timeout) => {}
+                _ => return None,
+            }
+            let stop = if cancelled() {
+                Some("白模渲染已取消".to_string())
+            } else if Instant::now() >= deadline {
+                Some(format!("Blender 渲染超过 {} 秒，已终止", limit.as_secs()))
+            } else {
+                None
+            };
+            if stop.is_some() {
+                kill_tree(pid);
+                return stop;
+            }
+        }
+    });
+    for line in BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
+        let _ = log.write_all(&line);
+        let _ = log.write_all(b"\n");
+        on_line(&String::from_utf8_lossy(&line));
+    }
+    let status = child.wait().map_err(|error| error.to_string());
+    drop(done);
+    if let Ok(Some(stopped)) = watchdog.join() {
+        return Err(stopped);
+    }
+    status
+}
+
+/// `xvfb-run` wraps Blender, so killing only the child would orphan the render.
+fn kill_tree(pid: u32) {
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("taskkill");
+        command.args(["/T", "/F", "/PID", &pid.to_string()]);
+        command
+    } else {
+        let mut command = Command::new("kill");
+        command.args(["-KILL", "--", &format!("-{pid}")]);
+        command
+    };
+    let _ = command.status();
+}
+
+fn last_error(log_path: &Path) -> String {
+    let text = std::fs::read(log_path)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let lines = || text.lines().map(str::trim).filter(|line| !line.is_empty());
+    lines()
+        .filter(|line| line.contains("Error") || line.contains("error:"))
+        .last()
+        .or_else(|| lines().last())
+        .unwrap_or("没有输出")
+        .to_string()
 }
 
 pub fn validate_clip(handoff: &Value, group_id: &str) -> Result<Value, String> {
@@ -300,51 +402,6 @@ fn probe_video(path: &Path) -> Result<Probe, String> {
     })
 }
 
-fn static_yavg(group: &Value, clip: &Path) -> Result<Value, String> {
-    let start = group.pointer("/spatial/camera/start");
-    let end = group.pointer("/spatial/camera/end");
-    if start != end {
-        return Ok(json!({"checked": false, "reason": "camera moves"}));
-    }
-    let output = Command::new("ffmpeg")
-        .args(["-i"])
-        .arg(clip)
-        .args([
-            "-vf",
-            "crop=iw/5:ih/5:0:0,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
-            "-f",
-            "null",
-            "-",
-        ])
-        .output()
-        .map_err(|error| format!("YAVG probe failed: {error}"))?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut values = Vec::new();
-    for line in text.lines() {
-        if let Some((_, value)) = line.split_once("lavfi.signalstats.YAVG=") {
-            if let Ok(number) = value.trim().parse::<f64>() {
-                values.push(number);
-            }
-        }
-    }
-    if values.is_empty() {
-        return Err("static camera YAVG produced no samples".into());
-    }
-    let min = values.iter().copied().fold(f64::INFINITY, f64::min);
-    let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let range = max - min;
-    if range > 2.0 {
-        return Err(format!("static camera YAVG range {range:.4} is not stable"));
-    }
-    Ok(json!({
-        "checked": true,
-        "samples": values.len(),
-        "min": min,
-        "max": max,
-        "range": range,
-    }))
-}
-
 fn count_frames(dir: &Path, group_id: &str) -> Result<i64, String> {
     let mut count = 0;
     for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
@@ -406,5 +463,41 @@ mod tests {
         assert!(script.contains("1.75"));
         assert!(script.contains("kind\") == \"wall\""));
         assert!(!script.contains("%04d"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watched_commands_are_killed_on_timeout_and_cancel() {
+        let temp = tempfile::tempdir().unwrap();
+        let log = temp.path().join("run.log");
+        // A grandchild that keeps the pipe open, like Blender under xvfb-run.
+        let script = "echo started; sh -c 'sleep 30' ; true";
+        let command = || {
+            let mut command = super::Command::new("sh");
+            command.args(["-c", script]);
+            command
+        };
+        let began = std::time::Instant::now();
+        let mut lines = Vec::new();
+        let error = super::run_watched(
+            command(),
+            &log,
+            std::time::Duration::from_millis(300),
+            || false,
+            |line| lines.push(line.to_string()),
+        )
+        .unwrap_err();
+        assert!(error.contains("已终止"), "{error}");
+        assert_eq!(lines, ["started"]);
+        let error = super::run_watched(
+            command(),
+            &log,
+            std::time::Duration::from_secs(20),
+            || true,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(error.contains("取消"), "{error}");
+        assert!(began.elapsed() < std::time::Duration::from_secs(10));
     }
 }

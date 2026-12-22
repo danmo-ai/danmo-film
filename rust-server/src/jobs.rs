@@ -70,6 +70,19 @@ impl JobStore {
             .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
     }
 
+    /// A job of this process that is still running for the same group.
+    pub fn running(&self, kind: &str, episode_id: &str, group_id: &str) -> Option<Value> {
+        let live = self.inner.lock().ok()?;
+        live.values()
+            .find(|job| {
+                job["status"] == "running"
+                    && job["kind"] == kind
+                    && job["episode_id"] == episode_id
+                    && job["group_id"] == group_id
+            })
+            .cloned()
+    }
+
     pub fn create(&self, kind: &str, episode_id: &str, series_id: &str) -> Value {
         let id = format!("fjob_{}", uuid::Uuid::new_v4().simple());
         let now = now_stamp();

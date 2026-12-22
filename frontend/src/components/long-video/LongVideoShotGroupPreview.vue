@@ -129,7 +129,7 @@
               <span>{{ guideAssetId ? (zh ? '运动 / 站位 / 节奏引导' : 'Motion / blocking / pacing guide') : (zh ? '生成白模，或上传已有视频' : 'Render a blockout, or upload an existing clip') }}</span>
             </div>
             <DqButton size="sm" type="text" :loading="guideBusy" @click="onGeneratePreviz">
-              {{ zh ? '生成白模' : 'Render blockout' }}
+              {{ renderStatus?.group === preview.group_id ? renderStatus.label : (zh ? '生成白模' : 'Render blockout') }}
             </DqButton>
             <DqButton size="sm" type="text" :loading="guideBusy" @click="guideInput?.click()">
               {{ guideAssetId ? (zh ? '更换' : 'Replace') : (zh ? '绑定' : 'Bind') }}
@@ -146,6 +146,9 @@
           {{ zh ? '这条白模来自上一版剪辑，与当前镜头组不一致，请重新渲染并更换绑定。' : 'This blockout was rendered from an earlier cut. Re-render and replace it before using it as a guide.' }}
         </p>
         <p v-if="guideError" class="lv-shot-group-preview__error">{{ guideError }}</p>
+        <ul v-if="guideAssetId && preview.guide_video_warnings?.length" class="lv-guide-warnings">
+          <li v-for="warning in preview.guide_video_warnings" :key="warning">{{ warning }}</li>
+        </ul>
       </section>
 
       <section class="lv-shot-group-preview__section">
@@ -406,6 +409,7 @@ const guideInput = ref<HTMLInputElement | null>(null);
 const guideAssetId = ref(props.preview?.guide_video_asset_ref ?? '');
 const guideBusy = ref(false);
 const guideError = ref('');
+const renderStatus = ref<{ group: string; label: string } | null>(null);
 // The server flags a clip rendered from another cut; bind/unbind stays manual.
 const guideStale = computed(() => props.preview?.guide_video_stale === true);
 const activePromptTab = ref<'video' | 'previz'>('video');
@@ -432,15 +436,22 @@ watch(
 
 async function onGeneratePreviz() {
   if (!props.episodeId || !props.preview?.group_id) return;
+  const groupID = props.preview.group_id;
   guideBusy.value = true;
   guideError.value = '';
   try {
-    const started = await api.production.runGroupPreviz(props.episodeId, props.preview.group_id, props.outputSize || '');
+    const started = await api.production.runGroupPreviz(props.episodeId, groupID, props.outputSize || '');
     if (!started.job_id) throw new Error(zh.value ? '白模任务没有返回 job_id' : 'Previz job returned no job_id');
     const deadline = Date.now() + 21 * 60 * 1000;
     for (;;) {
       const job = await api.jobs.get(started.job_id);
       if (job.status === 'completed') break;
+      renderStatus.value = {
+        group: groupID,
+        label: job.phase === 'queued'
+          ? (zh.value ? '排队中' : 'Queued')
+          : `${zh.value ? '渲染中' : 'Rendering'} ${Math.round((job.progress ?? 0) * 100)}%`,
+      };
       if (job.status === 'failed' || job.status === 'cancelled') {
         throw new Error(job.error || (zh.value ? '白模生成失败' : 'Blockout render failed'));
       }
@@ -450,9 +461,11 @@ async function onGeneratePreviz() {
     emit('saved');
     toast.success(zh.value ? '白模视频已生成并绑定' : 'Blockout video rendered and bound');
   } catch (e) {
-    guideError.value = e instanceof Error ? e.message : String(e);
+    const message = e instanceof Error ? e.message : String(e);
+    guideError.value = props.preview?.group_id === groupID ? message : `${groupID}: ${message}`;
   } finally {
     guideBusy.value = false;
+    renderStatus.value = null;
   }
 }
 
@@ -470,7 +483,8 @@ async function onGuideSelected(event: Event) {
       output_size: props.outputSize || undefined,
     });
     if (!handoff.groups.some((group) => group.group_id === groupID)) {
-      throw new Error(zh.value ? '交接包中找不到当前镜头组' : 'The current shot group is missing from the handoff');
+      const reason = handoff.skipped?.find((group) => group.group_id === groupID)?.error;
+      throw new Error(reason || (zh.value ? '交接包中找不到当前镜头组' : 'The current shot group is missing from the handoff'));
     }
     const uploaded = (await api.gen.uploadAsset(file, {
       previz_world_id: handoff.world?.world_id ?? '',
@@ -481,7 +495,7 @@ async function onGuideSelected(event: Event) {
     if (!assetId) throw new Error(zh.value ? '上传未返回资产 ID' : 'Upload returned no asset id');
     await api.production.bindGroupGuideVideo(props.episodeId, groupID, assetId);
     guideAssetId.value = assetId;
-    toast.success(zh ? '参考视频已绑定为本组引导' : 'Guide video bound to this group');
+    toast.success(zh.value ? '参考视频已绑定为本组引导' : 'Guide video bound to this group');
   } catch (e) {
     guideError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -850,6 +864,7 @@ async function runSemanticReview() {
 .lv-shot-group-preview__section-head span { color: var(--dq-label-tertiary); font-size: var(--film-text-xs); }
 .lv-ref-entities { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
 .lv-guide-preview { grid-column: 1 / -1; }
+.lv-guide-warnings { margin: 0; padding-left: 18px; font-size: var(--film-text-xs); line-height: 1.6; color: var(--dq-warning); }
 /* The blockout card is a full-width row of its own section: title/subtitle stay
    readable instead of being squeezed out by the thumbnail and action buttons. */
 .lv-ref-entity--guide { grid-column: 1 / -1; }
