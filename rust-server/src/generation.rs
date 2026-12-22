@@ -971,7 +971,7 @@ async fn finish_video_job(
     let asset_id = ingest_url(&url, "video").await?;
     let duration = probe_duration(&asset_id).unwrap_or(0.0);
     let finished_asset = asset_id.clone();
-    let take_id = format!("take_{}", now_stamp());
+    let take_id = format!("take_{}", uuid::Uuid::new_v4().simple());
     let episode =
         find_episode(episode_id)?.ok_or_else(|| "long video episode not found".to_string())?;
     let series_id = episode
