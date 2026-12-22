@@ -99,6 +99,8 @@ Film UI / API  →  rust-server generation  →  model-client
                                               └─ speech → Make / Volcengine SeedAudio / DashScope Qwen TTS / MiniMax
 ```
 
+**One video request planner** (`video_plan.rs`) serves both preview and submit. It picks the duration tier, resolution and aspect from the output size (series, then episode, default `720x1280`), collects references, turns native audio off when the lines are dubbed, and blocks submit when a cast look has no reference image or the model cannot take what the shot needs. Per-model facts live in `video_capabilities.json` (keyed by protocol and exact model id); a user can override or add them with `providers.<id>.models.<model>.capability`. An unlisted model gets no duration limits and a preview warning, except Make, which fails because its fps is unknown. `model-client` sends every field it is given or returns an error; it never drops one.
+
 Vendor calls use the native async (or sync-image) HTTP API. Model lists come from live refresh. Film stages `fas_*` inputs for the job only, then downloads result bytes into the local asset library.
 
 ### Shot continuity, grouping and control modes
@@ -149,7 +151,7 @@ The renderer keeps metric Z-up geometry: entity `position` is the base centre (z
 - the tail frame is taken at `duration - 1/12s` instead of the blurred last frame, and is rejected when black or blown out (`assemble.CheckFrameUsable`); the tail clip defaults to 2s;
 - the group records `continuation_source_take_id`; when the upstream group accepts a different take, dependent groups go `stale` and recompiling re-extracts and re-locks them.
 
-**The EDL runs on measured take durations**, never on planned shot sums. Ingest probes real durations with ffprobe; missing metadata is probed on demand and fails loud when unmeasurable. Planned shot durations are relative shares inside a group, and dialogue/subtitle/ambience timings scale into the measured window, so a longer or shorter take can no longer desync picture and sound or silently lose its ending.
+**The EDL cuts takes back to the planned length** (`timeline_build.rs`): video is generated at the model's next duration tier, and each clip's out point is the planned shot duration, extended only as far as needed to finish its dialogue and never past the measured footage. A take generated with native audio keeps its own sound and gets no TTS clips; a silent take needs dubbed audio for every dialogue line or compile fails loud (undubbed voiceover keeps a subtitle and a warning). Dialogue and subtitle cues go on their own EDL tracks in the six-track shape the workbench edits. Render (`timeline_render.rs`) trims, scales to the output size, mixes the tracks, normalizes loudness, burns subtitles (needs libass and a CJK font) and writes an `.srt` next to the video.
 
 Media reuse after a locked revision compares **scene-ordinal-free per-shot content hashes** (`ShotReuseManifestHash`, stored per group as `shot_reuse_hashes`), not re-derived group hashes: repacking for a different model or renumbering scenes on a pure reorder no longer invalidates unchanged shots. Groups published before this field existed are conservatively invalidated once and recompiled.
 
