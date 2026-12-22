@@ -4,6 +4,7 @@ import type {
   NovelPlanConfig,
   ProductionRecord,
 } from '@/types';
+import { serverDate } from './serverDate';
 
 export type NovelWorkspaceStage = 'source' | 'bible' | 'plan' | 'candidates' | 'write';
 export type NovelWorkspaceStageStatus = 'pending' | 'review' | 'blocked' | 'ready';
@@ -63,7 +64,7 @@ export function stateNumber(aggregate: ProductionRecord | null | undefined, key:
 /** Server lists are newest-first; timestamps also make synthetic/legacy rows deterministic. */
 export function latestNovelAggregate(rows: ProductionRecord[]): ProductionRecord | null {
   return [...rows].sort((a, b) => {
-    const time = Date.parse(b.updated_at || '') - Date.parse(a.updated_at || '');
+    const time = serverDate(b.updated_at).getTime() - serverDate(a.updated_at).getTime();
     if (Number.isFinite(time) && time !== 0) return time;
     return b.id.localeCompare(a.id);
   })[0] ?? null;

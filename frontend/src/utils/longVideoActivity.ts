@@ -1,3 +1,5 @@
+import { serverDate } from './serverDate';
+
 export function activityStatusLabelKey(status: string): string {
   const map: Record<string, string> = {
     queued: 'video.longVideoActivityStatusQueued',
@@ -23,7 +25,7 @@ export function formatActivityTime(iso: string, locale: string): string {
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-    }).format(new Date(iso));
+    }).format(serverDate(iso));
   } catch {
     return iso;
   }

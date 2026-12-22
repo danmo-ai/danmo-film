@@ -390,6 +390,7 @@ import {
   sceneEnvironmentForPrompt,
   sceneMasterRefAssetId,
 } from '@/utils/longVideoEpisode';
+import { serverDate } from '@/utils/serverDate';
 type WorkspaceTab = 'settings' | 'cast' | 'scenes' | 'props' | 'episodes';
 
 const route = useRoute();
@@ -679,7 +680,7 @@ function onWorkspaceTabKeydown(event: KeyboardEvent) {
 function formatUpdated(iso: string): string {
   if (!iso) return '';
   try {
-    return new Date(iso).toLocaleString(locale.value === 'zh' ? 'zh-CN' : 'en-US', {
+    return serverDate(iso).toLocaleString(locale.value === 'zh' ? 'zh-CN' : 'en-US', {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',

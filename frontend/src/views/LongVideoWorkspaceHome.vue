@@ -143,6 +143,7 @@ import type { LongVideoSeriesSummary } from '@/types';
 import { defaultSeriesState } from '@/utils/longVideoSeries';
 import { useLongVideoRegistry } from '@/composables/useLongVideoRegistry';
 import FilmPageHeader from '@/components/shell/FilmPageHeader.vue';
+import { serverDate } from '@/utils/serverDate';
 
 const router = useRouter();
 const { locale } = useI18n();
@@ -167,7 +168,7 @@ function formatUpdated(iso: string): string {
   try {
     return new Intl.DateTimeFormat(locale.value === 'zh' ? 'zh-CN' : 'en-US', {
       month: 'short', day: 'numeric',
-    }).format(new Date(iso));
+    }).format(serverDate(iso));
   } catch {
     return '';
   }
