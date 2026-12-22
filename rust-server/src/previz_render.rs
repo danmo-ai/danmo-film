@@ -43,8 +43,8 @@ pub fn render_group(previz_dir: &Path, group_id: &str) -> Result<Value, String> 
     std::fs::create_dir_all(&frames_dir).map_err(|error| error.to_string())?;
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/previz_blender.py");
     let blender = blender_bin()?;
-    let output = Command::new(&blender)
-        .args(["--background", "--python"])
+    let output = blender_command(&blender)?
+        .args(["--background", "--python-exit-code", "1", "--python"])
         .arg(&script)
         .arg("--")
         .arg(&shot_config)
@@ -358,6 +358,26 @@ fn count_frames(dir: &Path, group_id: &str) -> Result<i64, String> {
         }
     }
     Ok(count)
+}
+
+/// Workbench needs a GL context. On Linux a virtual display is used whenever it is
+/// installed, so a render never depends on the session's `DISPLAY` being usable.
+fn blender_command(blender: &Path) -> Result<Command, String> {
+    if !cfg!(target_os = "linux") {
+        return Ok(Command::new(blender));
+    }
+    if Command::new("xvfb-run").arg("--help").output().is_ok() {
+        let mut command = Command::new("xvfb-run");
+        command.arg("-a").arg(blender);
+        return Ok(command);
+    }
+    let has_display = ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some());
+    if !has_display {
+        return Err("Blender 在无显示器的 Linux 上需要 xvfb-run，请安装 xvfb".into());
+    }
+    Ok(Command::new(blender))
 }
 
 fn blender_bin() -> Result<PathBuf, String> {

@@ -25,6 +25,8 @@ make backend          # API only
 make frontend-dev     # Vite only (after npm install)
 ```
 
+White-model rendering (生成白模) needs `blender` (or `BLENDER_BIN`) and `ffmpeg`; Linux servers also need `xvfb-run`.
+
 Settings file: `~/.danmo-film/config/settings.json` (also editable in UI **Settings**). Workspace defaults to `./db`; override with `DANMO_FILM_WORKSPACE`.
 
 ```json
@@ -61,7 +63,7 @@ Use each vendor’s **open-platform** API Key + native Base URL (Settings defaul
 ## Layout
 
 - `rust-server/` — API process (REST, catalog, blueprint authoring, library SoR)
-- `rust-server/skills/` — `film-story`, `film-direction`, `film-previz`
+- `rust-server/skills/` — `film-story`, `film-direction`
 - `docs/template-schema.md` — story, direction, and entity artifact templates
 - `frontend/` — Film UI (long-video studio)
 - `cmd/danmo-film/` and `core/` — frozen Go reference; the live API reads episode artifact files and the `pipeline.json` index

@@ -96,7 +96,6 @@ function agentBrief(world: PrevizWorldSummary) {
   const selectedSeries = bindSelection[world.world_id] || world.bound_series?.[0]?.series_id || '';
   const lines = [
     copy('## 白模世界', '## White-model world'),
-    '- skill: film-previz',
     `- world_id: ${world.world_id}`,
     `- world_dir: ${world.root}`,
     '- expected: world.blend, world.json',
@@ -105,8 +104,8 @@ function agentBrief(world: PrevizWorldSummary) {
   lines.push(
     '',
     zh.value
-      ? '剧的绑定由操作员在 Film 完成。已建成的世界只读。镜头组白模由工作台「生成白模」提交内嵌 film-previz。'
-      : 'The operator binds the series in Film. A built world stays read-only. Shot-group blockouts are submitted by Render blockout to the embedded film-previz skill.',
+      ? '剧的绑定由操作员在 Film 完成。已建成的世界只读。镜头组白模由工作台「生成白模」直接渲染。'
+      : 'The operator binds the series in Film. A built world stays read-only. Render blockout renders shot-group blockouts directly.',
   );
   return lines.join('\n');
 }
@@ -119,7 +118,7 @@ onMounted(load);
     <FilmPageHeader
       :eyebrow="copy('共享世界库', 'Shared world library')"
       :title="copy('白模世界', 'Previz Worlds')"
-      :lead="copy('管理剧集共用的只读白模世界。Film 创建目录和清单；已建成的 world.blend 由内嵌 film-previz 只读使用。', 'Manage read-only shared blockout worlds. Film creates directories and manifests; embedded film-previz reads a built world.blend.')"
+      :lead="copy('管理剧集共用的只读白模世界。Film 创建目录和清单；渲染白模时只读使用已建成的 world.blend。', 'Manage read-only shared blockout worlds. Film creates directories and manifests; blockout rendering reads a built world.blend.')"
     >
       <template #actions>
         <DqButton size="sm" :loading="loading" @click="load">{{ copy('刷新', 'Refresh') }}</DqButton>
@@ -141,7 +140,7 @@ onMounted(load);
         {{ copy('创建空世界', 'Create empty world') }}
       </DqButton>
       <p class="previz-worlds-create__hint">
-        {{ copy('创建时复制空白 Blender 项目。剧可以先绑定；已建成的世界由 film-previz 只读使用。', 'Creation copies a blank Blender project. The series can bind first; film-previz reads a built world without modifying it.') }}
+        {{ copy('创建时复制空白 Blender 项目。剧可以先绑定；渲染白模时只读使用已建成的世界。', 'Creation copies a blank Blender project. The series can bind first; blockout rendering reads a built world without modifying it.') }}
       </p>
       <p v-if="createError" class="previz-worlds-error">{{ createError }}</p>
     </form>
