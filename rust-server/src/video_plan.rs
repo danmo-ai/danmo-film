@@ -782,8 +782,21 @@ mod tests {
     }
 
     fn plan(pipe: &Value, protocol: &str, model: &str, size: &str) -> VideoPlan {
+        plan_from(pipe, protocol, model, size, &json!({}))
+    }
+
+    fn plan_from(
+        pipe: &Value,
+        protocol: &str,
+        model: &str,
+        size: &str,
+        state: &Value,
+    ) -> VideoPlan {
         let spec = spec_for(protocol, model, None).unwrap();
-        let group = json!({"state": {"shot_ids": ["S1"], "duration_sec": 2.5}});
+        let mut group = json!({"state": {"shot_ids": ["S1"], "duration_sec": 2.5}});
+        for (key, value) in state.as_object().unwrap() {
+            group["state"][key] = value.clone();
+        }
         build_plan(PlanInput {
             pipe,
             group: &group,
@@ -948,6 +961,56 @@ mod tests {
             json!({"still_asset_ref": "fas_still", "still_approved": true, "submit_count": 3}),
         );
         assert!(plan.blockers[0].contains("重试上限"));
+    }
+
+    #[test]
+    fn every_listed_model_accepts_what_the_planner_sends() {
+        let registry = model_client::builtin_registry();
+        let listed: Value = serde_json::from_str(include_str!("video_capabilities.json")).unwrap();
+        let mut data = pipe("fas_cast", "");
+        data["shot_list"][0]["video_prompt"] = json!("周敏抓住门把手");
+        data["shot_list"][0]["negative_prompt"] = json!("画面文字");
+        let mut no_cast = data.clone();
+        no_cast["shot_list"][0]["cast_bindings"] = json!([]);
+        no_cast["shot_list"][0]["location_id"] = json!("");
+        let states = [
+            json!({}),
+            json!({"still_asset_ref": "fas_still", "still_approved": true}),
+            json!({"depends_on_group_id": "SG_S0", "continuation_frame_asset_ref": "fas_tail"}),
+            json!({"depends_on_group_id": "SG_S0", "continuation_frame_asset_ref": "fas_tail",
+                "continuation_video_asset_ref": "fas_clip"}),
+            json!({"guide_video_asset_ref": "fas_guide"}),
+        ];
+
+        for entry in listed["entries"].as_array().unwrap() {
+            let protocol = entry["protocol"].as_str().unwrap();
+            for model in entry["models"].as_array().unwrap() {
+                let model = model.as_str().unwrap();
+                let mut sent = 0;
+                for (data, state) in [&data, &no_cast]
+                    .into_iter()
+                    .flat_map(|data| states.iter().map(move |state| (data, state)))
+                {
+                    let plan = plan_from(data, protocol, model, "720x1280", state);
+                    if !plan.blockers.is_empty() {
+                        continue;
+                    }
+                    let endpoint = model_client::MediaEndpoint {
+                        protocol_id: protocol.into(),
+                        base_url: "http://vendor".into(),
+                        api_key: "key".into(),
+                        flavor: model_client::EndpointFlavor::default(),
+                    };
+                    let request = model_client::MediaRequest::Video(plan.request);
+                    if let Err(error) = registry.get(protocol).unwrap().create(&request, &endpoint)
+                    {
+                        panic!("{protocol}/{model} with {state}: {error}");
+                    }
+                    sent += 1;
+                }
+                assert!(sent > 0, "{protocol}/{model} was never sent");
+            }
+        }
     }
 
     #[test]
