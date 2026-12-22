@@ -2,10 +2,16 @@ use serde_json::{json, Value};
 
 use crate::{
     assets,
-    library::{find_episode, find_record, now_stamp, read_json, write_json, write_record},
+    library::{
+        find_episode, find_record, load_latest_pipeline, now_stamp, read_json, write_json,
+        write_record,
+    },
     media_runtime::live_groups,
     paths::library_root,
     production::production_snapshot,
+    speech,
+    timeline_build::{build_timeline, GroupFacts, LineFacts},
+    timeline_render, video_plan,
 };
 
 pub fn timeline_status(episode_id: &str) -> Result<Value, String> {
@@ -32,51 +38,30 @@ pub fn timeline_status(episode_id: &str) -> Result<Value, String> {
 
 pub fn compile_timeline(episode_id: &str, options: &Value) -> Result<Value, String> {
     crate::media_runtime::require_blueprint_approved(episode_id)?;
-    let groups = live_groups(episode_id)?;
-    let mut clips = Vec::new();
-    let mut cursor = 0.0;
-    for group in groups {
-        let group_id = crate::media_runtime::group_public_id(&group);
-        let take_id = accepted_take_id(&group);
-        if take_id.is_empty() {
-            return Err(format!("group {group_id} has no accepted take"));
-        }
-        let take = find_record("media_take", &take_id)?
-            .ok_or_else(|| format!("take {take_id} not found"))?;
-        let asset_id = take
-            .pointer("/state/asset_id")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let duration = measured_duration(asset_id)
-            .ok_or_else(|| format!("take {take_id} has no measured duration"))?;
-        clips.push(json!({
-            "clip_id": format!("clip_{group_id}"),
-            "group_id": group_id,
-            "take_id": take_id,
-            "asset_id": asset_id,
-            "start_sec": cursor,
-            "duration_sec": duration,
-        }));
-        cursor += duration;
+    let pipe = load_latest_pipeline(episode_id)?;
+    let mut groups = Vec::new();
+    for group in live_groups(episode_id)? {
+        groups.push(group_facts(&pipe, &group)?);
     }
-    if clips.is_empty() {
+    if groups.is_empty() {
         return Err("EDL compile requires accepted takes".into());
     }
-    let fps = options.get("fps").and_then(Value::as_i64).unwrap_or(24);
-    let width = options.get("width").and_then(Value::as_i64).unwrap_or(720);
-    let height = options
-        .get("height")
-        .and_then(Value::as_i64)
-        .unwrap_or(1280);
-    let timeline = json!({
-        "timeline_id": format!("prod_{episode_id}_timeline"),
-        "production_ref": format!("prod_{episode_id}"),
-        "fps": fps,
-        "width": width,
-        "height": height,
-        "duration_sec": cursor,
-        "tracks": [{"track_id": "video", "kind": "video", "clips": clips}],
-    });
+    let size = video_plan::episode_output_size(episode_id, "");
+    let (default_width, default_height) = video_plan::parse_size(&size)
+        .ok_or_else(|| format!("output size {size} must be WIDTHxHEIGHT"))?;
+    let option = |key: &str| {
+        options
+            .get(key)
+            .and_then(Value::as_i64)
+            .filter(|value| *value > 0)
+    };
+    let timeline = build_timeline(
+        episode_id,
+        option("fps").unwrap_or(24),
+        option("width").unwrap_or(i64::from(default_width)),
+        option("height").unwrap_or(i64::from(default_height)),
+        &groups,
+    )?;
     let episode =
         find_episode(episode_id)?.ok_or_else(|| "long video episode not found".to_string())?;
     let series_id = episode
@@ -147,73 +132,20 @@ pub fn render_timeline(episode_id: &str) -> Result<Value, String> {
     crate::media_runtime::require_blueprint_approved(episode_id)?;
     let status = timeline_status(episode_id)?;
     let timeline = status.get("timeline").cloned().unwrap_or(json!({}));
-    let clips = timeline
-        .pointer("/tracks/0/clips")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if clips.is_empty() {
-        return Err("EDL render requires a compiled timeline with clips".into());
-    }
-    let mut list = String::new();
-    for clip in &clips {
-        let asset_id = clip
-            .get("asset_id")
-            .or_else(|| clip.get("asset_ref"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let asset =
-            assets::get(asset_id)?.ok_or_else(|| format!("clip asset {asset_id} not found"))?;
-        let escaped = asset.file_path.replace('\'', "'\\''");
-        list.push_str(&format!("file '{escaped}'\n"));
-    }
     let dir = crate::paths::workspace_dir()
         .join("renders")
         .join(episode_id);
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let list_path = dir.join("concat.txt");
-    std::fs::write(&list_path, list).map_err(|error| error.to_string())?;
-    let output = dir.join(format!("render_{}.mp4", now_stamp()));
-    let copied = std::process::Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            list_path.to_str().unwrap_or(""),
-            "-c",
-            "copy",
-            output.to_str().unwrap_or(""),
-        ])
-        .output()
-        .map_err(|error| format!("ffmpeg: {error}"))?;
-    if !copied.status.success() {
-        let encoded = std::process::Command::new("ffmpeg")
-            .args([
-                "-y",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                list_path.to_str().unwrap_or(""),
-                "-c:v",
-                "libx264",
-                "-c:a",
-                "aac",
-                output.to_str().unwrap_or(""),
-            ])
-            .output()
-            .map_err(|error| format!("ffmpeg: {error}"))?;
-        if !encoded.status.success() {
-            return Err(format!(
-                "ffmpeg render failed: {}",
-                String::from_utf8_lossy(&encoded.stderr)
-            ));
-        }
-    }
+    let rendered = timeline_render::render(
+        &timeline,
+        |asset_id| {
+            let asset =
+                assets::get(asset_id)?.ok_or_else(|| format!("clip asset {asset_id} not found"))?;
+            Ok(assets::resolved_path(&asset))
+        },
+        &dir,
+        &format!("render_{}", now_stamp()),
+    )?;
+    let output = rendered.video;
     let bytes = std::fs::read(&output).map_err(|error| error.to_string())?;
     let asset_id = assets::create_from_bytes("video", "video/mp4", "film-render", &bytes)?;
     let mut record = find_record("production_pipeline", &format!("prod_{episode_id}"))?
@@ -224,6 +156,7 @@ pub fn render_timeline(episode_id: &str) -> Result<Value, String> {
     Ok(json!({
         "asset_id": asset_id,
         "output_path": output,
+        "subtitles_path": rendered.subtitles,
         "timeline_hash": status.get("timeline_hash").cloned().unwrap_or(json!("")),
         "status": "rendered",
     }))
@@ -267,6 +200,69 @@ fn load_timeline(episode_id: &str, reference: &Value) -> Result<Value, String> {
         .join(format!("{artifact_id}.json"));
     let env = read_json(&path)?;
     Ok(env.get("body").cloned().unwrap_or(env))
+}
+
+fn group_facts(pipe: &Value, group: &Value) -> Result<GroupFacts, String> {
+    let group_id = crate::media_runtime::group_public_id(group);
+    let take_id = accepted_take_id(group);
+    if take_id.is_empty() {
+        return Err(format!("group {group_id} has no accepted take"));
+    }
+    let take =
+        find_record("media_take", &take_id)?.ok_or_else(|| format!("take {take_id} not found"))?;
+    let asset_id = take
+        .pointer("/state/asset_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let measured_sec = measured_duration(&asset_id)
+        .ok_or_else(|| format!("take {take_id} has no measured duration"))?;
+    let native_audio = match take
+        .pointer("/state/generate_audio")
+        .and_then(Value::as_bool)
+    {
+        Some(value) => value,
+        None => assets::get(&asset_id)?
+            .is_some_and(|asset| timeline_render::has_audio_stream(&assets::resolved_path(&asset))),
+    };
+    let mut lines = Vec::new();
+    for shot in video_plan::group_shots(pipe, group) {
+        for line in speech::spoken_lines(shot) {
+            let audio = match speech::audio_asset(line) {
+                Some(id) => Some((
+                    id.to_string(),
+                    measured_duration(id)
+                        .ok_or_else(|| format!("dialogue audio {id} has no measured duration"))?,
+                )),
+                None => None,
+            };
+            let text = |key: &str| {
+                line.get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string()
+            };
+            lines.push(LineFacts {
+                text: text("text"),
+                speaker: text("speaker_id"),
+                voiceover: speech::is_voiceover(line),
+                audio,
+            });
+        }
+    }
+    Ok(GroupFacts {
+        planned_sec: group
+            .pointer("/state/duration_sec")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
+        group_id,
+        take_id,
+        asset_id,
+        measured_sec,
+        native_audio,
+        lines,
+    })
 }
 
 fn accepted_take_id(group: &Value) -> String {
