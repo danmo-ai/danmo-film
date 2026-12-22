@@ -607,6 +607,10 @@ pub async fn submit_audio(jobs: &JobStore, body: &Value) -> Result<Value, String
         .unwrap_or("");
     let (vendor, base_url, api_key) = film_settings::profile_credentials(&profile_id, "audio")?;
     let client = media_client(&profile_id, &model_id, "speech", &base_url, &api_key)?;
+    let protocol_id = film_settings::saved_media_protocol(&profile_id, &model_id, "speech")?;
+    let waits_for_task = builtin_registry()
+        .get(&protocol_id)
+        .is_some_and(|protocol| protocol.async_polling());
     let started = std::time::Instant::now();
     let vendor_name = vendor_id(&vendor, &profile_id);
     let model_label = if model_ref.contains('/') {
@@ -674,22 +678,27 @@ pub async fn submit_audio(jobs: &JobStore, body: &Value) -> Result<Value, String
         .unwrap_or("")
         .to_string();
     jobs.set_model_call(&job_id, &call_id);
-    let url = if let Some(url) = task.result_url.clone() {
-        url
-    } else {
-        match poll_video(&vendor_name, &base_url, &api_key, &task.id).await {
-            Ok(url) => url,
-            Err(error) => {
-                jobs.finish(&job_id, "failed", &error);
-                let _ = logs::update(
-                    &call_id,
-                    json!({ "status": "failed", "error": error, "duration_ms": started.elapsed().as_millis() as i64 })
-                        .as_object()
-                        .cloned()
-                        .unwrap_or_default(),
-                );
-                return Err(error);
-            }
+    let url = match task.result_url.clone() {
+        Some(url) => Ok(url),
+        None if waits_for_task => poll_video(&vendor_name, &base_url, &api_key, &task.id).await,
+        // There is no task to wait for, so the reply itself says what went wrong.
+        None => Err(format!(
+            "speech returned no audio URL: {}",
+            logs::clip_text(&task.raw.to_string(), 600)
+        )),
+    };
+    let url = match url {
+        Ok(url) => url,
+        Err(error) => {
+            jobs.finish(&job_id, "failed", &error);
+            let _ = logs::update(
+                &call_id,
+                json!({ "status": "failed", "error": error, "duration_ms": started.elapsed().as_millis() as i64 })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            return Err(error);
         }
     };
     let asset_id = match ingest_url(&url, "audio", &base_url, &api_key).await {
