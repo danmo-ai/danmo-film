@@ -1155,7 +1155,11 @@ pub async fn media_preview(
         .get("output_size")
         .and_then(Value::as_str)
         .unwrap_or("");
-    media_runtime::preview_groups(&episode_id, output_size)
+    let model_profile = body
+        .get("model_profile")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    media_runtime::preview_groups(&episode_id, model_profile, output_size)
         .map(Json)
         .map_err(|error| fail(StatusCode::CONFLICT, error))
 }
@@ -1169,7 +1173,11 @@ pub async fn media_submit(
         .get("model_profile")
         .and_then(Value::as_str)
         .unwrap_or("");
-    generation::submit_group(&state.jobs, &episode_id, &group_id, profile)
+    let output_size = body
+        .get("output_size")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    generation::submit_group(&state.jobs, &episode_id, &group_id, profile, output_size)
         .await
         .map(Json)
         .map_err(|error| fail(StatusCode::BAD_GATEWAY, error))
@@ -1455,7 +1463,9 @@ pub async fn media_review(
 pub async fn edl_render(
     Path(episode_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    edl::render_timeline(&episode_id)
+    tokio::task::spawn_blocking(move || edl::render_timeline(&episode_id))
+        .await
+        .map_err(|error| fail(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
         .map(Json)
         .map_err(|error| fail(StatusCode::CONFLICT, error))
 }

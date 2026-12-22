@@ -79,12 +79,22 @@ pub fn require_blueprint_approved(episode_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn preview_groups(episode_id: &str, output_size: &str) -> Result<Value, String> {
+pub fn preview_groups(
+    episode_id: &str,
+    model_profile: &str,
+    output_size: &str,
+) -> Result<Value, String> {
     ensure_groups(episode_id)?;
     let pipe = load_latest_pipeline(episode_id).unwrap_or(json!({}));
     let mut groups = Vec::new();
     for record in live_groups(episode_id)? {
-        groups.push(preview_one(episode_id, &record, &pipe, output_size)?);
+        groups.push(preview_one(
+            episode_id,
+            &record,
+            &pipe,
+            model_profile,
+            output_size,
+        )?);
     }
     Ok(json!({ "groups": groups }))
 }
@@ -109,7 +119,7 @@ pub fn compile_groups(episode_id: &str, output_size: &str) -> Result<Value, Stri
     }
     let mut views = Vec::new();
     for record in &groups {
-        let preview = preview_one(episode_id, record, &pipe, output_size)?;
+        let preview = preview_one(episode_id, record, &pipe, "", output_size)?;
         views.push(json!({
             "group_id": preview.get("group_id").cloned().unwrap_or(json!("")),
             "scene_id": preview.get("scene_id").cloned().unwrap_or(json!("")),
@@ -188,11 +198,6 @@ pub fn unbind_guide(episode_id: &str, group_id: &str) -> Result<Value, String> {
     group["updated_at"] = json!(now_stamp());
     write_record(episode_id, &group)?;
     Ok(json!({ "group_id": group_id, "guide_video_asset_ref": "" }))
-}
-
-pub fn scene_prompt(episode_id: &str, group: &Value) -> String {
-    let pipe = load_latest_pipeline(episode_id).unwrap_or(json!({}));
-    assemble_group_prompt(&pipe, group)
 }
 
 pub fn assemble_group_prompt(pipe: &Value, group: &Value) -> String {
@@ -676,9 +681,10 @@ fn ensure_groups(episode_id: &str) -> Result<(), String> {
 }
 
 fn preview_one(
-    _episode_id: &str,
+    episode_id: &str,
     record: &Value,
     pipe: &Value,
+    model_profile: &str,
     output_size: &str,
 ) -> Result<Value, String> {
     let group_id = group_public_id(record);
@@ -694,11 +700,33 @@ fn preview_one(
     let scene_prompt = assemble_group_prompt(pipe, record);
     let previz = previz_prompt(pipe, &shot_ids, duration, output_size);
     let shot_specs = shot_specs(pipe, &shot_ids);
-    let (shots, packages, warnings) = group_artifacts(pipe, &shot_ids);
+    let (shots, packages, mut warnings) = group_artifacts(pipe, &shot_ids);
     let guide = record
         .pointer("/state/guide_video_asset_ref")
         .and_then(Value::as_str)
         .unwrap_or("");
+    let planned =
+        crate::video_plan::plan_group(episode_id, record, pipe, model_profile, output_size);
+    let (generate_audio, needs_audio_track, pending_reason, output) = match planned {
+        Ok((target, plan)) => {
+            warnings.extend(plan.warnings.iter().map(|warning| json!(warning)));
+            let request = plan.request;
+            (
+                request.generate_audio,
+                plan.needs_audio_track,
+                plan.blockers.join("；"),
+                json!({
+                    "model_profile": target.profile,
+                    "planned_duration_sec": plan.planned_duration_sec,
+                    "requested_duration_sec": request.duration_sec,
+                    "resolution": request.resolution,
+                    "aspect_ratio": request.aspect_ratio,
+                    "reference_asset_ids": request.reference_image_urls,
+                }),
+            )
+        }
+        Err(error) => (false, false, error, Value::Null),
+    };
     Ok(json!({
         "group_id": group_id,
         "scene_id": record.pointer("/state/scene_id").cloned().unwrap_or(json!("")),
@@ -709,8 +737,10 @@ fn preview_one(
         "status": record.get("status").cloned().unwrap_or(json!("")),
         "scene_prompt": scene_prompt,
         "previz_prompt": previz,
-        "generate_audio": true,
-        "needs_audio_track": false,
+        "generate_audio": generate_audio,
+        "needs_audio_track": needs_audio_track,
+        "pending_reason": pending_reason,
+        "request": output,
         "shot_specs": shot_specs,
         "shots": shots,
         "packages": packages,

@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -2014,6 +2015,40 @@ pub fn ensure_production(episode_id: &str) -> Result<Value, String> {
     crate::production::production_snapshot(episode_id)
 }
 
+/// Reference bindings name the look in `note`; entity inputs use `look_id`.
+fn binding_look(body: &Value) -> &str {
+    ["look_id", "note"]
+        .iter()
+        .filter_map(|key| body.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .unwrap_or("")
+}
+
+/// `(entity_id, look_id) -> asset_id` as last bound by the workbench. An empty
+/// asset id means the reference was removed.
+pub fn reference_bindings(episode_id: &str) -> Result<HashMap<(String, String), String>, String> {
+    let mut rows = list_episode_records(episode_id, "asset_binding")?;
+    rows.sort_by_key(|row| {
+        row.get("updated_at")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    });
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let state = row.get("state")?;
+            let entity = state.get("entity_id").and_then(Value::as_str)?;
+            let asset = state.get("asset_id").and_then(Value::as_str).unwrap_or("");
+            Some((
+                (entity.to_string(), binding_look(state).to_string()),
+                asset.to_string(),
+            ))
+        })
+        .collect())
+}
+
 pub fn bind_reference(episode_id: &str, body: &Value) -> Result<Value, String> {
     let episode =
         find_episode(episode_id)?.ok_or_else(|| "long video episode not found".to_string())?;
@@ -2027,7 +2062,16 @@ pub fn bind_reference(episode_id: &str, body: &Value) -> Result<Value, String> {
     if entity_id.is_empty() {
         return Err("entity_id required".into());
     }
-    let id = format!("prod_{episode_id}_ref_{entity_id}");
+    // One binding per entity look; a shot may use an earlier look of the same entity.
+    let look_id: String = binding_look(body)
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
+        .collect();
+    let id = if look_id.is_empty() {
+        format!("prod_{episode_id}_ref_{entity_id}")
+    } else {
+        format!("prod_{episode_id}_ref_{entity_id}_{look_id}")
+    };
     let record = json!({
         "kind": "asset_binding",
         "id": id,

@@ -1,0 +1,121 @@
+{
+  "_note": "Verified vendor facts per exact model id (a trailing -YYMMDD release date also matches). Users override or add entries with providers.<id>.models.<model>.capability in settings.json.",
+  "entries": [
+    {
+      "protocol": "volcengine_video",
+      "models": ["doubao-seedance-2-0"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "min_duration_sec": 4, "max_duration_sec": 15, "max_reference_images": 9,
+        "supported_resolutions": ["480P", "720P", "1080P", "4K"]
+      }
+    },
+    {
+      "protocol": "volcengine_video",
+      "models": ["doubao-seedance-2-0-fast", "doubao-seedance-2-0-mini"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "min_duration_sec": 4, "max_duration_sec": 15, "max_reference_images": 9,
+        "supported_resolutions": ["480P", "720P"]
+      }
+    },
+    {
+      "protocol": "volcengine_video",
+      "models": ["doubao-seedance-2-5"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "min_duration_sec": 4, "max_duration_sec": 30, "max_reference_images": 30,
+        "first_frame_sets_aspect": true, "supported_resolutions": ["480P", "720P", "1080P", "4K"]
+      }
+    },
+    {
+      "protocol": "volcengine_video",
+      "models": ["doubao-seedance-2-5-flash"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "min_duration_sec": 4, "max_duration_sec": 30, "max_reference_images": 30,
+        "first_frame_sets_aspect": true, "supported_resolutions": ["480P", "720P"]
+      }
+    },
+    {
+      "protocol": "volcengine_video",
+      "models": ["doubao-seedance-2-6"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "min_duration_sec": 4, "max_duration_sec": 30, "max_reference_images": 30,
+        "first_frame_sets_aspect": true, "supported_resolutions": ["720P", "1080P", "4K"]
+      }
+    },
+    {
+      "protocol": "minimax_hailuo_video",
+      "models": ["MiniMax-H3"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "min_duration_sec": 4, "max_duration_sec": 15, "max_reference_images": 9,
+        "first_frame_sets_aspect": true, "supported_resolutions": ["480P", "768P", "2K"]
+      }
+    },
+    {
+      "protocol": "minimax_hailuo_video",
+      "models": ["MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "MiniMax-H3-NC"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "min_duration_sec": 4, "max_duration_sec": 15, "max_reference_images": 9,
+        "first_frame_sets_aspect": true, "supported_resolutions": ["480P", "768P"]
+      }
+    },
+    {
+      "protocol": "minimax_hailuo_video",
+      "models": ["MiniMax-H3-Max", "MiniMax-H3-Max-Turbo"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "min_duration_sec": 5, "max_duration_sec": 15, "max_reference_images": 9,
+        "first_frame_sets_aspect": true, "supported_resolutions": ["480P", "768P", "1080P"]
+      }
+    },
+    {
+      "protocol": "minimax_hailuo_video",
+      "models": ["MiniMax-H3-MG"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "min_duration_sec": 4, "max_duration_sec": 15, "max_reference_images": 9,
+        "first_frame_sets_aspect": true, "supported_resolutions": ["768P", "2K"]
+      }
+    },
+    {
+      "protocol": "alibaba_video_synthesis",
+      "models": ["wan3.0-video", "wan3.0-video-prime"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "min_duration_sec": 2, "max_duration_sec": 30, "max_reference_images": 10,
+        "supported_resolutions": ["480P", "720P", "1080P"]
+      }
+    },
+    {
+      "protocol": "danmo_make",
+      "models": ["wan-2.2-t2v-14b"],
+      "capability": { "fps": [16], "max_duration_sec": 8, "supported_resolutions": ["480P", "720P"] }
+    },
+    {
+      "protocol": "danmo_make",
+      "models": ["wan-2.2-i2v-14b", "wan-2.2-i2v-14b-distill"],
+      "capability": { "first_frame": true, "fps": [16], "max_duration_sec": 8, "supported_resolutions": ["480P", "720P"] },
+      "requires_first_frame": true
+    },
+    {
+      "protocol": "danmo_make",
+      "models": ["wan-2.2-ti2v-5b"],
+      "capability": { "first_frame": true, "fps": [16], "max_duration_sec": 8, "supported_resolutions": ["480P", "720P"] }
+    },
+    {
+      "protocol": "danmo_make",
+      "models": ["ltx-2.5-distilled"],
+      "capability": {
+        "first_frame": true, "reference_image": true, "reference_audio": true, "max_reference_images": 5, "fps": [24],
+        "max_duration_sec": 20,
+        "supported_resolutions": ["480P", "720P", "1080P"]
+      },
+      "reference_adapters": ["ltx25-msr-lora"]
+    }
+  ]
+}

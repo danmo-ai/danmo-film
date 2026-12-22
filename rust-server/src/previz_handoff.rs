@@ -50,7 +50,7 @@ fn handoff(episode_id: &str, output_size: &str, prepare: bool) -> Result<Value, 
     } else {
         output_size.trim().to_string()
     };
-    let preview = preview_groups(episode_id, &size)?;
+    let preview = preview_groups(episode_id, "", &size)?;
     let spaces = pipe.get("scene_spaces").cloned().unwrap_or(json!([]));
     let world = world_from_series(
         series_id,

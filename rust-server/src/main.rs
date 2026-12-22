@@ -29,8 +29,11 @@ mod previz_render;
 mod production;
 mod repair;
 mod review_rules;
+mod speech;
 mod story_context;
 mod templates;
+mod video_capabilities;
+mod video_plan;
 mod voices;
 mod workbench;
 

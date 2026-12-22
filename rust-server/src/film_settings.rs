@@ -488,6 +488,17 @@ pub fn saved_media_protocol(
     )
 }
 
+/// User-declared media facts for one model; they override the built-in table.
+pub fn saved_model_capability(provider_id: &str, model_id: &str) -> Result<Option<Value>, String> {
+    Ok(load()?
+        .get("providers")
+        .and_then(|providers| providers.get(provider_id))
+        .and_then(|provider| provider.get("models"))
+        .and_then(|models| models.get(model_id))
+        .and_then(|model| model.get("capability"))
+        .cloned())
+}
+
 fn parse_protocol(value: &str) -> Result<Protocol, String> {
     match value.trim() {
         "openai" | "openai_chat" | "chat-completions" => Ok(Protocol::OpenAiChat),
@@ -615,6 +626,9 @@ fn canonicalize_model(provider_id: &str, provider: &Value, model_id: &str, model
     let upstream = text(model, "upstream_model_id");
     if !upstream.is_empty() {
         out["upstream_model_id"] = json!(upstream);
+    }
+    if let Some(capability) = model.get("capability").filter(|value| value.is_object()) {
+        out["capability"] = capability.clone();
     }
     out
 }

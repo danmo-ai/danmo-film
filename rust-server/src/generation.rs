@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use model_client::{builtin_registry, EndpointFlavor, MediaClient, MediaEndpoint};
-use model_types::{ImageRequest, SpeechRequest, VideoRequest};
+use model_types::{ImageRequest, SpeechRequest};
 use serde_json::{json, Value};
 
 use crate::{
@@ -9,8 +9,8 @@ use crate::{
     jobs::JobStore,
     library::{find_episode, load_latest_pipeline, now_stamp, save_pipeline, write_record},
     logs,
-    media_runtime::scene_prompt,
     production::production_snapshot,
+    video_plan,
 };
 
 pub async fn submit_group(
@@ -18,6 +18,7 @@ pub async fn submit_group(
     episode_id: &str,
     group_id: &str,
     model_profile: &str,
+    output_size: &str,
 ) -> Result<Value, String> {
     let snap = production_snapshot(episode_id)?;
     if snap.get("status").and_then(Value::as_str) != Some("blueprint_approved") {
@@ -31,26 +32,25 @@ pub async fn submit_group(
     {
         return Err("guide video is stale; render or bind the current group guide again".into());
     }
-    let profile = if model_profile.trim().is_empty() {
-        film_settings::default_media_model("video")
-    } else {
-        model_profile.trim().to_string()
-    };
-    let (profile_id, model_id) = split_ref(&profile)?;
-    let (vendor, base_url, api_key) = film_settings::profile_credentials(&profile_id, "video")?;
-    let prompt = scene_prompt(episode_id, &group);
-    if prompt.trim().is_empty() {
-        return Err(format!("group {group_id} has no compiled scene prompt"));
+    let pipe = load_latest_pipeline(episode_id)?;
+    let (target, plan) =
+        video_plan::plan_group(episode_id, &group, &pipe, model_profile, output_size)?;
+    if !plan.blockers.is_empty() {
+        return Err(format!("group {group_id}: {}", plan.blockers.join("；")));
     }
-    let duration = group.pointer("/state/duration_sec").and_then(Value::as_f64);
-    let client = media_client(&profile_id, &model_id, "video", &base_url, &api_key)?;
-    let (image_ids, video_id) = group_reference_ids(episode_id, &group)?;
-    let vendor = vendor_id(&vendor, &profile_id);
+    let profile = target.profile.clone();
+    let model_id = target.model_id.clone();
+    let (vendor, base_url, api_key) =
+        film_settings::profile_credentials(&target.profile_id, "video")?;
+    let client = media_client(&target.profile_id, &model_id, "video", &base_url, &api_key)?;
+    let vendor = vendor_id(&vendor, &target.profile_id);
+    let mut request = plan.request.clone();
+    let image_ids = request.reference_image_urls.clone();
     let mut reference_image_urls = Vec::new();
     for asset_id in &image_ids {
         reference_image_urls.push(
             stage_asset(
-                &asset_id,
+                asset_id,
                 &vendor,
                 client.endpoint().base_url.as_str(),
                 client.endpoint().api_key.as_str(),
@@ -58,40 +58,34 @@ pub async fn submit_group(
             .await?,
         );
     }
-    let reference_video_url = if video_id.is_empty() {
-        String::new()
-    } else {
-        stage_asset(
-            &video_id,
-            &vendor,
-            client.endpoint().base_url.as_str(),
-            client.endpoint().api_key.as_str(),
-        )
-        .await?
-    };
+    request.reference_image_urls = reference_image_urls;
+    if let Some(video_id) = request.reference_video_url.take() {
+        request.reference_video_url = Some(
+            stage_asset(
+                &video_id,
+                &vendor,
+                client.endpoint().base_url.as_str(),
+                client.endpoint().api_key.as_str(),
+            )
+            .await?,
+        );
+    }
+    let facts = json!({
+        "planned_duration_sec": plan.planned_duration_sec,
+        "requested_duration_sec": request.duration_sec,
+        "resolution": request.resolution,
+        "aspect_ratio": request.aspect_ratio,
+        "generate_audio": request.generate_audio,
+    });
     let started = std::time::Instant::now();
     let request_log = json!({
-        "prompt": logs::clip_text(&prompt, 4000),
-        "duration_sec": duration,
+        "prompt": logs::clip_text(&request.prompt, 4000),
         "group_id": group_id,
         "reference_asset_ids": image_ids,
+        "output": facts,
+        "warnings": plan.warnings,
     });
-    let task = match client
-        .create_video(VideoRequest {
-            model: model_id.clone(),
-            prompt,
-            duration_sec: duration,
-            negative_prompt: String::new(),
-            reference_image_urls,
-            reference_video_url: if reference_video_url.is_empty() {
-                None
-            } else {
-                Some(reference_video_url)
-            },
-            ..Default::default()
-        })
-        .await
-    {
+    let task = match client.create_video(request).await {
         Ok(task) => task,
         Err(error) => {
             let message = error.to_string();
@@ -153,6 +147,7 @@ pub async fn submit_group(
     let task_id = task.id.clone();
     let immediate = task.result_url.clone();
     let call_bg = call_id.clone();
+    let facts_bg = facts.clone();
     tokio::spawn(async move {
         let outcome = finish_video_job(
             &jobs_bg,
@@ -164,6 +159,7 @@ pub async fn submit_group(
             &key_bg,
             &task_id,
             immediate,
+            facts_bg,
         )
         .await;
         match outcome {
@@ -196,6 +192,7 @@ pub async fn submit_group(
         "job_id": job.get("id").cloned().unwrap_or(json!("")),
         "status": "running",
         "kind": "video",
+        "warnings": plan.warnings,
     }))
 }
 
@@ -440,127 +437,6 @@ pub fn render_animatic(episode_id: &str) -> Result<Value, String> {
     }))
 }
 
-fn group_reference_ids(episode_id: &str, group: &Value) -> Result<(Vec<String>, String), String> {
-    let mut images = crate::media_runtime::package_reference_ids(group);
-    if let Some(frame) = group
-        .pointer("/state/continuation_frame_asset_ref")
-        .and_then(Value::as_str)
-    {
-        push_asset(&mut images, frame);
-    }
-    let pipe = load_latest_pipeline(episode_id).unwrap_or(json!({}));
-    let shot_ids = group
-        .pointer("/state/shot_ids")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for shot_id in shot_ids {
-        let Some(id) = shot_id.as_str() else { continue };
-        let Some(shot) = pipe
-            .get("shot_list")
-            .and_then(Value::as_array)
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|row| row.get("shot_id").and_then(Value::as_str) == Some(id))
-            })
-        else {
-            continue;
-        };
-        if let Some(bindings) = shot.get("cast_bindings").and_then(Value::as_array) {
-            for binding in bindings {
-                let character_id = binding
-                    .get("character_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let look_id = binding.get("look_id").and_then(Value::as_str).unwrap_or("");
-                if let Some(asset) = entity_look_asset(&pipe, "characters", character_id, look_id) {
-                    push_asset(&mut images, &asset);
-                }
-            }
-        }
-        let location_id = shot
-            .get("location_id")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let location_look = shot
-            .get("location_look_id")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if let Some(asset) = entity_look_asset(&pipe, "locations", location_id, location_look)
-            .or_else(|| entity_look_asset(&pipe, "scenes", location_id, location_look))
-        {
-            push_asset(&mut images, &asset);
-        }
-        if let Some(props) = shot.get("prop_ids").and_then(Value::as_array) {
-            for prop in props {
-                if let Some(prop_id) = prop.as_str() {
-                    if let Some(asset) = entity_prop_asset(&pipe, prop_id) {
-                        push_asset(&mut images, &asset);
-                    }
-                }
-            }
-        }
-    }
-    let video = group
-        .pointer("/state/guide_video_asset_ref")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    Ok((images, video))
-}
-
-fn push_asset(ids: &mut Vec<String>, asset_id: &str) {
-    if asset_id.starts_with("fas_") && !ids.iter().any(|seen| seen == asset_id) {
-        ids.push(asset_id.to_string());
-    }
-}
-
-fn entity_look_asset(
-    pipe: &Value,
-    collection: &str,
-    entity_id: &str,
-    look_id: &str,
-) -> Option<String> {
-    let rows = pipe
-        .get(collection)
-        .or_else(|| pipe.pointer(&format!("/entity_registry/{collection}")))
-        .and_then(Value::as_array)?;
-    let entity = rows.iter().find(|row| {
-        row.get("id").and_then(Value::as_str) == Some(entity_id)
-            || row.get("character_id").and_then(Value::as_str) == Some(entity_id)
-            || row.get("location_id").and_then(Value::as_str) == Some(entity_id)
-    })?;
-    let looks = entity.get("looks").and_then(Value::as_array)?;
-    let look = looks.iter().find(|look| {
-        look_id.is_empty()
-            || look.get("id").and_then(Value::as_str) == Some(look_id)
-            || look.get("look_id").and_then(Value::as_str) == Some(look_id)
-    })?;
-    for key in ["reference_asset_id", "wardrobe_ref_asset_id"] {
-        if let Some(asset) = look.get(key).and_then(Value::as_str) {
-            if asset.starts_with("fas_") {
-                return Some(asset.to_string());
-            }
-        }
-    }
-    None
-}
-
-fn entity_prop_asset(pipe: &Value, prop_id: &str) -> Option<String> {
-    let rows = pipe
-        .get("props")
-        .or_else(|| pipe.pointer("/entity_registry/props"))
-        .and_then(Value::as_array)?;
-    let prop = rows.iter().find(|row| {
-        row.get("id").and_then(Value::as_str) == Some(prop_id)
-            || row.get("prop_id").and_then(Value::as_str) == Some(prop_id)
-    })?;
-    prop.get("reference_asset_id")
-        .and_then(Value::as_str)
-        .filter(|id| id.starts_with("fas_"))
-        .map(str::to_string)
-}
-
 async fn stage_asset(
     asset_id: &str,
     vendor: &str,
@@ -761,7 +637,7 @@ pub async fn submit_image(jobs: &JobStore, body: &Value) -> Result<Value, String
             }
         }
     };
-    let asset_id = match ingest_url(&url, "image").await {
+    let asset_id = match ingest_url(&url, "image", &base_url, &api_key).await {
         Ok(asset_id) => asset_id,
         Err(error) => {
             jobs.finish(&job_id, "failed", &error);
@@ -917,7 +793,7 @@ pub async fn submit_audio(jobs: &JobStore, body: &Value) -> Result<Value, String
             }
         }
     };
-    let asset_id = match ingest_url(&url, "audio").await {
+    let asset_id = match ingest_url(&url, "audio", &base_url, &api_key).await {
         Ok(asset_id) => asset_id,
         Err(error) => {
             jobs.finish(&job_id, "failed", &error);
@@ -962,13 +838,14 @@ async fn finish_video_job(
     api_key: &str,
     task_id: &str,
     immediate: Option<String>,
+    facts: Value,
 ) -> Result<String, String> {
     let url = if let Some(url) = immediate {
         url
     } else {
         poll_video(vendor, base_url, api_key, task_id).await?
     };
-    let asset_id = ingest_url(&url, "video").await?;
+    let asset_id = ingest_url(&url, "video", base_url, api_key).await?;
     let duration = probe_duration(&asset_id).unwrap_or(0.0);
     let finished_asset = asset_id.clone();
     let take_id = format!("take_{}", uuid::Uuid::new_v4().simple());
@@ -981,7 +858,7 @@ async fn finish_video_job(
         .unwrap_or("");
     let live = crate::media_runtime::require_blueprint_approved(episode_id).is_ok()
         && crate::media_runtime::require_live_group(episode_id, group_id).is_ok();
-    let take = json!({
+    let mut take = json!({
         "kind": "media_take",
         "id": take_id,
         "series_id": series_id,
@@ -996,6 +873,9 @@ async fn finish_video_job(
         "created_at": now_stamp(),
         "updated_at": now_stamp(),
     });
+    if let (Some(state), Some(facts)) = (take["state"].as_object_mut(), facts.as_object()) {
+        state.extend(facts.clone());
+    }
     write_record(episode_id, &take)?;
     if !live {
         return Err(
@@ -1042,10 +922,13 @@ async fn poll_video(
         if let Some(url) = result_url(&raw) {
             return Ok(url);
         }
+        if let Some(url) = make_result_url(vendor, base_url, &raw) {
+            return Ok(url);
+        }
         let status = task_status(&raw);
         if matches!(
             status.as_str(),
-            "failed" | "FAILED" | "error" | "canceled" | "cancelled"
+            "failed" | "FAILED" | "error" | "canceled" | "cancelled" | "expired"
         ) {
             return Err(format!("provider task {task_id} failed: {raw}"));
         }
@@ -1066,15 +949,44 @@ fn poll_url(vendor: &str, base_url: &str, task_id: &str) -> Result<String, Strin
             format!("{base}/api/v1/tasks/{task_id}")
         }
         "volcengine" => format!("{base}/api/v3/contents/generations/tasks/{task_id}"),
-        "minimax" | "minimax-cn" => format!("{base}/v1/query/video_generation?task_id={task_id}"),
+        "minimax" | "minimax-cn" => format!("{base}/v2/query/video_generation/{task_id}"),
         "danmo-make" => format!("{base}/api/tasks/{task_id}"),
         other => return Err(format!("no task poller for video vendor {other}")),
     })
 }
 
-async fn ingest_url(url: &str, kind: &str) -> Result<String, String> {
-    let bytes = reqwest::get(url)
+/// Make reports finished media as asset ids on its own host.
+fn make_result_url(vendor: &str, base_url: &str, raw: &Value) -> Option<String> {
+    if vendor != "danmo-make" || task_status(raw) != "completed" {
+        return None;
+    }
+    let asset_id = raw
+        .pointer("/result/primary_asset_id")
+        .or_else(|| raw.pointer("/result/asset_ids/0"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())?;
+    Some(format!(
+        "{}/api/assets/{asset_id}/file",
+        base_url.trim_end_matches('/')
+    ))
+}
+
+async fn ingest_url(
+    url: &str,
+    kind: &str,
+    base_url: &str,
+    api_key: &str,
+) -> Result<String, String> {
+    let mut request = reqwest::Client::new().get(url);
+    // The key belongs to the provider host only, never to a CDN result link.
+    let base = base_url.trim_end_matches('/');
+    if !api_key.is_empty() && !base.is_empty() && url.starts_with(&format!("{base}/")) {
+        request = request.bearer_auth(api_key);
+    }
+    let bytes = request
+        .send()
         .await
+        .and_then(reqwest::Response::error_for_status)
         .map_err(|error| error.to_string())?
         .bytes()
         .await
@@ -1146,6 +1058,7 @@ fn task_status(raw: &Value) -> String {
         .and_then(Value::as_str)
         .or_else(|| raw.pointer("/output/task_status").and_then(Value::as_str))
         .or_else(|| raw.pointer("/data/status").and_then(Value::as_str))
+        .or_else(|| raw.pointer("/task/status").and_then(Value::as_str))
         .unwrap_or("")
         .to_string()
 }
@@ -1157,6 +1070,7 @@ fn result_url(raw: &Value) -> Option<String> {
         "/output/results/0/url",
         "/output/choices/0/message/content/0/image",
         "/content/video_url",
+        "/task/content/url",
         "/data/video_url",
         "/data/0/url",
         "/video_url",
