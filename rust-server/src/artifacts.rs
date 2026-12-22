@@ -1885,7 +1885,9 @@ fn quote_beat_events(scenes: &mut Map<String, Value>) {
 }
 
 /// A shot names the occurrences it speaks; their words and speaker come from the
-/// breakdown. Anything the line writes itself, such as `kind`, stays.
+/// breakdown. Anything the line writes itself, such as `kind`, stays, except that
+/// `voiceover` on a character's line means the character is heard from off
+/// camera: a voiceover has no speaker, so keeping it would drop the line's one.
 fn spoken_line(line: &Value, occurrences: &[Value]) -> Value {
     let written = line.get("text").and_then(Value::as_str).unwrap_or("");
     let source = line.get("occurrence_id").and_then(|id| {
@@ -1901,6 +1903,14 @@ fn spoken_line(line: &Value, occurrences: &[Value]) -> Value {
                     .filter(|(key, _)| *key != "text")
                     .map(|(key, value)| (key.clone(), value.clone())),
             );
+            let has_speaker = source
+                .get("speaker_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.is_empty());
+            if has_speaker && row.get("kind").and_then(Value::as_str) == Some("voiceover") {
+                row.insert("kind".into(), json!("dialogue"));
+                row.insert("visibility".into(), json!("off_camera"));
+            }
             Value::Object(row)
         }
         _ => line.clone(),
@@ -2758,24 +2768,28 @@ mod tests {
             "S001".to_string(),
             json!({"dialogue_occurrences": [
                 {"occurrence_id": "d1", "speaker_id": "chr_lin", "text": "走吧。"},
-                {"occurrence_id": "d2", "speaker_id": "chr_lin", "text": "那年冬天。"}
+                {"occurrence_id": "d2", "speaker_id": "chr_lin", "text": "那年冬天。"},
+                {"occurrence_id": "d3", "speaker_id": "", "text": "多年以后。"}
             ]}),
         )]);
         let shot = json!({"scene_id": "S001", "dialogue_lines": [
             {"occurrence_id": "d1"},
-            {"occurrence_id": "d2", "kind": "voiceover"}
+            {"occurrence_id": "d2", "kind": "voiceover"},
+            {"occurrence_id": "d3", "kind": "voiceover"}
         ]});
         assert_eq!(
             dialogue_lines_for_store(&shot, &breakdowns),
             vec![
                 json!({"occurrence_id": "d1", "kind": "dialogue", "speaker_id": "chr_lin", "text": "走吧。", "visibility": "on_camera"}),
-                json!({"occurrence_id": "d2", "kind": "voiceover", "text": "那年冬天。", "visibility": "off_camera"}),
+                json!({"occurrence_id": "d2", "kind": "dialogue", "speaker_id": "chr_lin", "text": "那年冬天。", "visibility": "off_camera"}),
+                json!({"occurrence_id": "d3", "kind": "voiceover", "text": "多年以后。", "visibility": "off_camera"}),
             ]
         );
         let mut shots = vec![shot];
         enrich_shots(&mut shots, &breakdowns);
         assert_eq!(shots[0]["dialogue_lines"][0]["text"], "走吧。");
-        assert_eq!(shots[0]["dialogue_lines"][1]["kind"], "voiceover");
+        assert_eq!(shots[0]["dialogue_lines"][1]["visibility"], "off_camera");
+        assert_eq!(shots[0]["dialogue_lines"][2]["kind"], "voiceover");
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub fn settle(pipeline: &mut Value, script: &str) {
     fill_defaults(pipeline);
     lock_spaces(pipeline);
     bind_cast(pipeline);
+    place_voices(pipeline);
     dress_cast(pipeline);
     quote_excerpts(pipeline, script);
     cover_actions(pipeline, script);
@@ -162,6 +163,26 @@ fn bind_cast(pipeline: &mut Value) {
             }
         }
         shot["cast_bindings"] = Value::Array(bindings);
+    }
+}
+
+/// A speaker the shot does not place, such as one on the phone or out of frame
+/// during a reaction, is heard from off camera.
+fn place_voices(pipeline: &mut Value) {
+    for shot in shots_mut(pipeline) {
+        let bound = shot["cast_bindings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| text(row, "character_id").to_string())
+            .collect::<Vec<_>>();
+        let lines = shot.get_mut("dialogue_lines").and_then(Value::as_array_mut);
+        for line in lines.into_iter().flatten() {
+            let speaker = text(line, "speaker_id");
+            if !speaker.is_empty() && !bound.iter().any(|id| id == speaker) {
+                line["visibility"] = json!("off_camera");
+            }
+        }
     }
 }
 
@@ -680,6 +701,20 @@ mod tests {
         let bindings = &state["shot_list"][0]["cast_bindings"];
         assert_eq!(bindings[0]["look_id"], "clk_a");
         assert_eq!(bindings[1]["look_id"], "clk_changed");
+    }
+
+    #[test]
+    fn a_speaker_the_shot_does_not_place_is_off_camera() {
+        let mut shot = two_shot("S1_SH1", "front");
+        shot["dialogue_lines"] = json!([
+            {"speaker_id": "a", "visibility": "on_camera"},
+            {"speaker_id": "caller", "visibility": "on_camera"}
+        ]);
+        let mut state = pipeline(json!([shot]));
+        place_voices(&mut state);
+        let lines = &state["shot_list"][0]["dialogue_lines"];
+        assert_eq!(lines[0]["visibility"], "on_camera");
+        assert_eq!(lines[1]["visibility"], "off_camera");
     }
 
     #[test]
