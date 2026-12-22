@@ -1,11 +1,14 @@
 //! Repairs the server can do by arithmetic and geometry, applied to shot intent
 //! before its gate so model calls are only spent on authoring mistakes.
 
+use std::f64::consts::{PI, TAU};
+
 use serde_json::{json, Value};
 
 use crate::gate_stages::{
     anchors_of_kind, compile_shot, crosses_the_line, excerpt_matches, speech_need, turn_shots,
 };
+use crate::mark_pose::head_point;
 
 const MAX_SHOT_SEC: f64 = 20.0;
 const MIN_SHOT_SEC: f64 = 1.0;
@@ -198,6 +201,110 @@ const LENSES: [f64; 9] = [85.0, 70.0, 60.0, 50.0, 40.0, 35.0, 32.0, 28.0, 24.0];
 /// A shorter lens than this is a last resort: it changes the look of the shot.
 const NORMAL_LENS: f64 = 35.0;
 
+fn lens_of(intent: &Value) -> f64 {
+    intent
+        .get("lens_mm")
+        .and_then(Value::as_f64)
+        .unwrap_or(35.0)
+}
+
+/// The authored lens and the shorter ones, split into usable and last resort.
+fn lenses(authored: f64) -> (Vec<f64>, Vec<f64>) {
+    std::iter::once(authored)
+        .chain(LENSES.into_iter().filter(|lens| *lens < authored))
+        .partition(|lens| *lens >= NORMAL_LENS.min(authored))
+}
+
+/// The point that centres these heads in a camera standing at `station`.
+fn aim(station: &Value, marks: &[Value]) -> Option<Value> {
+    let at = |axis: &str| station.get(axis).and_then(Value::as_f64).unwrap_or(0.0);
+    let origin = [at("x"), at("y"), at("z")];
+    let mut reference = None;
+    let (mut turns, mut tilts, mut reach) = (Vec::new(), Vec::new(), 0.0);
+    for mark in marks {
+        let head = head_point(mark);
+        let [x, y, z] = [0, 1, 2].map(|axis| head[axis] - origin[axis]);
+        let flat = x.hypot(y);
+        let turn = y.atan2(x);
+        let first = *reference.get_or_insert(turn);
+        turns.push((turn - first + PI).rem_euclid(TAU) - PI);
+        tilts.push(z.atan2(flat));
+        reach += flat;
+    }
+    let middle = |values: &[f64]| {
+        let low = values.iter().copied().reduce(f64::min)?;
+        Some((low + values.iter().copied().reduce(f64::max)?) / 2.0)
+    };
+    let turn = reference? + middle(&turns)?;
+    let tilt = middle(&tilts)?;
+    let reach = reach / marks.len() as f64;
+    let round = |value: f64| (value * 100.0).round() / 100.0;
+    Some(json!({
+        "x": round(origin[0] + reach * turn.cos()),
+        "y": round(origin[1] + reach * turn.sin()),
+        "z": round(origin[2] + reach * tilt.tan()),
+    }))
+}
+
+/// The set with a camera target added per station for this shot's cast, and the
+/// pans that follow a cast who walks. A set often has targets on its furniture
+/// only, so no authored one holds two people.
+fn aimed(shot: &Value, space: &Value) -> Option<(Value, Vec<Value>)> {
+    let station_ids = anchors_of_kind(space, "camera_station")
+        .map(|(id, position)| (id.to_string(), position.clone()))
+        .collect::<Vec<_>>();
+    let (target_id, _) = anchors_of_kind(space, "camera_target").next()?;
+    let mut probe = shot.clone();
+    probe["shot_size"] = json!("empty");
+    probe["camera_move"] = json!("static");
+    let intent = probe["spatial_intent"].as_object_mut()?;
+    intent.insert("camera_station_id".into(), json!(station_ids.first()?.0));
+    intent.insert("camera_target_id".into(), json!(target_id));
+    intent.remove("camera_end_station_id");
+    intent.remove("camera_end_target_id");
+    let probe = compiled(&probe, &json!([space]))?;
+    let marks = |end: &str| {
+        probe
+            .pointer(&format!("/spatial/{end}"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (entry, exit) = (marks("entry"), marks("exit"));
+    let both = [entry.clone(), exit.clone()].concat();
+    let (normal, wide) = lenses(lens_of(&shot["spatial_intent"]));
+    let mut anchors = Vec::new();
+    let mut pans = Vec::new();
+    for (station, position) in &station_ids {
+        let id = format!("AIM_{}_{station}", text(shot, "shot_id"));
+        let mut add = |id: &str, position: Value| {
+            anchors.push(json!({"anchor_id": id, "name": "演员之间", "kind": "camera_target", "position": position}));
+        };
+        add(&id, aim(position, &both)?);
+        let (from, to) = (aim(position, &entry)?, aim(position, &exit)?);
+        if from == to {
+            continue;
+        }
+        let (start, end) = (format!("{id}_A"), format!("{id}_B"));
+        add(&start, from);
+        add(&end, to);
+        for lens in normal.iter().chain(&wide) {
+            let mut pan = shot.clone();
+            pan["camera_move"] = json!("pan");
+            let row = pan["spatial_intent"].as_object_mut()?;
+            row.insert("camera_station_id".into(), json!(station));
+            row.insert("camera_target_id".into(), json!(start));
+            row.insert("camera_end_target_id".into(), json!(end));
+            row.insert("lens_mm".into(), json!(lens));
+            row.remove("camera_end_station_id");
+            pans.push(pan);
+        }
+    }
+    let mut space = space.clone();
+    space["anchors"].as_array_mut()?.extend(anchors);
+    Some((space, pans))
+}
+
 /// Camera setups to try in place of a shot's own, nearest to what was authored
 /// first: its lens or a slightly wider one, other stations, another target, and
 /// only then a wide lens.
@@ -211,15 +318,8 @@ fn setups(shot: &Value, space: &Value) -> Vec<Value> {
             .collect::<Vec<_>>()
     };
     let stations = ids("camera_station");
-    let authored_lens = intent
-        .get("lens_mm")
-        .and_then(Value::as_f64)
-        .unwrap_or(35.0);
-    let mut lenses = vec![authored_lens];
-    lenses.extend(LENSES.into_iter().filter(|lens| *lens < authored_lens));
-    let (normal, wide): (Vec<f64>, Vec<f64>) = lenses
-        .into_iter()
-        .partition(|lens| *lens >= NORMAL_LENS.min(authored_lens));
+    let authored_lens = lens_of(&intent);
+    let (normal, wide) = lenses(authored_lens);
     let mut pairs = vec![(
         text(&intent, "camera_station_id").to_string(),
         text(&intent, "camera_end_station_id").to_string(),
@@ -285,17 +385,17 @@ fn compiled(shot: &Value, spaces: &Value) -> Option<Value> {
 /// Replaces a camera setup that cannot frame its cast, cannot make its move, or
 /// swaps screen sides across a cut, when another setup on the same set can.
 fn solve_cameras(pipeline: &mut Value) {
-    let spaces = pipeline.get("scene_spaces").cloned().unwrap_or_default();
+    let mut spaces = pipeline.get("scene_spaces").cloned().unwrap_or_default();
     let mut previous: Option<Value> = None;
     for shot in shots_mut(pipeline) {
-        let space = spaces.as_array().into_iter().flatten().find(|row| {
-            text(row, "space_id")
-                == shot
-                    .pointer("/spatial_intent/space_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-        });
-        let Some(space) = space else {
+        let id = shot
+            .pointer("/spatial_intent/space_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let index = spaces
+            .as_array()
+            .and_then(|rows| rows.iter().position(|row| text(row, "space_id") == id));
+        let Some(index) = index else {
             previous = None;
             continue;
         };
@@ -305,24 +405,56 @@ fn solve_cameras(pipeline: &mut Value) {
                 .is_none_or(|before| !crosses_the_line(before, candidate))
         };
         let current = compiled(shot, &spaces);
-        if !current.as_ref().is_some_and(&holds) {
-            let better = |candidates: Vec<Value>| {
-                candidates.into_iter().find_map(|candidate| {
-                    let done = compiled(&candidate, &spaces).filter(&holds)?;
-                    Some((candidate, done))
-                })
-            };
-            let mut found = better(setups(shot, space));
-            if found.is_none() && current.is_none() {
-                found = better(locked_off(shot, space));
-            }
-            if let Some((candidate, done)) = found {
-                *shot = candidate;
-                previous = Some(done);
-                continue;
-            }
+        if current.as_ref().is_some_and(&holds) {
+            previous = current;
+            continue;
         }
-        previous = current;
+        let space = spaces[index].clone();
+        // Targets are only added for a shot that cannot be framed at all.
+        let (set, pans) = match aimed(shot, &space).filter(|_| current.is_none()) {
+            Some(added) => added,
+            None => (space.clone(), Vec::new()),
+        };
+        let trial = json!([set]);
+        let better = |candidates: Vec<Value>| {
+            candidates.into_iter().find_map(|candidate| {
+                let done = compiled(&candidate, &trial).filter(&holds)?;
+                Some((candidate, done))
+            })
+        };
+        let mut found = better(setups(shot, &set)).or_else(|| better(pans));
+        if found.is_none() && current.is_none() {
+            found = better(locked_off(shot, &set));
+        }
+        let Some((candidate, done)) = found else {
+            previous = current;
+            continue;
+        };
+        keep_targets(&mut spaces[index], &set, &candidate);
+        *shot = candidate;
+        previous = Some(done);
+    }
+    if spaces.is_array() {
+        pipeline["scene_spaces"] = spaces;
+    }
+}
+
+/// Adds to the stored set the targets the chosen setup uses.
+fn keep_targets(space: &mut Value, set: &Value, shot: &Value) {
+    for key in ["camera_target_id", "camera_end_target_id"] {
+        let Some(id) = shot["spatial_intent"].get(key).and_then(Value::as_str) else {
+            continue;
+        };
+        let held = |space: &Value| anchors_of_kind(space, "camera_target").any(|(at, _)| at == id);
+        if held(space) {
+            continue;
+        }
+        let row = set["anchors"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| text(row, "anchor_id") == id));
+        if let (Some(row), Some(anchors)) = (row, space["anchors"].as_array_mut()) {
+            anchors.push(row.clone());
+        }
     }
 }
 
@@ -401,6 +533,47 @@ mod tests {
         let intent = &work["shot_list"][0]["spatial_intent"];
         assert_eq!(intent["camera_station_id"], "front");
         assert!(intent["lens_mm"].as_f64().unwrap() >= 50.0, "{intent}");
+    }
+
+    fn furniture_only(marks: [(f64, f64); 2]) -> Value {
+        let mut work = pipeline(json!([two_shot("A", "front")]));
+        let anchors = work["scene_spaces"][0]["anchors"].as_array_mut().unwrap();
+        anchors.retain(|row| row["anchor_id"] == "front");
+        anchors.push(anchor("chair", "camera_target", 4.0, 0.0, 0.8));
+        for (id, (x, y)) in ["left", "right"].iter().zip(marks) {
+            anchors.push(anchor(id, "character_mark", x, y, 0.0));
+        }
+        work["shot_list"][0]["spatial_intent"]["camera_target_id"] = json!("chair");
+        work
+    }
+
+    #[test]
+    fn a_target_is_added_when_no_authored_one_holds_the_cast() {
+        let mut work = furniture_only([(-0.8, 0.0), (0.8, 0.0)]);
+        solve_cameras(&mut work);
+        let spaces = work["scene_spaces"].clone();
+        let shot = &work["shot_list"][0];
+        assert_eq!(shot["spatial_intent"]["camera_target_id"], "AIM_A_front");
+        assert_eq!(shot["spatial_intent"]["lens_mm"], 35.0);
+        assert!(compiled(shot, &spaces).is_some());
+        assert_eq!(anchors_of_kind(&spaces[0], "camera_target").count(), 2);
+    }
+
+    #[test]
+    fn a_static_shot_of_a_long_walk_becomes_a_pan() {
+        let mut work = furniture_only([(-6.0, 0.0), (-5.2, 0.0)]);
+        let anchors = work["scene_spaces"][0]["anchors"].as_array_mut().unwrap();
+        anchors.push(anchor("far_left", "character_mark", 5.2, 0.0, 0.0));
+        anchors.push(anchor("far_right", "character_mark", 6.0, 0.0, 0.0));
+        work["shot_list"][0]["spatial_intent"]["exit_marks"] = json!([
+            {"character_id": "a", "anchor_id": "far_left"},
+            {"character_id": "b", "anchor_id": "far_right"}
+        ]);
+        solve_cameras(&mut work);
+        let spaces = work["scene_spaces"].clone();
+        let shot = &work["shot_list"][0];
+        assert_eq!(shot["camera_move"], "pan", "{shot}");
+        assert!(compiled(shot, &spaces).is_some());
     }
 
     #[test]
