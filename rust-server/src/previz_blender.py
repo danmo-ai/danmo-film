@@ -23,6 +23,7 @@ STRIDE = 0.65
 SWING = math.radians(28)
 HIP = 0.9
 FAST_WALK = 2.0
+WIDE_SIZES = ("wide", "extreme_wide", "full")
 
 UP = (0.0, 0.0, 0.0)
 FLAT = (math.pi / 2, 0.0, 0.0)
@@ -368,12 +369,14 @@ def project(scene, camera, point):
     }
 
 
-def check_projection(scene, camera, proxies, wide):
-    """Both ends of the shot must hold the framing the gate promised."""
-    rows = []
-    failures = []
+def check_projection(scene, camera, proxies, size):
+    """Both ends of the shot must hold the framing the gate promised: a wide shot
+    the whole cast, an insert or empty shot nobody, any other size someone."""
+    wide = size in WIDE_SIZES
+    rows, failures, outside = [], [], []
     for frame, label, shown in ((scene.frame_start, "start", "首帧"), (scene.frame_end, "end", "尾帧")):
         scene.frame_set(frame)
+        missing = []
         for proxy in proxies:
             walk = proxy["walk"]
             head_point, feet_point = body_ends(walk.start if label == "start" else walk.end)
@@ -385,8 +388,12 @@ def check_projection(scene, camera, proxies, wide):
             if wide and not feet["in_frame"]:
                 failures.append(f"{shown}里{proxy['name']}的脚不在画内")
             if not wide and not head["in_frame"] and not feet["in_frame"]:
-                failures.append(f"{shown}里{proxy['name']}不在画内")
-    return rows, failures
+                missing.append(f"{shown}里{proxy['name']}不在画内")
+        if size not in ("insert", "empty") and proxies and len(missing) == len(proxies):
+            failures.extend(missing)
+        else:
+            outside.extend(missing)
+    return rows, failures, outside
 
 
 def review_motion(scene, camera, proxies, space, labels, wide, fps):
@@ -398,6 +405,7 @@ def review_motion(scene, camera, proxies, space, labels, wide, fps):
     samples = sorted(set(range(0, frames, 4)) | {frames - 1})
     blocked = {}
     left_frame = {}
+    seen = set()
     depsgraph = None
     for index in samples:
         scene.frame_set(index + 1)
@@ -408,7 +416,9 @@ def review_motion(scene, camera, proxies, space, labels, wide, fps):
             head_view = project(scene, camera, head)
             feet_view = project(scene, camera, proxy["track"][index]["feet"])
             gone = not head_view["in_frame"] and (wide or not feet_view["in_frame"])
-            if gone and 0 < index < frames - 1:
+            if not gone:
+                seen.add(proxy["id"])
+            elif proxy["id"] in seen and index < frames - 1:
                 left_frame.setdefault(proxy["id"], index)
             if not head_view["in_frame"]:
                 continue
@@ -529,9 +539,10 @@ def main():
     style_render(scene)
     place_camera(camera, camera_data, spatial, frames, fps)
 
-    wide = str(group.get("shot_size") or "") in ("wide", "extreme_wide", "full")
-    projection, failures = check_projection(scene, camera, proxies, wide)
-    warnings = [] if failures else review_motion(scene, camera, proxies, space, labels, wide, fps)
+    size = str(group.get("shot_size") or "")
+    wide = size in WIDE_SIZES
+    projection, failures, outside = check_projection(scene, camera, proxies, size)
+    warnings = [] if failures else outside + review_motion(scene, camera, proxies, space, labels, wide, fps)
     projection_path = os.path.join(workdir, "projection.json")
     with open(projection_path, "w", encoding="utf-8") as handle:
         json.dump({"wide": wide, "samples": projection, "failures": failures, "warnings": warnings}, handle, ensure_ascii=False, indent=2)
