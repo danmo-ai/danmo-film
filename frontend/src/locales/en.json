@@ -2353,7 +2353,7 @@
     "longVideoSeriesStyleLabel": "Series visual style",
     "longVideoSeriesWorld": "Previz world",
     "longVideoSeriesWorldUnbound": "No shared blockout world",
-    "longVideoSeriesWorldHint": "A bound world is shared read-only with this series' shot groups; the white-model Agent builds it externally.",
+    "longVideoSeriesWorldHint": "A bound world is shared read-only with this series' shot groups; it is built in an external 3D tool.",
     "longVideoPrevizWorldNone": "No previz worlds yet. Create an empty world on the Previz Worlds page first.",
     "longVideoPrevizWorldMissing": "The bound previz world is missing from this workspace; pick another or create it.",
     "longVideoPrevizWorldReady": "Ready",

@@ -2354,7 +2354,7 @@
     "longVideoSeriesStyleLabel": "剧视觉风格",
     "longVideoSeriesWorld": "白模世界",
     "longVideoSeriesWorldUnbound": "未绑定共享白模",
-    "longVideoSeriesWorldHint": "绑定后本剧镜头组可用共享白模世界；世界由白模 Agent 只读构建。",
+    "longVideoSeriesWorldHint": "绑定后本剧镜头组可用共享白模世界；世界在外部 3D 工具中制作。",
     "longVideoPrevizWorldNone": "还没有白模世界，先在「白模世界」页创建空世界。",
     "longVideoPrevizWorldMissing": "绑定的白模世界在当前工作区不存在，请重新选择或先创建。",
     "longVideoPrevizWorldReady": "可用",
