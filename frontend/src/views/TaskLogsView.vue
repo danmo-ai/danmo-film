@@ -223,7 +223,7 @@ onMounted(load);
               <DqButton v-if="item.status === 'running' || item.status === 'queued'" size="sm" type="text" class="dq-btn--danger-text" :disabled="actionBusy" @click="cancelTask(item)">
                 {{ t('taskLogs.cancel') }}
               </DqButton>
-              <DqButton v-if="item.status === 'failed' || item.status === 'cancelled'" size="sm" type="primary" :disabled="actionBusy" @click="retryTask(item)">
+              <DqButton v-if="(item.kind === 'parse' || item.kind === 'previz') && (item.status === 'failed' || item.status === 'cancelled')" size="sm" type="primary" :disabled="actionBusy" @click="retryTask(item)">
                 {{ t('taskLogs.retry') }}
               </DqButton>
             </div>
