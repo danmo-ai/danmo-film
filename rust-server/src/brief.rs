@@ -194,6 +194,7 @@ pub fn story_brief(pipeline: &Value) -> Value {
             for key in ["dramatic_function", "entry_state", "exit_state"]
                 .iter()
                 .chain(ANALYSIS_CRAFT_KEYS)
+                .chain(&["axis", "blocking", "emotional_arc", "size_rhythm"])
             {
                 let value = text(&analysis, key);
                 if !value.is_empty() {
@@ -206,10 +207,7 @@ pub fn story_brief(pipeline: &Value) -> Value {
                     .iter()
                     .map(|beat| {
                         let mut row = Map::new();
-                        for key in ["beat_id", "beat_type", "source_event"]
-                            .iter()
-                            .chain(BEAT_CRAFT_KEYS)
-                        {
+                        for key in ["beat_id", "beat_type"].iter().chain(BEAT_CRAFT_KEYS) {
                             let value = text(beat, key);
                             if !value.is_empty() {
                                 row.insert((*key).into(), json!(value));

@@ -183,7 +183,7 @@ fn story_scene_goal(instruction: &str, scene_id: &str, seconds: f64, opening: bo
     };
     let turns = (seconds / 25.0).ceil().max(1.0);
     let goal = format!(
-        "Write the story of scene {scene_id} only: its analysis.json and every beats/<beat_id>/beat.json, with beat ids {scene_id}_B001 upward. If its breakdown.json has no dialogue_occurrences or action_occurrences yet, add them to it; otherwise leave that file alone. Use the registry ids of the story setup. This scene runs about {seconds:.0} seconds of the episode: give it at least {turns} hook or turn beats, one near its start and no stretch over 25 seconds without one, splitting a long stretch into several beats.{opening} Write no other file."
+        "Write the story of scene {scene_id} only: its analysis.json, including the director's plan for the scene on the set in space.json (axis, blocking, emotional_arc, size_rhythm), and every beats/<beat_id>/beat.json, with beat ids {scene_id}_B001 upward. If its breakdown.json has no dialogue_occurrences or action_occurrences yet, add them to it; otherwise leave that file alone. Use the registry ids of the story setup. This scene runs about {seconds:.0} seconds of the episode: give it at least {turns} hook or turn beats, one near its start and no stretch over 25 seconds without one, splitting a long stretch into several beats.{opening} Write no other file."
     );
     with_instruction(goal, instruction)
 }
@@ -203,7 +203,7 @@ pub(crate) fn direction_intent_goal_scoped(
     profile: &str,
 ) -> String {
     format!(
-        "Author direction shot intent for one part of the episode: its shot.json files, and the scene's staging.json when asked. The rest of the episode is written by other calls. The story gate has passed. Cover every listed beat through source_beat_ids and speak each of its dialogue lines once. Director profile: {}. The whole episode targets {target}s, with a hook within 3s and a hook or turn at least every 30s, computed from the source story beats' beat_type, not shot_function. Do not rewrite story canon.{}",
+        "Author direction shot intent for one part of the episode: its shot.json files, shot to the scene's axis, blocking, emotional_arc and size_rhythm in the brief. The rest of the episode is written by other calls. The story gate has passed. Cover every listed beat through source_beat_ids and speak each of its dialogue lines once. Director profile: {}. The whole episode targets {target}s, with a hook within 3s and a hook or turn at least every 30s, computed from the source story beats' beat_type, not shot_function. Do not rewrite story canon.{}",
         crate::catalogs::director_profile_prompt(profile),
         scope_rule(scene_ids, "direction")
     )
@@ -218,18 +218,13 @@ fn part_task(part: &Part, opening: bool) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let seconds = part.seconds();
-    let staging = if part.index == 0 {
-        "Write the scene's staging.json."
-    } else {
-        "The scene's staging.json is written by its first part; do not write it."
-    };
     let opening = if opening {
         " The first shot opens the episode: it binds the hook beat."
     } else {
         ""
     };
     format!(
-        "Scene {}. Screen time per beat, in seconds: {plan}. Keep this part's shot durations summing to about {seconds:.0}s with at most {} shots, each long enough to speak its lines. A hook or turn beat gets its own shot at the start of that beat. {staging}{opening}",
+        "Scene {}. Screen time per beat, in seconds: {plan}. Keep this part's shot durations summing to about {seconds:.0}s with at most {} shots, each long enough to speak its lines. A hook or turn beat gets its own shot at the start of that beat.{opening}",
         part.scene_id,
         (seconds / 2.0).ceil().max(1.0)
     )
@@ -432,6 +427,7 @@ impl Blueprint {
             .iter()
             .map(|id| {
                 let breakdown = format!("artifacts/scenes/{id}/breakdown.json");
+                let space = self.space_path(&pipeline, id);
                 let goal = story_scene_goal(
                     instruction,
                     id,
@@ -442,7 +438,9 @@ impl Blueprint {
                     "{shared}{}{}",
                     block(
                         "This scene",
-                        stage_calls::files_listing(&self.workspace, |path| path == breakdown)
+                        stage_calls::files_listing(&self.workspace, |path| {
+                            path == breakdown || path == space
+                        })
                     ),
                     block("Task", goal)
                 )
@@ -963,7 +961,6 @@ fn is_part_path(path: &str, part: &Part) -> bool {
         return false;
     }
     match path.split('/').collect::<Vec<_>>().as_slice() {
-        [.., "staging.json"] => part.index == 0,
         [.., "beats", beat, "shots", _, "shot.json"] => {
             part.beats.iter().any(|row| row.id == *beat)
         }
@@ -1522,6 +1519,49 @@ fn with_scope(mut goal: String, scene_ids: &[String], stage: &str) -> String {
     goal
 }
 
+/// The ids a catalog collection holds, or with `nested`, the ids of its looks.
+fn catalog_ids<'a>(
+    catalog: &'a Value,
+    collection: &str,
+    nested: Option<&'a str>,
+) -> impl Iterator<Item = &'a str> {
+    let id_key = match (collection, nested) {
+        (_, Some(_)) => "look_id",
+        ("characters", _) => "character_id",
+        ("locations", _) => "location_id",
+        _ => "prop_id",
+    };
+    catalog
+        .get(collection)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(move |row| match nested {
+            Some(key) => row
+                .get(key)
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            None => std::slice::from_ref(row),
+        })
+        .filter_map(move |row| row.get(id_key).or_else(|| row.get("id"))?.as_str())
+}
+
+/// Keeping a catalog id is what says an entity is reused.
+fn decide(row: &mut Value, existing_key: &str, reused: Option<&str>) {
+    let written = row.get("decision").and_then(Value::as_str);
+    if written.is_some_and(|decision| !decision.is_empty()) || !row.is_object() {
+        return;
+    }
+    match reused {
+        Some(id) => {
+            row["decision"] = json!("reuse");
+            row[existing_key] = json!(id);
+        }
+        None => row["decision"] = json!("create"),
+    }
+}
+
 fn normalize_entity_ownership(pipeline: &mut Value, episode_id: &str, catalog: &Value) {
     let Some(registry) = pipeline
         .get_mut("entity_registry")
@@ -1538,6 +1578,9 @@ fn normalize_entity_ownership(pipeline: &mut Value, episode_id: &str, catalog: &
             continue;
         };
         for row in rows {
+            let id = row.get(id_key).and_then(Value::as_str).unwrap_or("");
+            let reused = catalog_ids(catalog, collection, None).find(|known| *known == id);
+            decide(row, existing_key, reused);
             if row
                 .get("decision")
                 .and_then(Value::as_str)
@@ -1569,6 +1612,14 @@ fn normalize_entity_ownership(pipeline: &mut Value, episode_id: &str, catalog: &
             }
             if let Some(looks) = row.get_mut("looks").and_then(Value::as_array_mut) {
                 for look in looks {
+                    let id = look
+                        .get("look_id")
+                        .or_else(|| look.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let reused =
+                        catalog_ids(catalog, collection, Some("looks")).find(|known| *known == id);
+                    decide(look, "existing_look_id", reused);
                     if look
                         .get("decision")
                         .and_then(Value::as_str)
@@ -1632,6 +1683,27 @@ pub fn store_script(episode_id: &str, script: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_catalog_id_means_the_entity_is_reused() {
+        let catalog = json!({"characters": [{
+            "character_id": "chr_old", "scope": "series",
+            "looks": [{"look_id": "clk_old", "scope": "series"}]
+        }]});
+        let mut pipeline = json!({"entity_registry": {"characters": [
+            {"character_id": "chr_old", "looks": [{"look_id": "clk_old"}, {"look_id": "clk_new"}]},
+            {"character_id": "chr_new"}
+        ]}});
+        normalize_entity_ownership(&mut pipeline, "ep1", &catalog);
+        let rows = &pipeline["entity_registry"]["characters"];
+        assert_eq!(rows[0]["decision"], "reuse");
+        assert_eq!(rows[0]["existing_character_id"], "chr_old");
+        assert_eq!(rows[0]["scope"], "series");
+        assert_eq!(rows[0]["looks"][0]["existing_look_id"], "clk_old");
+        assert_eq!(rows[0]["looks"][1]["decision"], "create");
+        assert_eq!(rows[1]["decision"], "create");
+        assert_eq!(rows[1]["owner_episode_id"], "ep1");
+    }
 
     #[test]
     fn completed_execution_without_prompt_fields_is_blocked_by_gate() {

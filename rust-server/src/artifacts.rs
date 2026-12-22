@@ -88,7 +88,10 @@ const ANALYSIS_KEYS: &[&str] = &[
     "exit_state",
     "pov_character_id",
     "dramatic_question",
-    "confidence",
+    "axis",
+    "blocking",
+    "emotional_arc",
+    "size_rhythm",
     "open_questions",
 ];
 
@@ -620,6 +623,7 @@ fn assemble_into(root: &Path, entity_root: &Path, pipeline: &mut Value) -> Resul
         }
         inject_locked_scene_fields(&mut scenes, obj.get("scene_index"));
         list_cast_present(&mut scenes);
+        quote_beat_events(&mut scenes);
         obj.insert("scene_artifacts".into(), Value::Object(scenes));
     }
 
@@ -1845,6 +1849,64 @@ fn list_cast_present(scenes: &mut Map<String, Value>) {
     }
 }
 
+/// A beat's event is the script lines it covers, so nobody has to write it.
+fn quote_beat_events(scenes: &mut Map<String, Value>) {
+    for scene in scenes.values_mut() {
+        let texts = ["dialogue_occurrences", "action_occurrences"]
+            .iter()
+            .filter_map(|key| scene.pointer(&format!("/breakdown/{key}"))?.as_array())
+            .flatten()
+            .filter_map(|row| {
+                let id = row.get("occurrence_id")?.as_str()?;
+                Some((id.to_string(), row.get("text")?.as_str()?.to_string()))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let beats = scene
+            .pointer_mut("/analysis/beats")
+            .and_then(Value::as_array_mut);
+        for beat in beats.into_iter().flatten() {
+            let written = beat.get("source_event").and_then(Value::as_str);
+            if written.is_some_and(|event| !event.trim().is_empty()) {
+                continue;
+            }
+            let event = beat
+                .get("occurrence_ids")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| texts.get(id.as_str()?).map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !event.is_empty() {
+                beat["source_event"] = json!(event);
+            }
+        }
+    }
+}
+
+/// A shot names the occurrences it speaks; their words and speaker come from the
+/// breakdown. Anything the line writes itself, such as `kind`, stays.
+fn spoken_line(line: &Value, occurrences: &[Value]) -> Value {
+    let written = line.get("text").and_then(Value::as_str).unwrap_or("");
+    let source = line.get("occurrence_id").and_then(|id| {
+        occurrences
+            .iter()
+            .find(|row| row.get("occurrence_id") == Some(id))
+    });
+    match (source.and_then(Value::as_object), line.as_object()) {
+        (Some(source), Some(own)) if written.is_empty() => {
+            let mut row = source.clone();
+            row.extend(
+                own.iter()
+                    .filter(|(key, _)| *key != "text")
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+            Value::Object(row)
+        }
+        _ => line.clone(),
+    }
+}
+
 fn shot_document(
     shot: &Value,
     breakdowns: &std::collections::BTreeMap<String, Value>,
@@ -1953,10 +2015,17 @@ fn dialogue_lines_for_store(
     shot: &Value,
     breakdowns: &std::collections::BTreeMap<String, Value>,
 ) -> Vec<Value> {
+    let scene_id = shot.get("scene_id").and_then(Value::as_str).unwrap_or("");
+    let occurrences = breakdowns
+        .get(scene_id)
+        .and_then(|breakdown| breakdown.get("dialogue_occurrences"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     if let Some(lines) = shot.get("dialogue_lines").and_then(Value::as_array) {
         let rows = lines
             .iter()
-            .map(dialogue_line_document)
+            .map(|line| dialogue_line_document(&spoken_line(line, &occurrences)))
             .filter(|row| {
                 row.get("text")
                     .and_then(Value::as_str)
@@ -1969,13 +2038,6 @@ fn dialogue_lines_for_store(
         }
     }
     let ids = dialogue_occurrence_ids(shot, breakdowns);
-    let scene_id = shot.get("scene_id").and_then(Value::as_str).unwrap_or("");
-    let occurrences = breakdowns
-        .get(scene_id)
-        .and_then(|breakdown| breakdown.get("dialogue_occurrences"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
     ids.iter()
         .filter_map(|id| {
             occurrences
@@ -1989,7 +2051,14 @@ fn dialogue_lines_for_store(
 fn dialogue_line_document(line: &Value) -> Value {
     let mut row = keep_object(
         line,
-        &["kind", "speaker_id", "text", "visibility", "audio_asset_id"],
+        &[
+            "occurrence_id",
+            "kind",
+            "speaker_id",
+            "text",
+            "visibility",
+            "audio_asset_id",
+        ],
     );
     let kind = row
         .get("kind")
@@ -2185,6 +2254,10 @@ fn enrich_shots(shots: &mut [Value], breakdowns: &std::collections::BTreeMap<Str
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let existing = existing
+            .iter()
+            .map(|line| spoken_line(line, &occurrences))
+            .collect::<Vec<_>>();
         let lines = if existing.iter().any(|line| {
             line.get("text")
                 .and_then(Value::as_str)
@@ -2677,6 +2750,45 @@ mod tests {
         assert!(shot.get("scene_id").is_none());
         assert!(shot.get("source_beat_ids").is_none());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_line_named_by_occurrence_carries_its_words_and_speaker() {
+        let breakdowns = std::collections::BTreeMap::from([(
+            "S001".to_string(),
+            json!({"dialogue_occurrences": [
+                {"occurrence_id": "d1", "speaker_id": "chr_lin", "text": "走吧。"},
+                {"occurrence_id": "d2", "speaker_id": "chr_lin", "text": "那年冬天。"}
+            ]}),
+        )]);
+        let shot = json!({"scene_id": "S001", "dialogue_lines": [
+            {"occurrence_id": "d1"},
+            {"occurrence_id": "d2", "kind": "voiceover"}
+        ]});
+        assert_eq!(
+            dialogue_lines_for_store(&shot, &breakdowns),
+            vec![
+                json!({"occurrence_id": "d1", "kind": "dialogue", "speaker_id": "chr_lin", "text": "走吧。", "visibility": "on_camera"}),
+                json!({"occurrence_id": "d2", "kind": "voiceover", "text": "那年冬天。", "visibility": "off_camera"}),
+            ]
+        );
+        let mut shots = vec![shot];
+        enrich_shots(&mut shots, &breakdowns);
+        assert_eq!(shots[0]["dialogue_lines"][0]["text"], "走吧。");
+        assert_eq!(shots[0]["dialogue_lines"][1]["kind"], "voiceover");
+    }
+
+    #[test]
+    fn a_beat_quotes_the_occurrences_it_covers() {
+        let mut scenes = json!({"S001": {
+            "breakdown": {"action_occurrences": [{"occurrence_id": "a1", "text": "她推开门。"}]},
+            "analysis": {"beats": [{"beat_id": "S001_B001", "occurrence_ids": ["a1"]}]}
+        }});
+        quote_beat_events(scenes.as_object_mut().expect("scenes"));
+        assert_eq!(
+            scenes["S001"]["analysis"]["beats"][0]["source_event"],
+            "她推开门。"
+        );
     }
 
     #[test]
