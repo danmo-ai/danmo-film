@@ -80,8 +80,10 @@ const { t: $tt, locale } = useI18n();
 const isPendingReview = computed(() => props.item.kind === 'review' && props.item.section === 'needsAction');
 const counts = computed(() => filmTaskReviewCounts(props.item.pipeline));
 const isLive = computed(() => props.item.status === 'running' || props.item.status === 'queued');
+// Media jobs are resubmitted from the workbench; the API refuses to retry them.
 const canRetry = computed(() => Boolean(
-  props.item.job && (props.item.status === 'failed' || props.item.status === 'cancelled'),
+  props.item.job && (props.item.kind === 'parse' || props.item.kind === 'previz')
+    && (props.item.status === 'failed' || props.item.status === 'cancelled'),
 ));
 const hasActions = computed(() => isPendingReview.value || isLive.value || canRetry.value);
 const kindLabel = computed(() => $tt(`video.filmTaskKind_${props.item.kind}`));

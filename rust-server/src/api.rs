@@ -626,32 +626,47 @@ pub async fn previz_run(
     Path((episode_id, group_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
-    let series_id = crate::previz_job::episode_series_id(&episode_id)
+    let output_size = body
+        .get("output_size")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let started = start_previz_job(&state, &episode_id, &group_id, output_size)?;
+    Ok((StatusCode::ACCEPTED, Json(started)))
+}
+
+fn start_previz_job(
+    state: &AppState,
+    episode_id: &str,
+    group_id: &str,
+    output_size: &str,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let series_id = crate::previz_job::episode_series_id(episode_id)
         .map_err(|error| fail(StatusCode::NOT_FOUND, error))?;
     let job = state
         .jobs
-        .create_scoped("previz", &episode_id, &series_id, &group_id, "");
+        .create_scoped("previz", episode_id, &series_id, group_id, "");
     let job_id = job
         .get("id")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let output_size = body
-        .get("output_size")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    // Retry reruns the same group at the same size.
+    state
+        .jobs
+        .set_request(&job_id, json!({ "output_size": output_size }), "");
     let jobs = state.jobs.clone();
+    let (episode_id, group_id, output_size) = (
+        episode_id.to_string(),
+        group_id.to_string(),
+        output_size.to_string(),
+    );
     tokio::spawn(async move {
         crate::previz_job::run_previz_job(jobs, job_id, episode_id, group_id, output_size).await;
     });
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(json!({
-            "job_id": job.get("id").cloned().unwrap_or(json!("")),
-            "status": "running",
-        })),
-    ))
+    Ok(json!({
+        "job_id": job.get("id").cloned().unwrap_or(json!("")),
+        "status": "running",
+    }))
 }
 
 pub async fn media_compile(
@@ -1525,11 +1540,28 @@ pub async fn retry_job(
         .jobs
         .get(&job_id)
         .ok_or_else(|| fail(StatusCode::NOT_FOUND, "job not found"))?;
-    let episode_id = job.get("episode_id").and_then(Value::as_str).unwrap_or("");
+    let text = |key: &str| job.get(key).and_then(Value::as_str).unwrap_or("");
+    let kind = text("kind");
+    // A paid media job is resubmitted from the workbench, where the preview,
+    // still review and attempt limit apply.
+    if kind != "parse" && kind != "previz" {
+        return Err(fail(
+            StatusCode::CONFLICT,
+            format!("{kind} jobs cannot be retried; submit again from the workbench"),
+        ));
+    }
+    let episode_id = text("episode_id");
     if episode_id.is_empty() {
         return Err(fail(StatusCode::CONFLICT, "job has no episode to retry"));
     }
     let request = job.get("request").cloned().unwrap_or_else(|| json!({}));
+    if kind == "previz" {
+        let output_size = request
+            .get("output_size")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        return start_previz_job(&state, episode_id, text("group_id"), output_size).map(Json);
+    }
     let started = start_authoring_job(&state, episode_id, &request, true).await?;
     Ok(started.1)
 }
