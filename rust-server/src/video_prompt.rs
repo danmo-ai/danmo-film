@@ -35,7 +35,7 @@ impl Dialect {
     }
 
     pub fn has_negative_field(self) -> bool {
-        matches!(self, Self::Wan | Self::Make)
+        self == Self::Make
     }
 }
 
@@ -1068,9 +1068,10 @@ mod tests {
         assert!(compiled(Dialect::MiniMax, &["S001_SH01"], true)
             .prompt
             .contains("Image 1：场景“指挥大厅”"));
-        assert!(compiled(Dialect::Wan, &["S001_SH01"], true)
-            .prompt
-            .contains("图1：场景“指挥大厅”"));
+        let wan = compiled(Dialect::Wan, &["S001_SH01"], true);
+        assert!(wan.prompt.contains("图1：场景“指挥大厅”"));
+        assert!(wan.prompt.contains("避免：画面文字"));
+        assert!(wan.negative_prompt.is_empty());
     }
 
     #[test]
