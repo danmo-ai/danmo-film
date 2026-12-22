@@ -49,6 +49,9 @@ pub fn direction_review_rules() -> &'static str {
 - audio_prompt and dialogue_lines must agree about speech, ambience and intentional silence; there is no separate persisted audio_plan field.
 - A static frame description and a dynamic video action must not contradict each other.
 - Locations stay environment-only. Do not put people or character action into location text.
+- One shot is one continuous take. Judge the meaning of the prose, not its words: rewrite anything that needs a second camera setup (cutting to another face, alternating close-ups). Cutting bread or a door swinging shut is action, not an edit.
+- Video models draw fine hand work, people gripping each other, readable lettering and hand-to-hand handoffs badly. Where the story does not turn on that detail, stage it simply or leave it just outside the frame.
+- Keep what the script states (events, who is present, what someone picks up, puts down, puts on or takes off). Small connecting actions and set detail that change no event are welcome; a prop or posture that does not matter may simply go unmentioned.
 - Story facts, dialogue occurrences, and entity ids stay as the story turn left them. Repair only shot intent and production fields.
 - Director craft: the craft lint below lists non-blocking notes (rhythm, establishing views, emphasis on hook/turn/reveal, jump cuts, size variety, listener reactions, camera angle vs station height, performance notes). Fix the ones execution fields can fix: performance notes, composition, and prose that makes a reaction or reveal readable. Never reopen locked size, camera or timing to satisfy craft lint.
 - Shot ids, beat/source coverage, dialogue, cast/props, duration, spatial intent and transitions are locked."#

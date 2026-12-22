@@ -14,7 +14,7 @@ pub fn posture_of(mark: &Value) -> Result<&'static str, String> {
     }
 }
 
-/// Adds `posture`, `support_z`, `support_name` and `heading` to a compiled mark.
+/// Adds `posture` (only when the mark states one), `support_z`, `support_name` and `heading` to a compiled mark.
 /// `marks` are the authored marks of the same moment, used to look at another character.
 pub fn pose_mark(
     compiled: &mut Value,
@@ -63,7 +63,10 @@ pub fn pose_mark(
         };
         heading = [along[0] * sign, along[1] * sign];
     }
-    compiled["posture"] = json!(posture);
+    let stated = authored.get("posture").and_then(Value::as_str);
+    if stated.is_some_and(|text| !text.is_empty()) {
+        compiled["posture"] = json!(posture);
+    }
     compiled["support_z"] = json!(support_z);
     compiled["support_name"] = json!(support
         .and_then(|entity| entity.get("name"))
