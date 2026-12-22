@@ -1526,6 +1526,8 @@ export interface LongVideoSeriesState {
   script_parse_llm_model?: string;
   /** Delivery speed used to time dialogue; empty means 4.5 characters a second. */
   speech_chars_per_sec?: string;
+  /** "off" generates shot by shot; unset groups shots when the video model can cut. */
+  shot_grouping?: string;
   /** "on" or "off"; unset requires a reviewed still when the image model takes references. */
   preview_first?: string;
   max_take_attempts?: string;
