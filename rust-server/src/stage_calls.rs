@@ -22,7 +22,7 @@ pub const EXECUTION_FIELDS: &[&str] = &[
     "performance",
 ];
 
-const FILES_REPLY: &str = "Reply with one JSON object and nothing else: {\"files\":[{\"path\":\"…\",\"content\":{…},\"merge\":false}],\"delete\":[\"path\"]}. `path` is a template path with its placeholders filled. `merge: true` patches only the given top-level fields of an existing file. `delete` is optional. Write compact JSON without indentation.";
+const FILES_REPLY: &str = "Reply with one JSON object and nothing else: {\"files\":[{\"path\":\"…\",\"content\":{…}}],\"delete\":[\"path\"]}. `path` is a template path with its placeholders filled. A file that already exists is patched: send only what changes; nested objects merge, arrays are replaced whole, and null removes a field. `delete` is optional. Line numbers, durations, lens, ratios and coordinates are JSON numbers, not strings. Write compact JSON without indentation.";
 const SHOTS_REPLY: &str = "Reply with one JSON object and nothing else: {\"shots\":[{\"shot_id\":\"…\",\"start_visual\":\"…\",\"end_visual\":\"…\",\"video_prompt\":\"…\",\"audio_prompt\":\"…\",\"negative_prompt\":\"…\",\"composition\":\"…\",\"performance\":[{\"character_id\":\"…\",\"action\":\"…\",\"emotion\":\"…\",\"subtext\":\"…\"}]}]}. Include only the shots you were asked for. Write compact JSON without indentation.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +43,7 @@ impl Kind {
             }
             Kind::Intent => (
                 direction_rules("## Shot intent"),
-                direction_templates,
+                without_execution_fields(&direction_templates),
                 FILES_REPLY,
             ),
             Kind::Execution => (
@@ -101,6 +101,52 @@ fn split_templates(templates: &str) -> (String, String) {
     let staging = markdown_section(story, "### `artifacts/scenes/{{scene_id}}/staging.json`");
     let story = story.replace(&staging, "");
     (story, format!("{staging}\n\n## 分镜{direction}"))
+}
+
+/// The shot template as the intent call sees it, without the fields the
+/// execution call writes.
+fn without_execution_fields(templates: &str) -> String {
+    templates
+        .lines()
+        .filter(|line| {
+            !EXECUTION_FIELDS
+                .iter()
+                .any(|field| line.starts_with(&format!("  {field}:")))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Templates quote their placeholders, so a model may send `"2"` for a number
+/// that the gates and the compiler read only as a number.
+fn coerce_numbers(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, item) in map {
+                let numeric = matches!(
+                    key.as_str(),
+                    "source_start_line"
+                        | "source_end_line"
+                        | "duration_sec"
+                        | "lens_mm"
+                        | "aspect_ratio"
+                        | "x"
+                        | "y"
+                        | "z"
+                );
+                match item.as_str().map(str::trim) {
+                    Some(text) if numeric => {
+                        if let Ok(number) = text.parse::<serde_json::Number>() {
+                            *item = Value::Number(number);
+                        }
+                    }
+                    _ => coerce_numbers(item),
+                }
+            }
+        }
+        Value::Array(rows) => rows.iter_mut().for_each(coerce_numbers),
+        _ => {}
+    }
 }
 
 /// Line numbers let the model cite `source_start_line` without counting.
@@ -217,17 +263,16 @@ pub fn apply_files(
             applied.rejected.push(path.to_string());
             continue;
         }
-        let mut file = file.clone();
-        file["path"] = json!(path);
-        // A scene breakdown can already hold occurrences parsed from the
-        // script, which a whole-file write would drop.
-        if !workspace.join(path).exists() {
-            file["merge"] = json!(false);
-        } else if path.ends_with("/breakdown.json") {
-            file["merge"] = json!(true);
-        }
+        let mut content = file["content"].clone();
+        coerce_numbers(&mut content);
         applied.written.push(path.to_string());
-        files.push(file);
+        // Patching keeps what a partial reply leaves out, including the
+        // occurrences parsed from the script into a breakdown.
+        files.push(json!({
+            "path": path,
+            "content": content,
+            "merge": workspace.join(path).exists(),
+        }));
     }
     for path in reply
         .get("delete")
@@ -246,6 +291,18 @@ pub fn apply_files(
         brief::write_many(workspace, &json!({ "files": files }))?;
     }
     Ok(applied)
+}
+
+/// Removes execution fields an intent reply wrote anyway.
+pub fn drop_execution_fields(reply: &mut Value) {
+    let files = reply.get_mut("files").and_then(Value::as_array_mut);
+    for file in files.into_iter().flatten() {
+        if let Some(content) = file.get_mut("content").and_then(Value::as_object_mut) {
+            for field in EXECUTION_FIELDS {
+                content.remove(*field);
+            }
+        }
+    }
 }
 
 /// Patches execution fields onto the shots named in a `shots` reply.
@@ -425,5 +482,39 @@ mod tests {
         let saved = library::read_json(&temp.path().join(path)).expect("read");
         assert_eq!(saved["summary"], "雨夜");
         assert_eq!(saved["dialogue_occurrences"][0]["occurrence_id"], "D1");
+    }
+
+    #[test]
+    fn a_partial_patch_keeps_nested_siblings_and_numbers_stay_numbers() {
+        let temp = tempfile::tempdir().expect("temp");
+        let path = "artifacts/scenes/S001/beats/B/shots/SH1/shot.json";
+        let allowed = |path: &str| is_direction_path(path, &[]);
+        let first = json!({"files": [{"path": path, "content": {
+            "source_start_line": "2", "duration_sec": "4.5",
+            "spatial_intent": {"space_id": "sp", "camera_station_id": "cam_a", "camera_end_station_id": "cam_b"}
+        }}]});
+        apply_files(temp.path(), &first, allowed).expect("write");
+        let patch = json!({"files": [{"path": path, "content": {
+            "spatial_intent": {"camera_station_id": "cam_c", "camera_end_station_id": null}
+        }}]});
+        apply_files(temp.path(), &patch, allowed).expect("patch");
+        let shot = library::read_json(&temp.path().join(path)).expect("read");
+        assert_eq!(shot["source_start_line"], 2);
+        assert_eq!(shot["duration_sec"], 4.5);
+        assert_eq!(
+            shot["spatial_intent"],
+            json!({"space_id": "sp", "camera_station_id": "cam_c"})
+        );
+    }
+
+    #[test]
+    fn intent_is_not_shown_the_execution_fields() {
+        let templates = templates();
+        let intent = Kind::Intent.system(&templates);
+        assert!(!intent.contains("  video_prompt:"));
+        assert!(intent.contains("  camera_move:"));
+        assert!(Kind::Execution
+            .system(&templates)
+            .contains("  video_prompt:"));
     }
 }

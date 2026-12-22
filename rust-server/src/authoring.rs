@@ -369,6 +369,8 @@ impl Blueprint {
         if !repairing {
             remove_shots(&self.workspace, &scenes)?;
         }
+        let mut reply = reply;
+        stage_calls::drop_execution_fields(&mut reply);
         let applied = stage_calls::apply_files(&self.workspace, &reply, |path| {
             // A blocked repair may need a camera station the scene lacks.
             stage_calls::is_direction_path(path, &scenes)

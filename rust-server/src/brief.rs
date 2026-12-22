@@ -38,9 +38,7 @@ pub fn write_many(workspace: &Path, arguments: &Value) -> Result<Value, String> 
                     "files[{index}] merge target {path} is not an object"
                 ));
             };
-            for (key, value) in patch {
-                base.insert(key.clone(), value.clone());
-            }
+            deep_merge(base, patch);
             content = current;
         }
         planned.push((path.to_string(), content));
@@ -57,6 +55,22 @@ pub fn write_many(workspace: &Path, arguments: &Value) -> Result<Value, String> 
         Err(error) => json!(error),
     };
     Ok(json!({"written": written, "count": written.len(), "load": load}))
+}
+
+/// Objects merge key by key so a patch to one nested field keeps its
+/// siblings; arrays and scalars are replaced, and `null` removes the key.
+fn deep_merge(base: &mut Map<String, Value>, patch: &Map<String, Value>) {
+    for (key, value) in patch {
+        match (base.get_mut(key), value) {
+            (_, Value::Null) => {
+                base.remove(key);
+            }
+            (Some(Value::Object(current)), Value::Object(next)) => deep_merge(current, next),
+            _ => {
+                base.insert(key.clone(), value.clone());
+            }
+        }
+    }
 }
 
 pub(crate) fn validate_artifact_path(path: &str) -> Result<(), String> {
