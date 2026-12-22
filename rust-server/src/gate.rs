@@ -297,6 +297,7 @@ pub fn run_story_gate(request: &StoryGateRequest) -> StoryGateResponse {
     check_characters(&registry, request, &mut findings);
     check_locations(&registry, request, &mut findings);
     check_props(&registry, request, &mut findings);
+    check_new_names(&registry, &request.source_text, &mut findings);
     check_story_map(request, &registry, &mut findings);
 
     let artifacts = request
@@ -895,6 +896,49 @@ fn check_props(registry: &Value, request: &StoryGateRequest, findings: &mut Vec<
                     &[],
                 );
             }
+        }
+    }
+}
+
+/// A new character or prop the script never names may be invented canon.
+fn check_new_names(registry: &Value, source: &str, findings: &mut Vec<GateFinding>) {
+    let source = source.to_lowercase();
+    for (collection, key) in [("characters", "character_id"), ("props", "prop_id")] {
+        let rows = registry.get(collection).and_then(Value::as_array);
+        for row in rows.into_iter().flatten() {
+            if row.get("decision").and_then(Value::as_str) == Some("reuse") {
+                continue;
+            }
+            let aliases = row.get("aliases").and_then(Value::as_array);
+            let names: Vec<&str> = row
+                .get("name")
+                .into_iter()
+                .chain(aliases.into_iter().flatten())
+                .filter_map(Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+                .collect();
+            if names.is_empty()
+                || names
+                    .iter()
+                    .any(|name| source.contains(&name.to_lowercase()))
+            {
+                continue;
+            }
+            let id = row.get(key).and_then(Value::as_str).unwrap_or("");
+            push(
+                findings,
+                "referential.name_in_script",
+                &format!("entities/{collection}/{id}.json"),
+                "name",
+                "minor",
+                &format!("{} does not appear in the script", names[0]),
+                "name or an alias is wording the script uses",
+                "needs_llm",
+                "authored",
+                "use the script's wording or add it as an alias",
+                &[],
+                &[],
+            );
         }
     }
 }
@@ -2255,6 +2299,24 @@ mod tests {
             .iter()
             .any(|finding| finding.rule == "coverage.source_line_overlap"));
     }
+    #[test]
+    fn a_name_the_script_never_uses_is_noted_without_blocking() {
+        let noted = |request: &StoryGateRequest| {
+            let result = run_story_gate(request);
+            assert!(!result.blocking, "{:?}", result.findings);
+            result
+                .findings
+                .iter()
+                .any(|finding| finding.rule == "referential.name_in_script")
+        };
+        let mut request = valid_request();
+        assert!(!noted(&request));
+        request.pipeline["entity_registry"]["characters"][0]["name"] = json!("Wang");
+        assert!(noted(&request));
+        request.pipeline["entity_registry"]["characters"][0]["aliases"] = json!(["LIN"]);
+        assert!(!noted(&request));
+    }
+
     #[test]
     fn reuse_must_hit_catalog() {
         let mut request = valid_request();

@@ -9,6 +9,10 @@ it creates a throwaway series and episode, runs the full blueprint, and reports:
   - gate first-pass rate per stage (the first gate call of the stage had no blockers)
   - final story/direction blocking state and craft lint score
   - tokens, cache reads, LLM calls and wall time per stage
+  - stages that needed a gate repair turn, and what each review turn changed
+
+To judge a change (a cheaper review model in Settings, say), pass an earlier
+report to --compare and read the deltas.
 """
 
 import argparse
@@ -72,12 +76,14 @@ def run_fixture(base, name, script, meta, model, timeout):
     job_id = job["job_id"]
     status = "running"
     error = ""
+    report = {}
     while time.time() - started < timeout:
         time.sleep(5)
         current = call(base, "GET", f"/api/jobs/{job_id}")
         status = current.get("status", "")
         if status not in ("running", "queued", "pending"):
             error = current.get("error", "")
+            report = current.get("result") or {}
             break
     wall = time.time() - started
 
@@ -90,6 +96,8 @@ def run_fixture(base, name, script, meta, model, timeout):
         "job_status": status,
         "error": error,
         "wall_sec": round(wall, 1),
+        "repair_turns": report.get("repair_turns", []),
+        "reviews": report.get("reviews", {}),
     }
     try:
         gates = call(base, "POST", f"/api/productions/episode/{episode_id}/revalidate", {}).get("gates", {})
@@ -149,8 +157,12 @@ def summarize(results):
         and result.get("direction_blocking") is False
         for result in results
     ]
+    reviews = [review for result in results for review in result.get("reviews", {}).values()]
     return {
         "fixtures": len(results),
+        "repair_turns": sum(len(result.get("repair_turns", [])) for result in results),
+        "review_turns": len(reviews),
+        "review_turns_that_changed_nothing": sum(1 for review in reviews if not review.get("changed")),
         "approvable_rate": round(sum(approvable) / len(results), 2) if results else 0,
         "gate_first_pass_rate": round(sum(first_pass) / len(first_pass), 2) if first_pass else None,
         "craft_score_mean": round(sum(scores) / len(scores), 1) if scores else None,
@@ -174,6 +186,13 @@ def print_report(results, summary):
             f"{result.get('craft_score', '-')!s:>5} {result.get('shots', '-')!s:>5} "
             f"{result.get('planned_sec', '-')!s:>6} {result['wall_sec']:>6}s  {passes}"
         )
+        if result.get("repair_turns"):
+            print(f"  repaired: {', '.join(result['repair_turns'])}")
+        for name, review in result.get("reviews", {}).items():
+            craft = ""
+            if "craft_before" in review:
+                craft = f", craft {review['craft_before']} -> {review['craft_after']}"
+            print(f"  {name} review changed {review.get('changed')} records{craft}")
         if result.get("error"):
             print(f"  error: {result['error'][:300]}")
     print()
@@ -194,12 +213,24 @@ def print_report(results, summary):
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 
 
+def print_comparison(summary, path):
+    before = json.loads(pathlib.Path(path).read_text())["summary"]
+    print(f"\n{'metric':<36} {'before':>12} {'now':>12} {'delta':>12}")
+    for key, value in summary.items():
+        old = before.get(key)
+        delta = ""
+        if isinstance(value, (int, float)) and isinstance(old, (int, float)):
+            delta = f"{round(value - old, 2):+}"
+        print(f"{key:<36} {old!s:>12} {value!s:>12} {delta:>12}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="http://127.0.0.1:7803")
     parser.add_argument("--model", default="", help="provider_id/model_id for this run; defaults to Settings")
     parser.add_argument("--only", nargs="*", default=[], help="fixture names to run")
     parser.add_argument("--timeout", type=int, default=1800, help="seconds per fixture")
+    parser.add_argument("--compare", default="", help="earlier report to print deltas against")
     parser.add_argument("--out", default=str(ROOT / "rust-server" / "target" / "eval-blueprint"))
     args = parser.parse_args()
 
@@ -213,6 +244,8 @@ def main():
             results.append({"fixture": name, "job_status": "error", "error": str(exc), "wall_sec": 0})
     summary = summarize(results)
     print_report(results, summary)
+    if args.compare:
+        print_comparison(summary, args.compare)
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
