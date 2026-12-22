@@ -869,6 +869,16 @@ pub(crate) fn state_language(shot: &Value, pipe: &Value, moving: bool) -> String
             .unwrap_or_default()
     };
     let exit = marks("exit");
+    // `lie` on the bare floor also stands for kneeling or lying face down, which
+    // have no mark posture of their own, so only a bed or seat makes it certain.
+    let posture = |mark: &Value| {
+        let posture = text_field(mark, "posture");
+        if posture == "lie" && text_field(mark, "support_name").is_empty() {
+            String::new()
+        } else {
+            posture
+        }
+    };
     let held = |mark: &Value| {
         mark.get("hand_props")
             .and_then(Value::as_array)
@@ -890,10 +900,7 @@ pub(crate) fn state_language(shot: &Value, pipe: &Value, moving: bool) -> String
                 .filter(|_| moving)
                 .unwrap_or(from);
             let mut facts = Vec::new();
-            match (
-                text_field(from, "posture").as_str(),
-                text_field(to, "posture").as_str(),
-            ) {
+            match (posture(from).as_str(), posture(to).as_str()) {
                 ("sit", "sit") => facts.push("坐着".to_string()),
                 ("lie", "lie") => facts.push("躺着".to_string()),
                 ("sit", "stand") => facts.push("从坐着起身".to_string()),
@@ -1295,6 +1302,19 @@ mod tests {
             out.contains("刘明从坐着起身，开始时手里拿着工具箱，随后放下"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn lying_is_stated_only_on_something_that_holds_the_body() {
+        let mut pipe = pipe();
+        let floor = json!({"character_id": "chr_liu", "posture": "lie", "support_name": ""});
+        pipe["shot_list"][0]["spatial"] = json!({"entry": [floor], "exit": [floor]});
+        let out = prompt_of(&pipe);
+        assert!(!out.contains("躺"), "{out}");
+        let bed = json!({"character_id": "chr_liu", "posture": "lie", "support_name": "床"});
+        pipe["shot_list"][0]["spatial"] = json!({"entry": [bed], "exit": [bed]});
+        let out = prompt_of(&pipe);
+        assert!(out.contains("刘明躺着"), "{out}");
     }
 
     #[test]
