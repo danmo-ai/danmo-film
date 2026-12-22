@@ -144,7 +144,7 @@ fn run_direction_gate_phase(
                 "ownership.computed_spatial",
                 &format!("{path}.spatial_intent"),
                 error,
-                "compile_spatial must fill valid spatial geometry before the direction gate passes",
+                "a camera move, station, target, lens and shot size that work together on the scene's anchors",
                 "needs_llm",
             ));
         }
@@ -200,12 +200,20 @@ fn run_direction_gate_phase(
             .unwrap_or(0);
         let excerpt = shot.get("excerpt").and_then(Value::as_str).unwrap_or("");
         if excerpt.trim().is_empty() || !excerpt_matches(&lines, start, end, excerpt) {
+            // The model tends to quote a paraphrase from the story, so show the source.
+            let source = usize::try_from(start - 1)
+                .ok()
+                .zip(usize::try_from(end).ok())
+                .and_then(|(from, to)| lines.get(from..to))
+                .filter(|span| !span.is_empty())
+                .map(|span| format!("; lines {start}-{end} read: {}", span.join(" ")))
+                .unwrap_or_default();
             findings.push(finding(
                 &format!("GATE_direction_excerpt_{index}"),
                 "coverage.shot_excerpt",
                 &format!("{path}.excerpt"),
                 "shot excerpt does not match the source lines",
-                "excerpt must be a non-empty verbatim source span",
+                &format!("excerpt must be a non-empty verbatim source span{source}"),
                 "needs_llm",
             ));
         }
@@ -570,12 +578,21 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
         &end_station.1,
         &target.1,
         &end_target,
-    )?;
+    )
+    .map_err(|error| {
+        if matches!(authored_move, "push_in" | "pull_out" | "track") {
+            format!("{error}. {}", move_options(space, authored_move, &target.1, &end_target))
+        } else {
+            error
+        }
+    })?;
     if movement == "static" && end_target != target.1 {
         movement = "pan";
     }
-    validate_framing(shot, &start_pose, &entry, "start")?;
-    validate_framing(shot, &end_pose, &exit, "end")?;
+    for (pose, marks, end) in [(&start_pose, &entry, "start"), (&end_pose, &exit, "end")] {
+        validate_framing(shot, pose, marks, end)
+            .map_err(|error| format!("{error}. {}", framing_options(space, shot, pose, marks)))?;
+    }
     let subjects = entry.iter().map(|subject| {
         let character_id = subject.get("character_id").and_then(Value::as_str).unwrap_or("");
         let exit_subject = exit.iter().find(|row| row.get("character_id").and_then(Value::as_str) == Some(character_id));
@@ -758,18 +775,110 @@ fn validate_framing(
     if size == "empty" || size == "insert" || marks.is_empty() {
         return Ok(());
     }
-    let visible = marks
+    let outside = marks
         .iter()
-        .filter(|mark| head_visible(camera, crate::mark_pose::head_point(mark)))
-        .count();
+        .filter(|mark| !head_visible(camera, crate::mark_pose::head_point(mark)))
+        .filter_map(|mark| mark.get("character_id").and_then(Value::as_str))
+        .collect::<Vec<_>>();
+    let visible = marks.len() - outside.len();
     let full_cast = size == "wide" || size == "extreme_wide";
     if (full_cast && visible != marks.len()) || (!full_cast && visible == 0) {
         return Err(format!(
-            "{end} framing shows {visible}/{} cast heads for shot_size={size}",
-            marks.len()
+            "{end} framing shows {visible}/{} cast heads for shot_size={size}; out of frame: {}",
+            marks.len(),
+            outside.join(", ")
         ));
     }
     Ok(())
+}
+
+fn anchors_of_kind<'a>(
+    space: &'a Value,
+    kind: &'a str,
+) -> impl Iterator<Item = (&'a str, &'a Value)> {
+    space
+        .get("anchors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(move |row| row.get("kind").and_then(Value::as_str) == Some(kind))
+        .filter_map(|row| Some((row.get("anchor_id")?.as_str()?, row.get("position")?)))
+}
+
+/// The station pairs that satisfy a travelling move, largest change first.
+/// Each end is measured to its own aim, as `validate_camera_move` does.
+fn move_options(space: &Value, authored: &str, start: &Value, end: &Value) -> String {
+    let distance = |position: &Value, aim: &Value| {
+        let delta = ["x", "y", "z"].map(|axis| num(position, axis) - num(aim, axis));
+        dot(delta, delta).sqrt()
+    };
+    let mut pairs = Vec::new();
+    for (from_id, from) in anchors_of_kind(space, "camera_station") {
+        for (to_id, to) in anchors_of_kind(space, "camera_station") {
+            let (near, far) = (distance(from, start), distance(to, end));
+            let fits = from_id != to_id
+                && match authored {
+                    "push_in" => far < near - 0.05,
+                    "pull_out" => far > near + 0.05,
+                    _ => true,
+                };
+            if fits {
+                let row = format!("{from_id} -> {to_id} ({near:.1}m -> {far:.1}m)");
+                pairs.push(((far - near).abs(), row));
+            }
+        }
+    }
+    let fallback = "camera_move=static with camera_end_station_id set to null";
+    if pairs.is_empty() {
+        return format!("No pair of stations works for {authored} with these targets: use {fallback}");
+    }
+    pairs.sort_by(|left, right| right.0.total_cmp(&left.0));
+    let listed = pairs
+        .into_iter()
+        .take(4)
+        .map(|(_, row)| row)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Pairs that work for {authored} with these targets (camera_station_id -> camera_end_station_id): {listed}. Otherwise use {fallback}"
+    )
+}
+
+/// Station and lens changes that would bring the required heads into frame.
+fn framing_options(space: &Value, shot: &Value, pose: &Value, marks: &[Value]) -> String {
+    let fits = |candidate: &Value| validate_framing(shot, candidate, marks, "").is_ok();
+    let stations = anchors_of_kind(space, "camera_station")
+        .filter(|(_, position)| {
+            let mut candidate = pose.clone();
+            candidate["position"] = (*position).clone();
+            fits(&candidate)
+        })
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    let current = pose.get("lens_mm").and_then(Value::as_f64).unwrap_or(35.0);
+    let lens = [28.0, 24.0, 20.0, 18.0, 15.0]
+        .into_iter()
+        .filter(|lens| *lens < current)
+        .find(|lens| {
+            let mut candidate = pose.clone();
+            candidate["lens_mm"] = serde_json::json!(lens);
+            fits(&candidate)
+        });
+    let mut options = Vec::new();
+    if !stations.is_empty() {
+        options.push(format!(
+            "use station {} with the same target and lens",
+            stations.join(" or ")
+        ));
+    }
+    if let Some(lens) = lens {
+        options.push(format!("set lens_mm to {lens} from the same station"));
+    }
+    if options.is_empty() {
+        options
+            .push("choose a camera_target between the characters, or a tighter shot_size".into());
+    }
+    format!("To fix: {}", options.join(", or "))
 }
 
 fn head_visible(camera: &Value, head: [f64; 3]) -> bool {
@@ -991,16 +1100,50 @@ fn check_shot_seams(shots: &[Value], findings: &mut Vec<GateFinding>) {
             else {
                 continue;
             };
-            let side_changed = before.get("screen_side") != after.get("screen_side")
-                || before.get("facing") != after.get("facing")
-                || before.get("posture") != after.get("posture");
-            let props_changed = before.get("hand_props") != after.get("hand_props");
-            let position_changed = previous.pointer("/spatial/space_id")
-                == current.pointer("/spatial/space_id")
-                && before.get("position") != after.get("position");
-            if !motivated && (side_changed || props_changed || position_changed) {
-                findings.push(finding(&format!("GATE_direction_seam_{index}_{id}"), "continuity.spatial_handoff", &format!("shot_list[{index}].spatial_intent.entry_marks"), &format!("unmotivated seam mismatch for {id}"), "previous exit and next entry agree on position, posture, screen side, facing and hand props unless the seam is motivated", "needs_llm"));
+            let same_space =
+                previous.pointer("/spatial/space_id") == current.pointer("/spatial/space_id");
+            let shown = |mark: &Value, key: &str| match mark.get(key) {
+                None | Some(Value::Null) => "none".to_string(),
+                Some(Value::String(text)) => text.clone(),
+                Some(other) => other.to_string(),
+            };
+            let mut changes = Vec::new();
+            if same_space && before.get("position") != after.get("position") {
+                changes.push(format!(
+                    "position {} -> {}",
+                    shown(&before, "anchor_id"),
+                    shown(after, "anchor_id")
+                ));
             }
+            for key in ["posture", "screen_side", "facing", "hand_props"] {
+                if before.get(key) != after.get(key) {
+                    changes.push(format!(
+                        "{key} {} -> {}",
+                        shown(&before, key),
+                        shown(after, key)
+                    ));
+                }
+            }
+            if motivated || changes.is_empty() {
+                continue;
+            }
+            let from = previous
+                .get("shot_id")
+                .and_then(Value::as_str)
+                .unwrap_or("the previous shot");
+            findings.push(finding(
+                &format!("GATE_direction_seam_{index}_{id}"),
+                "continuity.spatial_handoff",
+                &format!("shot_list[{index}].transition_in.motivation"),
+                &format!(
+                    "{id} changes across the cut from {from}: {}",
+                    changes.join(", ")
+                ),
+                &format!(
+                    "write transition_in.motivation on this shot saying why. Only if the change was a mistake, match {from}: anchor and posture come from spatial_intent.entry_marks, but screen_side is computed from the camera station and target, so marks alone cannot change it"
+                ),
+                "needs_llm",
+            ));
         }
     }
 }
@@ -1270,7 +1413,26 @@ fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<Ga
         .filter_map(|shot| shot.get("duration_sec").and_then(Value::as_f64))
         .sum::<f64>();
     if total < target * 0.8 || total > target * 1.1 {
-        findings.push(finding("GATE_direction_episode_duration", "budget.episode_duration", "shot_list.duration_sec", &format!("episode duration {total:.2}s is outside the 80%-110% budget for target {target:.2}s"), "merge or split shots until the episode fits its declared duration budget", "needs_llm"));
+        findings.push(finding(
+            "GATE_direction_episode_duration",
+            "budget.episode_duration",
+            "shot_list.duration_sec",
+            &format!(
+                "episode duration {total:.2}s is outside the 80%-110% budget for target {target:.2}s"
+            ),
+            &format!(
+                "shot durations summing to {:.1}-{:.1}s: {} {:.1}s or more",
+                target * 0.8,
+                target * 1.1,
+                if total > target { "cut" } else { "add" },
+                if total > target {
+                    total - target * 1.1
+                } else {
+                    target * 0.8 - total
+                }
+            ),
+            "needs_llm",
+        ));
     }
     let max_shots = (target / 2.0).ceil().max(1.0) as usize;
     if shots.len() > max_shots {
@@ -1310,7 +1472,7 @@ fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<Ga
         .unwrap_or_default();
     let mut cursor = 0.0;
     let mut turns = Vec::new();
-    for shot in shots {
+    for (index, shot) in shots.iter().enumerate() {
         let is_turn = shot
             .get("source_beat_ids")
             .and_then(Value::as_array)
@@ -1322,23 +1484,66 @@ fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<Ga
                 })
             });
         if is_turn {
-            turns.push(cursor);
+            let id = shot.get("shot_id").and_then(Value::as_str).unwrap_or("?");
+            turns.push((cursor, id, index));
         }
         cursor += shot
             .get("duration_sec")
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
     }
-    if turns.first().is_none_or(|time| *time > 3.0)
-        || turns.windows(2).any(|pair| pair[1] - pair[0] > 30.0)
-        || turns.last().is_some_and(|time| cursor - *time > 30.0)
-    {
+    // Naming the shots inside a gap keeps the fix from landing outside it.
+    let timed = |range: &[Value]| {
+        range
+            .iter()
+            .map(|shot| {
+                format!(
+                    "{} {}s",
+                    shot.get("shot_id").and_then(Value::as_str).unwrap_or("?"),
+                    shot.get("duration_sec").and_then(Value::as_f64).unwrap_or(0.0)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut problems = Vec::new();
+    match turns.first() {
+        None => problems.push("no shot binds a hook or turn beat".to_string()),
+        Some((time, id, index)) if *time > 3.0 => problems.push(format!(
+            "the first hook/turn shot {id} starts at {time:.1}s; before it: {}",
+            timed(&shots[..*index])
+        )),
+        _ => {}
+    }
+    for pair in turns.windows(2) {
+        let gap = pair[1].0 - pair[0].0;
+        if gap > 30.0 {
+            problems.push(format!(
+                "{gap:.1}s pass between hook/turn shots {} and {}; shorten these by {:.1}s in total or bind a hook/turn beat to a middle one: {}",
+                pair[0].1,
+                pair[1].1,
+                gap - 30.0,
+                timed(&shots[pair[0].2..pair[1].2])
+            ));
+        }
+    }
+    if let Some((time, id, index)) = turns.last() {
+        let tail = cursor - time;
+        if tail > 30.0 {
+            problems.push(format!(
+                "the last hook/turn shot {id} starts at {time:.1}s and the episode ends at {cursor:.1}s, {:.1}s too long a tail: {}",
+                tail - 30.0,
+                timed(&shots[*index..])
+            ));
+        }
+    }
+    if !problems.is_empty() {
         findings.push(finding(
             "GATE_direction_episode_pacing",
             "budget.episode_pacing",
             "shot_list.source_beat_ids",
-            "episode needs a hook within 3s and a hook/turn at least every 30s",
-            "bind pacing beats to shots without dropping story coverage",
+            &problems.join("; "),
+            "a hook/turn shot starting within 3s and no more than 30s from each to the next or to the end; change shot durations or bind a hook/turn beat to a shot, without dropping story coverage",
             "needs_llm",
         ));
     }
@@ -1760,8 +1965,9 @@ fn excerpt_matches(lines: &[&str], start: i64, end: i64, excerpt: &str) -> bool 
     if end > lines.len() {
         return false;
     }
-    let span = lines[start..end].join("\n");
-    span.contains(excerpt.trim())
+    // A quote across lines rarely reproduces the line breaks.
+    let solid = |text: &str| text.split_whitespace().collect::<String>();
+    solid(&lines[start..end].join("\n")).contains(&solid(excerpt))
 }
 
 fn finding(
@@ -2197,5 +2403,67 @@ mod tests {
                 result.findings
             );
         }
+    }
+
+    #[test]
+    fn a_seam_finding_names_what_changed_and_how_to_fix_it() {
+        let mark = |anchor: &str, x: f64, side: &str| {
+            serde_json::json!({
+                "character_id": "chr_a", "anchor_id": anchor, "position": {"x": x},
+                "screen_side": side, "posture": "stand"
+            })
+        };
+        let shots = vec![
+            serde_json::json!({"shot_id": "SH001", "spatial": {"space_id": "sp", "exit": [mark("door", 0.0, "left")]}}),
+            serde_json::json!({"shot_id": "SH002", "spatial": {"space_id": "sp", "entry": [mark("bed", 2.0, "right")]}}),
+        ];
+        let mut findings = Vec::new();
+        check_shot_seams(&shots, &mut findings);
+        assert_eq!(
+            findings[0].problem,
+            "chr_a changes across the cut from SH001: position door -> bed, screen_side left -> right"
+        );
+        assert_eq!(
+            findings[0].field_path,
+            "shot_list[1].transition_in.motivation"
+        );
+        assert!(findings[0].expected.contains("entry_marks"));
+    }
+
+    #[test]
+    fn camera_findings_say_which_stations_would_work() {
+        let space = serde_json::json!({"anchors": [
+            {"anchor_id": "near", "kind": "camera_station", "position": {"x": 3.0, "y": 0.0, "z": 1.5}},
+            {"anchor_id": "far", "kind": "camera_station", "position": {"x": 0.0, "y": -8.0, "z": 1.5}}
+        ]});
+        let target = serde_json::json!({"x": 0.0, "y": 0.0, "z": 1.5});
+        let pull = move_options(&space, "pull_out", &target, &target);
+        assert!(pull.contains("near -> far (3.0m -> 8.0m)") && !pull.contains("far -> near"));
+        // Aiming the end frame beside the far station leaves no way to pull out.
+        let beside = serde_json::json!({"x": 0.0, "y": -7.0, "z": 1.5});
+        assert!(move_options(&space, "pull_out", &target, &beside).starts_with("No pair"));
+
+        let marks = [
+            serde_json::json!({"character_id": "a", "position": {"x": -1.2, "y": 0.0, "z": 0.0}}),
+            serde_json::json!({"character_id": "b", "position": {"x": 1.2, "y": 0.0, "z": 0.0}}),
+        ];
+        let shot = serde_json::json!({"shot_size": "wide"});
+        let pose = serde_json::json!({
+            "position": {"x": 0.0, "y": -2.0, "z": 1.5}, "target": target,
+            "lens_mm": 35.0, "sensor_width_mm": 36, "frame_aspect": 0.5625
+        });
+        let error = validate_framing(&shot, &pose, &marks, "start").expect_err("too close");
+        assert!(error.ends_with("out of frame: a, b"), "{error}");
+        let options = framing_options(&space, &shot, &pose, &marks);
+        assert!(options.contains("use station near or far"), "{options}");
+        assert!(options.contains("set lens_mm to 28"), "{options}");
+    }
+
+    #[test]
+    fn an_excerpt_may_drop_the_line_breaks_but_not_the_words() {
+        let lines = ["她推开门。", "  雨还在下。"];
+        assert!(excerpt_matches(&lines, 1, 2, "她推开门。雨还在下。"));
+        assert!(!excerpt_matches(&lines, 1, 2, "她推开门。雨停了。"));
+        assert!(!excerpt_matches(&lines, 1, 1, "雨还在下。"));
     }
 }

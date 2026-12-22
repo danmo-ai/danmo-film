@@ -54,7 +54,7 @@ def load_fixtures(names):
     return fixtures
 
 
-def run_fixture(base, name, script, meta, model, timeout):
+def run_fixture(base, name, script, meta, model, timeout, switches):
     stamp = dt.datetime.now().strftime("%m%d-%H%M%S")
     series = call(base, "POST", "/api/long-video/series", {"title": f"eval {name} {stamp}"})
     episode = call(
@@ -71,6 +71,7 @@ def run_fixture(base, name, script, meta, model, timeout):
     }
     if model:
         body["model"] = model
+    body.update(switches)
     started = time.time()
     job = call(base, "POST", f"/api/productions/episode/{episode_id}/blueprint/run", body)
     job_id = job["job_id"]
@@ -228,6 +229,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="http://127.0.0.1:7803")
     parser.add_argument("--model", default="", help="provider_id/model_id for this run; defaults to Settings")
+    parser.add_argument("--review", action="store_true", help="run the review calls")
+    parser.add_argument("--thinking", action="store_true", help="let the model think before answering")
     parser.add_argument("--only", nargs="*", default=[], help="fixture names to run")
     parser.add_argument("--timeout", type=int, default=1800, help="seconds per fixture")
     parser.add_argument("--compare", default="", help="earlier report to print deltas against")
@@ -239,7 +242,7 @@ def main():
     for name, script, meta in load_fixtures(set(args.only)):
         print(f"running {name} ({meta.get('director_profile_id', 'default')}, {meta.get('target_duration_sec', 60)}s)...", flush=True)
         try:
-            results.append(run_fixture(args.base, name, script, meta, args.model, args.timeout))
+            results.append(run_fixture(args.base, name, script, meta, args.model, args.timeout, {"review": args.review, "thinking": args.thinking}))
         except RuntimeError as exc:
             results.append({"fixture": name, "job_status": "error", "error": str(exc), "wall_sec": 0})
     summary = summarize(results)

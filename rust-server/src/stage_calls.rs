@@ -1,0 +1,550 @@
+//! One model call per blueprint stage. The message carries everything the model
+//! needs and the reply is a single JSON object; the server writes the files and
+//! runs the gates, so no tool loop replays the conversation.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Map, Value};
+
+use crate::{brief, library, llm, logs, shot_prose};
+
+const STORY_RULES: &str = include_str!("../skills/film-story/SKILL.md");
+const DIRECTION_RULES: &str = include_str!("../skills/film-direction/SKILL.md");
+
+/// Shot fields the execution and review calls may write; the rest is locked.
+pub const EXECUTION_FIELDS: &[&str] = &[
+    "start_visual",
+    "end_visual",
+    "video_prompt",
+    "audio_prompt",
+    "negative_prompt",
+    "composition",
+    "performance",
+];
+
+const FILES_REPLY: &str = "Reply with one JSON object and nothing else: {\"files\":[{\"path\":\"…\",\"content\":{…}}],\"delete\":[\"path\"]}. `path` is a template path with its placeholders filled. A file that already exists is patched: send only what changes; nested objects merge, arrays are replaced whole, and null removes a field. `delete` is optional. Line numbers, durations, lens, ratios and coordinates are JSON numbers, not strings. Write compact JSON without indentation.";
+const SHOTS_REPLY: &str = "Reply with one JSON object and nothing else: {\"shots\":[{\"shot_id\":\"…\",\"start_visual\":\"…\",\"end_visual\":\"…\",\"video_prompt\":\"…\",\"audio_prompt\":\"…\",\"negative_prompt\":\"…\",\"composition\":\"…\",\"performance\":[{\"character_id\":\"…\",\"action\":\"…\",\"emotion\":\"…\",\"subtext\":\"…\"}]}]}. Include only the shots you were asked for. Write compact JSON without indentation.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Story,
+    Intent,
+    Execution,
+    StoryReview,
+    DirectionReview,
+}
+
+impl Kind {
+    pub fn system(self, templates: &str) -> String {
+        let (story_templates, direction_templates) = split_templates(templates);
+        let (rules, templates, reply) = match self {
+            Kind::Story | Kind::StoryReview => {
+                (STORY_RULES.to_string(), story_templates, FILES_REPLY)
+            }
+            Kind::Intent => (
+                direction_rules("## Shot intent"),
+                without_execution_fields(&direction_templates),
+                FILES_REPLY,
+            ),
+            Kind::Execution => (
+                direction_rules("## Execution"),
+                direction_templates,
+                SHOTS_REPLY,
+            ),
+            Kind::DirectionReview => (
+                direction_rules("## Review"),
+                direction_templates,
+                SHOTS_REPLY,
+            ),
+        };
+        format!(
+            "You author part of a Film episode blueprint. You have no tools: everything you need is in the message, and the server writes your reply and checks it.\n\n{rules}\n\n# Templates\n\n{templates}\n\n# Reply\n\n{reply}"
+        )
+    }
+}
+
+fn direction_rules(section: &str) -> String {
+    let common = DIRECTION_RULES
+        .split("\n## ")
+        .next()
+        .unwrap_or_default()
+        .trim_end();
+    format!("{common}\n\n{}", markdown_section(DIRECTION_RULES, section))
+}
+
+/// The heading that starts with `title` and its body, up to the next heading of
+/// the same or a higher level.
+fn markdown_section(doc: &str, title: &str) -> String {
+    let level = title.chars().take_while(|ch| *ch == '#').count();
+    let mut out = String::new();
+    let mut inside = false;
+    let mut fenced = false;
+    for line in doc.lines() {
+        if line.starts_with("```") {
+            fenced = !fenced;
+        }
+        let hashes = line.chars().take_while(|ch| *ch == '#').count();
+        if !fenced && hashes > 0 && hashes <= level {
+            inside = line.starts_with(title);
+        }
+        if inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// Story templates, and the shot template plus the per-scene staging card.
+fn split_templates(templates: &str) -> (String, String) {
+    let (story, direction) = templates.split_once("\n## 分镜").unwrap_or((templates, ""));
+    let staging = markdown_section(story, "### `artifacts/scenes/{{scene_id}}/staging.json`");
+    let story = story.replace(&staging, "");
+    (story, format!("{staging}\n\n## 分镜{direction}"))
+}
+
+/// The shot template as the intent call sees it, without the fields the
+/// execution call writes.
+fn without_execution_fields(templates: &str) -> String {
+    templates
+        .lines()
+        .filter(|line| {
+            !EXECUTION_FIELDS
+                .iter()
+                .any(|field| line.starts_with(&format!("  {field}:")))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Templates quote their placeholders, so a model may send `"2"` for a number
+/// that the gates and the compiler read only as a number.
+fn coerce_numbers(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, item) in map {
+                let numeric = matches!(
+                    key.as_str(),
+                    "source_start_line"
+                        | "source_end_line"
+                        | "duration_sec"
+                        | "lens_mm"
+                        | "aspect_ratio"
+                        | "x"
+                        | "y"
+                        | "z"
+                );
+                match item.as_str().map(str::trim) {
+                    Some(text) if numeric => {
+                        if let Ok(number) = text.parse::<serde_json::Number>() {
+                            *item = Value::Number(number);
+                        }
+                    }
+                    _ => coerce_numbers(item),
+                }
+            }
+        }
+        Value::Array(rows) => rows.iter_mut().for_each(coerce_numbers),
+        _ => {}
+    }
+}
+
+/// Line numbers let the model cite `source_start_line` without counting.
+pub fn numbered(script: &str) -> String {
+    script
+        .split('\n')
+        .enumerate()
+        .map(|(index, line)| format!("{}| {line}", index + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn block(title: &str, body: impl std::fmt::Display) -> String {
+    format!("## {title}\n{body}\n\n")
+}
+
+/// Workspace JSON files under `artifacts/` and `entities/` that `keep` accepts,
+/// one `path: content` line each.
+pub fn files_listing(workspace: &Path, keep: impl Fn(&str) -> bool) -> String {
+    let mut paths = Vec::new();
+    for root in ["artifacts", "entities"] {
+        collect_json(&workspace.join(root), &mut paths);
+    }
+    paths.sort();
+    paths
+        .iter()
+        .filter_map(|path| {
+            let relative = path.strip_prefix(workspace).ok()?.to_str()?.to_string();
+            let content = library::read_json(path).ok()?;
+            keep(&relative).then(|| format!("{relative}: {content}"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn collect_json(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_json(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "json") {
+            out.push(path);
+        }
+    }
+}
+
+/// The scene id of a path under `artifacts/scenes/`.
+fn scene_of(path: &str) -> Option<&str> {
+    path.strip_prefix("artifacts/scenes/")?.split('/').next()
+}
+
+fn in_scope(path: &str, scope: &[String]) -> bool {
+    scope.is_empty() || scene_of(path).is_none_or(|id| scope.iter().any(|item| item == id))
+}
+
+pub fn is_story_path(path: &str, scope: &[String]) -> bool {
+    if path.starts_with("entities/") || path == "artifacts/story.json" {
+        return true;
+    }
+    let Some(rest) = path.strip_prefix("artifacts/scenes/") else {
+        return false;
+    };
+    let parts = rest.split('/').collect::<Vec<_>>();
+    let story_file = match parts.as_slice() {
+        [_, name] => matches!(*name, "breakdown.json" | "analysis.json" | "space.json"),
+        [_, "beats", _, "beat.json"] => true,
+        _ => false,
+    };
+    story_file && in_scope(path, scope)
+}
+
+pub fn is_direction_path(path: &str, scope: &[String]) -> bool {
+    let Some(rest) = path.strip_prefix("artifacts/scenes/") else {
+        return false;
+    };
+    let parts = rest.split('/').collect::<Vec<_>>();
+    let direction_file = matches!(
+        parts.as_slice(),
+        [_, "staging.json"] | [_, "beats", _, "shots", _, "shot.json"]
+    );
+    direction_file && in_scope(path, scope)
+}
+
+#[derive(Debug, Default)]
+pub struct Applied {
+    /// Paths written, in reply order.
+    pub written: Vec<String>,
+    /// Paths the stage may not touch.
+    pub rejected: Vec<String>,
+}
+
+/// Writes the `files` and removes the `delete` paths of a reply, keeping only
+/// what `allowed` accepts for this stage.
+pub fn apply_files(
+    workspace: &Path,
+    reply: &Value,
+    allowed: impl Fn(&str) -> bool,
+) -> Result<Applied, String> {
+    let mut applied = Applied::default();
+    let mut files = Vec::new();
+    let permitted = |path: &str| brief::validate_artifact_path(path).is_ok() && allowed(path);
+    for file in reply
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let path = file
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !permitted(path) || !file.get("content").is_some_and(Value::is_object) {
+            applied.rejected.push(path.to_string());
+            continue;
+        }
+        let mut content = file["content"].clone();
+        coerce_numbers(&mut content);
+        applied.written.push(path.to_string());
+        // Patching keeps what a partial reply leaves out, including the
+        // occurrences parsed from the script into a breakdown.
+        files.push(json!({
+            "path": path,
+            "content": content,
+            "merge": workspace.join(path).exists(),
+        }));
+    }
+    for path in reply
+        .get("delete")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if !permitted(path) {
+            applied.rejected.push(path.to_string());
+        } else if workspace.join(path).is_file() {
+            std::fs::remove_file(workspace.join(path)).map_err(|error| error.to_string())?;
+        }
+    }
+    if !files.is_empty() {
+        brief::write_many(workspace, &json!({ "files": files }))?;
+    }
+    Ok(applied)
+}
+
+/// Removes execution fields an intent reply wrote anyway.
+pub fn drop_execution_fields(reply: &mut Value) {
+    let files = reply.get_mut("files").and_then(Value::as_array_mut);
+    for file in files.into_iter().flatten() {
+        if let Some(content) = file.get_mut("content").and_then(Value::as_object_mut) {
+            for field in EXECUTION_FIELDS {
+                content.remove(*field);
+            }
+        }
+    }
+}
+
+/// Patches execution fields onto the shots named in a `shots` reply.
+pub fn apply_shots(pipeline: &mut Value, reply: &Value, ids: &[String]) -> usize {
+    let patches = reply
+        .get("shots")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some((row.get("shot_id")?.as_str()?, row)))
+        .filter(|(id, _)| ids.iter().any(|item| item == id))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let names = shot_prose::Names::from_pipeline(pipeline);
+    let mut patched = 0;
+    for shot in pipeline
+        .get_mut("shot_list")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let Some(patch) = shot
+            .get("shot_id")
+            .and_then(Value::as_str)
+            .and_then(|id| patches.get(id))
+        else {
+            continue;
+        };
+        for field in EXECUTION_FIELDS {
+            if let Some(value) = patch.get(*field) {
+                shot[*field] = value.clone();
+            }
+        }
+        shot_prose::clean(shot, &names);
+        patched += 1;
+    }
+    patched
+}
+
+/// The listed fields of an object, skipping the ones it lacks.
+pub fn pick(value: &Value, keys: &[&str]) -> Value {
+    Value::Object(
+        keys.iter()
+            .filter_map(|key| Some((key.to_string(), value.get(*key)?.clone())))
+            .collect::<Map<_, _>>(),
+    )
+}
+
+/// Marks a stage error whose reply could not be read, even when asked again.
+pub const UNREADABLE: &str = "unreadable reply: ";
+
+#[derive(Clone)]
+pub struct Caller {
+    pub episode_id: String,
+    pub run_id: String,
+    pub job_id: String,
+    pub thinking: bool,
+}
+
+impl Caller {
+    /// Sends one stage call and parses its JSON reply, retrying once when the
+    /// reply is not JSON.
+    pub async fn ask(
+        &self,
+        stage: &str,
+        model: &str,
+        system: &str,
+        user: &str,
+    ) -> Result<Value, String> {
+        let mut scope = logs::Scope::operation("blueprint")
+            .episode(&self.episode_id)
+            .run(&self.run_id);
+        scope.job_id = self.job_id.clone();
+        scope.step = stage.to_string();
+        let thinking = self.thinking;
+        logs::scoped(scope, async {
+            let reply = llm::chat_authoring(system, user, model, thinking).await?;
+            match llm::parse_json_object(&reply) {
+                Ok(value) => Ok(value),
+                Err(error) => {
+                    let user = format!(
+                        "{user}\n\nYour previous reply could not be read: {error}. This was it:\n{reply}\nSend the same content again as one valid JSON object."
+                    );
+                    let reply = llm::chat_authoring(system, &user, model, thinking).await?;
+                    llm::parse_json_object(&reply).map_err(|error| format!("{UNREADABLE}{error}"))
+                }
+            }
+        })
+        .await
+        .map_err(|error| format!("{stage}: {error}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn templates() -> String {
+        crate::templates::read_template_source(&crate::templates::template_source())
+            .expect("templates")
+    }
+
+    #[test]
+    fn each_stage_gets_only_its_rules_and_templates() {
+        let templates = templates();
+        let story = Kind::Story.system(&templates);
+        assert!(story.contains("film.story.scene_beat"));
+        assert!(!story.contains("film.direction.shot"));
+        assert!(!story.contains("film.direction.staging"));
+        let intent = Kind::Intent.system(&templates);
+        assert!(intent.contains("film.direction.shot"));
+        assert!(intent.contains("film.direction.staging"));
+        assert!(intent.contains("## Shot intent"));
+        assert!(!intent.contains("## Execution"));
+        assert!(Kind::Execution.system(&templates).contains("## Execution"));
+        assert!(Kind::DirectionReview
+            .system(&templates)
+            .contains("## Review"));
+        for kind in [Kind::Story, Kind::Intent, Kind::Execution] {
+            assert!(kind.system(&templates).contains("JSON"));
+        }
+    }
+
+    #[test]
+    fn a_stage_writes_only_its_own_paths_inside_its_scope() {
+        let temp = tempfile::tempdir().expect("temp");
+        let scope = vec!["S002".to_string()];
+        let reply = json!({"files": [
+            {"path": "artifacts/scenes/S002/beats/S002_B001/beat.json", "content": {"beat_type": "hook"}, "merge": true},
+            {"path": "artifacts/scenes/S001/analysis.json", "content": {}},
+            {"path": "artifacts/scenes/S002/beats/S002_B001/shots/SH1/shot.json", "content": {}},
+            {"path": "pipeline.json", "content": {}},
+            {"path": "entities/props/prp_key.json", "content": {"name": "钥匙"}}
+        ]});
+        let applied =
+            apply_files(temp.path(), &reply, |path| is_story_path(path, &scope)).expect("apply");
+        assert_eq!(applied.written.len(), 2);
+        assert_eq!(applied.rejected.len(), 3);
+        assert!(!temp.path().join("pipeline.json").exists());
+
+        let delete = json!({"delete": ["entities/props/prp_key.json", "../x.json"]});
+        let applied =
+            apply_files(temp.path(), &delete, |path| is_story_path(path, &scope)).expect("delete");
+        assert_eq!(applied.rejected, ["../x.json"]);
+        assert!(!temp.path().join("entities/props/prp_key.json").exists());
+        assert!(is_direction_path(
+            "artifacts/scenes/S002/beats/B/shots/SH1/shot.json",
+            &scope
+        ));
+        assert!(!is_direction_path(
+            "artifacts/scenes/S002/space.json",
+            &scope
+        ));
+    }
+
+    #[test]
+    fn shot_replies_cannot_touch_locked_fields() {
+        let mut pipeline = json!({"shot_list": [
+            {"shot_id": "A", "duration_sec": 4},
+            {"shot_id": "B", "duration_sec": 4}
+        ]});
+        let reply = json!({"shots": [
+            {"shot_id": "A", "video_prompt": "推近", "duration_sec": 9},
+            {"shot_id": "B", "video_prompt": "不在本批"}
+        ]});
+        assert_eq!(apply_shots(&mut pipeline, &reply, &["A".to_string()]), 1);
+        assert_eq!(pipeline["shot_list"][0]["video_prompt"], "推近");
+        assert_eq!(pipeline["shot_list"][0]["duration_sec"], 4);
+        assert!(pipeline["shot_list"][1].get("video_prompt").is_none());
+    }
+
+    #[test]
+    fn a_whole_breakdown_reply_keeps_parsed_occurrences() {
+        let temp = tempfile::tempdir().expect("temp");
+        let path = "artifacts/scenes/S001/breakdown.json";
+        library::write_json(
+            &temp.path().join(path),
+            &json!({"dialogue_occurrences": [{"occurrence_id": "D1"}]}),
+        )
+        .expect("seed");
+        let reply = json!({"files": [{"path": path, "content": {"summary": "雨夜"}}]});
+        apply_files(temp.path(), &reply, |path| is_story_path(path, &[])).expect("apply");
+        let saved = library::read_json(&temp.path().join(path)).expect("read");
+        assert_eq!(saved["summary"], "雨夜");
+        assert_eq!(saved["dialogue_occurrences"][0]["occurrence_id"], "D1");
+    }
+
+    #[test]
+    fn a_partial_patch_keeps_nested_siblings_and_numbers_stay_numbers() {
+        let temp = tempfile::tempdir().expect("temp");
+        let path = "artifacts/scenes/S001/beats/B/shots/SH1/shot.json";
+        let allowed = |path: &str| is_direction_path(path, &[]);
+        let first = json!({"files": [{"path": path, "content": {
+            "source_start_line": "2", "duration_sec": "4.5",
+            "spatial_intent": {"space_id": "sp", "camera_station_id": "cam_a", "camera_end_station_id": "cam_b"}
+        }}]});
+        apply_files(temp.path(), &first, allowed).expect("write");
+        let patch = json!({"files": [{"path": path, "content": {
+            "spatial_intent": {"camera_station_id": "cam_c", "camera_end_station_id": null}
+        }}]});
+        apply_files(temp.path(), &patch, allowed).expect("patch");
+        let shot = library::read_json(&temp.path().join(path)).expect("read");
+        assert_eq!(shot["source_start_line"], 2);
+        assert_eq!(shot["duration_sec"], 4.5);
+        assert_eq!(
+            shot["spatial_intent"],
+            json!({"space_id": "sp", "camera_station_id": "cam_c"})
+        );
+    }
+
+    #[test]
+    fn intent_is_not_shown_the_execution_fields() {
+        let templates = templates();
+        let intent = Kind::Intent.system(&templates);
+        assert!(!intent.contains("  video_prompt:"));
+        assert!(intent.contains("  camera_move:"));
+        assert!(Kind::Execution
+            .system(&templates)
+            .contains("  video_prompt:"));
+    }
+
+    #[test]
+    fn several_patches_to_one_file_in_a_reply_all_apply() {
+        let temp = tempfile::tempdir().expect("temp");
+        let path = "artifacts/scenes/S001/beats/B/shots/SH1/shot.json";
+        let allowed = |path: &str| is_direction_path(path, &[]);
+        for existing in [false, true] {
+            if existing {
+                library::write_json(&temp.path().join(path), &json!({"shot_size": "wide"}))
+                    .expect("seed");
+            } else {
+                std::fs::remove_file(temp.path().join(path)).ok();
+            }
+            let reply = json!({"files": [
+                {"path": path, "content": {"transition_in": {"motivation": "她转身"}}},
+                {"path": path, "content": {"duration_sec": 4, "transition_in": {"kind": "hard_cut"}}}
+            ]});
+            apply_files(temp.path(), &reply, allowed).expect("apply");
+            let shot = library::read_json(&temp.path().join(path)).expect("read");
+            assert_eq!(shot["transition_in"]["motivation"], "她转身");
+            assert_eq!(shot["transition_in"]["kind"], "hard_cut");
+            assert_eq!(shot["duration_sec"], 4);
+            assert_eq!(shot.get("shot_size").is_some(), existing);
+        }
+    }
+}

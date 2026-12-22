@@ -1,15 +1,13 @@
 use serde_json::{json, Value};
 
 use crate::{
-    agent_host::{
-        direction_tool_grants, story_tool_grants, BLUEPRINT_MAX_STEPS, BLUEPRINT_SYSTEM_PROMPT,
-    },
     assets, authoring,
     library::{find_episode, fold_jsonl, now_stamp, read_json, write_json},
     llm, logs,
     paths::{library_root, workspace_dir},
     production::pipeline_response,
     review_rules::{direction_review_goal, story_review_goal},
+    stage_calls::Kind,
 };
 
 pub fn process_preview(body: &Value) -> Result<Value, String> {
@@ -41,11 +39,6 @@ pub fn process_preview(body: &Value) -> Result<Value, String> {
     }
     let options = authoring::AuthoringOptions::from_body(body);
     let model = authoring::model_label(&options.model)?;
-    let goal_episode = if episode_id.is_empty() {
-        "this episode".to_string()
-    } else {
-        episode_id.clone()
-    };
     let instruction = body
         .get("instruction")
         .and_then(Value::as_str)
@@ -56,25 +49,24 @@ pub fn process_preview(body: &Value) -> Result<Value, String> {
         .director_profile_id
         .as_deref()
         .unwrap_or("default");
-    let mut turns = blueprint_turns(&goal_episode, instruction, target, profile);
-    for turn in &mut turns {
+    let mut turns = blueprint_turns(instruction, target, profile, options.reviews());
+    let templates = crate::templates::read_template_source(&crate::templates::template_source())?;
+    let mut calls = Vec::with_capacity(turns.len());
+    for (turn, kind) in &mut turns {
         let stage = turn["stage"].as_str().unwrap_or("").to_string();
         turn["model"] = json!(authoring::stage_model_label(&stage, &options.model)?);
+        calls.push(json!({
+            "id": turn["id"],
+            "stage": turn["stage"],
+            "label": turn["label"],
+            "model": turn["model"],
+            "system": kind.system(&templates),
+            "user": turn["goal"],
+            "maxCalls": 1,
+        }));
     }
-    let calls: Vec<Value> = turns
-        .iter()
-        .map(|turn| {
-            json!({
-                "id": turn["id"],
-                "stage": turn["stage"],
-                "label": turn["label"],
-                "model": turn["model"],
-                "system": BLUEPRINT_SYSTEM_PROMPT,
-                "user": turn["goal"],
-                "maxCalls": 1,
-            })
-        })
-        .collect();
+    let turns = turns.into_iter().map(|(turn, _)| turn).collect::<Vec<_>>();
+    let call_count = calls.len();
     let rate = crate::speech::configured_rate(&episode_id);
     let estimate = crate::script_scan::estimate(&script, rate);
     let excerpt: String = script.chars().take(240).collect();
@@ -108,13 +100,12 @@ pub fn process_preview(body: &Value) -> Result<Value, String> {
         ],
         "calls": calls,
         "policy": {
-            "minCalls": 5,
-            "maxCalls": 5,
-            "turns": 5,
-            "maxStepsPerTurn": BLUEPRINT_MAX_STEPS,
-            "repairInLoop": true,
+            "minCalls": call_count,
+            "maxCalls": call_count,
+            "turns": call_count,
+            "repairInLoop": false,
             "allowRepair": true,
-            "maxRepairs": 0,
+            "maxRepairs": 2,
             "noAutoCommit": true,
         },
     }))
@@ -137,54 +128,53 @@ fn duration_warning(estimated: f64, target: f64, rate: f64) -> Vec<String> {
     )]
 }
 
-fn blueprint_turns(episode_id: &str, instruction: &str, target: f64, profile: &str) -> Vec<Value> {
-    vec![
-        json!({
-            "id": "story",
-            "stage": "story",
-            "label": "Story turn",
-            "skill": "film-story",
-            "tools": story_tool_grants(),
-            "goal": authoring::story_goal_scoped(episode_id, instruction, &[], target, profile),
-            "maxSteps": BLUEPRINT_MAX_STEPS,
-        }),
-        json!({
-            "id": "story_review",
-            "stage": "story_review",
-            "label": "Story review turn",
-            "skill": "film-story",
-            "tools": story_tool_grants(),
-            "goal": story_review_goal(episode_id),
-            "maxSteps": BLUEPRINT_MAX_STEPS,
-        }),
-        json!({
-            "id": "direction_intent",
-            "stage": "direction_intent",
-            "label": "Direction shot intent turn",
-            "skill": "film-direction",
-            "tools": direction_tool_grants(),
-            "goal": authoring::direction_intent_goal_scoped(episode_id, &[], target, profile),
-            "maxSteps": BLUEPRINT_MAX_STEPS,
-        }),
-        json!({
-            "id": "direction_execution",
-            "stage": "direction_execution",
-            "label": "Direction execution turn",
-            "skill": "film-direction",
-            "tools": direction_tool_grants(),
-            "goal": authoring::direction_execution_goal_scoped(episode_id, &[], profile),
-            "maxSteps": BLUEPRINT_MAX_STEPS,
-        }),
-        json!({
-            "id": "direction_review",
-            "stage": "direction_review",
-            "label": "Direction review turn",
-            "skill": "film-direction",
-            "tools": direction_tool_grants(),
-            "goal": direction_review_goal(episode_id),
-            "maxSteps": BLUEPRINT_MAX_STEPS,
-        }),
-    ]
+fn blueprint_turns(
+    instruction: &str,
+    target: f64,
+    profile: &str,
+    review: bool,
+) -> Vec<(Value, Kind)> {
+    let turn = |stage: &str, label: &str, goal: String, kind: Kind| {
+        (
+            json!({"id": stage, "stage": stage, "label": label, "goal": goal}),
+            kind,
+        )
+    };
+    let mut turns = vec![turn(
+        "story",
+        "Story",
+        authoring::story_goal_scoped(instruction, &[], target, profile),
+        Kind::Story,
+    )];
+    if review {
+        turns.push(turn(
+            "story_review",
+            "Story review",
+            story_review_goal(),
+            Kind::StoryReview,
+        ));
+    }
+    turns.push(turn(
+        "direction_intent",
+        "Direction shot intent",
+        authoring::direction_intent_goal_scoped(&[], target, profile),
+        Kind::Intent,
+    ));
+    turns.push(turn(
+        "direction_execution",
+        "Direction execution",
+        authoring::direction_execution_goal_scoped(profile),
+        Kind::Execution,
+    ));
+    if review {
+        turns.push(turn(
+            "direction_review",
+            "Direction review",
+            direction_review_goal(),
+            Kind::DirectionReview,
+        ));
+    }
+    turns
 }
 
 pub async fn process_episode(body: &Value) -> Result<Value, String> {
@@ -489,7 +479,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn preview_lists_the_five_blueprint_turns() {
+    fn preview_lists_the_blueprint_calls() {
         let user_data = tempfile::tempdir().expect("user data");
         std::fs::create_dir_all(user_data.path().join("config")).expect("config dir");
         std::fs::write(
@@ -523,47 +513,64 @@ mod tests {
         .expect("preview");
         assert_eq!(preview["contractVersion"], "film-run-preview-v3");
         assert_eq!(preview["kind"], "blueprint");
-        assert_eq!(preview["turns"].as_array().map(|rows| rows.len()), Some(5));
-        assert_eq!(preview["turns"][0]["id"], "story");
-        assert_eq!(preview["turns"][1]["id"], "story_review");
-        assert_eq!(preview["turns"][2]["id"], "direction_intent");
-        assert_eq!(preview["turns"][3]["id"], "direction_execution");
-        assert_eq!(preview["turns"][4]["id"], "direction_review");
-        assert!(preview["turns"][1]["system"].is_null());
+        let ids = |preview: &serde_json::Value| {
+            preview["turns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|turn| turn["id"].as_str().unwrap_or("").to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&preview),
+            ["story", "direction_intent", "direction_execution"]
+        );
+        assert_eq!(preview["policy"]["turns"], 3);
         let story_goal = preview["turns"][0]["goal"].as_str().unwrap_or("");
-        assert!(story_goal.contains("script.txt"));
-        assert!(story_goal.contains("template_list"));
-        assert!(!story_goal.contains("docs/template-schema.md"));
+        assert!(story_goal.contains("Target duration") || story_goal.contains("90 seconds"));
         assert!(story_goal.contains("keep the radio scene quiet"));
-        assert!(story_goal.contains("this story turn only"));
-        for index in 1..5 {
-            assert!(!preview["turns"][index]["goal"]
-                .as_str()
-                .unwrap_or("")
-                .contains("keep the radio scene quiet"));
-        }
+        assert!(story_goal.contains("this story call only"));
+        assert!(!preview["turns"][1]["goal"]
+            .as_str()
+            .unwrap_or("")
+            .contains("keep the radio scene quiet"));
         assert!(preview["turns"][1]["goal"]
-            .as_str()
-            .unwrap_or("")
-            .contains("story review rules"));
-        assert!(preview["turns"][4]["goal"]
-            .as_str()
-            .unwrap_or("")
-            .contains("direction review rules"));
-        let rendered = preview.to_string();
-        assert!(rendered.contains("Target duration"));
-        assert!(preview["turns"][2]["goal"]
             .as_str()
             .unwrap()
             .contains("Strong hook and fast pace"));
-        assert!(rendered.contains("keep the radio scene quiet"));
-        assert_eq!(preview["policy"]["turns"], 5);
-        assert_eq!(preview["policy"]["maxStepsPerTurn"], 160);
+        assert!(preview["calls"][0]["system"]
+            .as_str()
+            .unwrap()
+            .contains("film.story.scene_beat"));
         assert_eq!(preview["model"], "token/qwen4-max");
         assert_eq!(preview["turns"][0]["model"], "token/qwen4-max");
-        assert_eq!(preview["turns"][1]["model"], "token/qwen4-plus");
-        assert_eq!(preview["turns"][2]["model"], "token/qwen4-max");
-        assert_eq!(preview["turns"][4]["model"], "token/qwen4-plus");
+
+        let reviewed = process_preview(&json!({
+            "script_text": "INT. ROOM - DAY\nA courier sets a sealed envelope on the table and waits.",
+            "long_video_episode_id": "ep_preview",
+            "review": true,
+        }))
+        .expect("preview with review");
+        assert_eq!(
+            ids(&reviewed),
+            [
+                "story",
+                "story_review",
+                "direction_intent",
+                "direction_execution",
+                "direction_review"
+            ]
+        );
+        assert!(reviewed["turns"][1]["goal"]
+            .as_str()
+            .unwrap_or("")
+            .contains("story review rules"));
+        assert!(reviewed["turns"][4]["goal"]
+            .as_str()
+            .unwrap_or("")
+            .contains("direction review rules"));
+        assert_eq!(reviewed["turns"][1]["model"], "token/qwen4-plus");
+        assert_eq!(reviewed["turns"][4]["model"], "token/qwen4-plus");
         match previous {
             Some(value) => std::env::set_var("DANMO_FILM_USER_DATA_DIR", value),
             None => std::env::remove_var("DANMO_FILM_USER_DATA_DIR"),

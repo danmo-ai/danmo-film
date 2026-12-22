@@ -31,6 +31,13 @@
           <DqOption v-for="opt in defaultOptions('chat')" :key="opt.value" :value="opt.value" :label="opt.label" />
         </DqSelect>
       </DqPrefRow>
+      <DqPrefRow
+        v-for="flag in blueprintFlagKeys"
+        :key="flag"
+        :label="$tt(`settings.${flag}`)"
+      >
+        <DqSwitch v-model="blueprintFlags[flag]" />
+      </DqPrefRow>
       <DqPrefRow :label="$tt('settings.imgDefaultModel')">
         <DqSelect size="sm" :model-value="defaults.image" @update:model-value="(v: unknown) => (defaults.image = String(v ?? ''))">
           <DqOption v-for="opt in defaultOptions('image')" :key="opt.value" :value="opt.value" :label="opt.label" />
@@ -173,6 +180,8 @@ const modelKinds: FilmModelType[] = ['chat', 'image', 'video', 'speech'];
 const providers = reactive<Record<string, FilmProviderSettings>>({});
 const blueprintStageKeys = ['story_llm', 'direction_llm', 'review_llm'] as const;
 const defaults = reactive({ chat: '', image: '', video: '', speech: '', story_llm: '', direction_llm: '', review_llm: '' });
+const blueprintFlagKeys = ['blueprint_review', 'blueprint_thinking'] as const;
+const blueprintFlags = reactive({ blueprint_review: false, blueprint_thinking: false });
 const modelParams = ref<FilmSettingsPayload['model_params']>({});
 const catalogModels = reactive<Record<string, ModelRow[]>>({});
 const liveModels = reactive<Record<string, ModelRow[]>>({});
@@ -299,6 +308,7 @@ async function load() {
     defaults.video = data.defaults?.video || '';
     defaults.speech = data.defaults?.speech || '';
     for (const stage of blueprintStageKeys) defaults[stage] = data.defaults?.[stage] || '';
+    for (const flag of blueprintFlagKeys) blueprintFlags[flag] = data.defaults?.[flag] === true;
     modelParams.value = data.model_params || {};
     for (const id of Object.keys(providers)) {
       if (providers[id].enabled === undefined) providers[id].enabled = true;
@@ -327,7 +337,7 @@ async function save() {
   try {
     await api.settings.updateFilmSettings({
       version: 2,
-      defaults: { ...defaults },
+      defaults: { ...defaults, ...blueprintFlags },
       providers: JSON.parse(JSON.stringify(providers)),
       model_params: modelParams.value,
     });

@@ -1,6 +1,5 @@
-//! Compact views and batch writes for the authoring agent. Every agent step
-//! resends the whole conversation, so one call that writes many template files
-//! or returns the locked story as one table replaces dozens of read/write steps.
+//! Compact views and batch writes for blueprint authoring: the locked story as
+//! one table going into a stage call, and many template files coming out of it.
 
 use std::path::{Component, Path};
 
@@ -17,7 +16,7 @@ pub fn write_many(workspace: &Path, arguments: &Value) -> Result<Value, String> 
         .and_then(Value::as_array)
         .filter(|rows| !rows.is_empty())
         .ok_or_else(|| "files must be a non-empty array of {path, content}".to_string())?;
-    let mut planned = Vec::with_capacity(files.len());
+    let mut planned: Vec<(String, Value)> = Vec::with_capacity(files.len());
     for (index, file) in files.iter().enumerate() {
         let path = file
             .get("path")
@@ -30,18 +29,23 @@ pub fn write_many(workspace: &Path, arguments: &Value) -> Result<Value, String> 
             .filter(|value| value.is_object())
             .ok_or_else(|| format!("files[{index}].content must be a JSON object"))?;
         let mut content = content.clone();
-        if file.get("merge").and_then(Value::as_bool) == Some(true) {
-            let target = workspace.join(path);
-            let mut current = crate::library::read_json(&target)
-                .map_err(|error| format!("files[{index}] merge target {path}: {error}"))?;
+        // A reply may name one file several times, one patch per finding.
+        let earlier = planned
+            .iter()
+            .position(|(planned_path, _)| planned_path == path)
+            .map(|at| planned.remove(at).1);
+        if earlier.is_some() || file.get("merge").and_then(Value::as_bool) == Some(true) {
+            let mut current = match earlier {
+                Some(current) => current,
+                None => crate::library::read_json(&workspace.join(path))
+                    .map_err(|error| format!("files[{index}] merge target {path}: {error}"))?,
+            };
             let (Some(base), Some(patch)) = (current.as_object_mut(), content.as_object()) else {
                 return Err(format!(
                     "files[{index}] merge target {path} is not an object"
                 ));
             };
-            for (key, value) in patch {
-                base.insert(key.clone(), value.clone());
-            }
+            deep_merge(base, patch);
             content = current;
         }
         planned.push((path.to_string(), content));
@@ -60,7 +64,23 @@ pub fn write_many(workspace: &Path, arguments: &Value) -> Result<Value, String> 
     Ok(json!({"written": written, "count": written.len(), "load": load}))
 }
 
-fn validate_artifact_path(path: &str) -> Result<(), String> {
+/// Objects merge key by key so a patch to one nested field keeps its
+/// siblings; arrays and scalars are replaced, and `null` removes the key.
+fn deep_merge(base: &mut Map<String, Value>, patch: &Map<String, Value>) {
+    for (key, value) in patch {
+        match (base.get_mut(key), value) {
+            (_, Value::Null) => {
+                base.remove(key);
+            }
+            (Some(Value::Object(current)), Value::Object(next)) => deep_merge(current, next),
+            _ => {
+                base.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+pub(crate) fn validate_artifact_path(path: &str) -> Result<(), String> {
     if !(path.starts_with("artifacts/") || path.starts_with("entities/")) {
         return Err("must be under artifacts/ or entities/".into());
     }
@@ -141,7 +161,10 @@ pub fn story_brief(pipeline: &Value) -> Value {
                 ["dialogue_occurrences", "action_occurrences"]
                     .iter()
                     .flat_map(|key| rows(&breakdown, key))
-                    .filter(|row| ids.iter().any(|id| id.as_str() == Some(&text(row, "occurrence_id"))))
+                    .filter(|row| {
+                        ids.iter()
+                            .any(|id| id.as_str() == Some(&text(row, "occurrence_id")))
+                    })
                     .map(|row| text(row, "text"))
                     .collect::<String>()
             };
@@ -286,7 +309,9 @@ fn coverage_hint(beat_type: &str, props: &[String]) -> String {
         "setup" => "wide or empty view that places everyone before any close-up",
         "hook" => "open close or on an insert and push_in",
         "turn" => "establish the two sides, then shot/reverse and hold on the listener's reaction",
-        "reveal" => "show the reaction before the information, or reverse that order only with a reason",
+        "reveal" => {
+            "show the reaction before the information, or reverse that order only with a reason"
+        }
         "reaction" => "medium_close or close on the listener, static or a slow push_in",
         "action" => "wide or track that keeps geography, cut on the action",
         "resolution" => "step back with a wider size or pull_out",

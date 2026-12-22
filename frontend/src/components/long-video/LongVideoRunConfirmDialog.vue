@@ -48,7 +48,7 @@
                   <summary>
                     <span class="lv-run-confirm__turn-head">
                       <span class="lv-run-confirm__block-label">{{ turnLabel(turn.id) }}</span>
-                      <span>{{ turn.skill }} · {{ turn.tools.filter((tool) => tool.startsWith('gate_') || tool.startsWith('compile_')).join(' · ') }}</span>
+                      <span>{{ turn.model }}</span>
                     </span>
                     <small class="lv-run-confirm__block-meta">{{ formatBytes(turn.goal.length) }}</small>
                   </summary>
@@ -222,8 +222,7 @@ const sessionLabel = computed(() => {
   if (!packet.value) return loading.value ? $tt('video.filmRunBuildingPreview') : '…';
   if (blueprintPreview.value) {
     return $tt('video.filmRunSessionCount', {
-      turns: packet.value.policy.turns ?? packet.value.turns?.length ?? 4,
-      steps: packet.value.policy.maxStepsPerTurn ?? 160,
+      turns: packet.value.policy.turns ?? packet.value.turns?.length ?? 0,
     });
   }
   return $tt('video.filmRunBudgetCount', { n: packet.value.policy.maxCalls });
