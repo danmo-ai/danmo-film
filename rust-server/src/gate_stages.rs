@@ -1026,17 +1026,41 @@ fn anchor(space: &Value, anchor_id: &str) -> Result<(String, Value, Option<Strin
     Ok((name, position, kind))
 }
 
+/// The relationship line between two characters, from where this shot puts them.
+/// A two-hander that names no line takes the one between its two characters.
 fn axis_from_intent(intent: &Value, space: &Value, camera: &Value) -> Value {
-    let from_ref = intent
-        .get("axis_from_ref")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let to_ref = intent
-        .get("axis_to_ref")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let from = character_mark(space, from_ref);
-    let to = character_mark(space, to_ref);
+    let marks = intent
+        .get("entry_marks")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let field = |row: &Value, key: &str| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut from_ref = field(intent, "axis_from_ref");
+    let mut to_ref = field(intent, "axis_to_ref");
+    if from_ref.is_empty() && to_ref.is_empty() && marks.len() == 2 {
+        let mut ids = [
+            field(&marks[0], "character_id"),
+            field(&marks[1], "character_id"),
+        ];
+        ids.sort();
+        [from_ref, to_ref] = ids.map(|id| format!("character:{id}"));
+    }
+    let place = |reference: &str| {
+        let id = reference.strip_prefix("character:")?;
+        marks
+            .iter()
+            .find(|mark| field(mark, "character_id") == id)
+            .and_then(|mark| anchor(space, &field(mark, "anchor_id")).ok())
+            .map(|placed| placed.1)
+            .or_else(|| character_mark(space, reference))
+    };
+    let from = place(&from_ref);
+    let to = place(&to_ref);
     let (side, signed) = match (from, to) {
         (Some(from), Some(to)) => {
             let signed = cross_z(camera, &from, &to);
@@ -2486,6 +2510,23 @@ mod tests {
             .findings
             .iter()
             .any(|item| item.rule == "referential.shot_prop"));
+    }
+
+    #[test]
+    fn a_camera_move_across_two_characters_is_refused_without_authored_axis_refs() {
+        let space = json!({"anchors": [
+            {"anchor_id": "mark_bed", "kind": "character_mark", "position": {"x": -1.0, "y": 0.0, "z": 0.0}},
+            {"anchor_id": "mark_door", "kind": "character_mark", "position": {"x": 1.0, "y": 0.0, "z": 0.0}}
+        ]});
+        let marks = json!([{"character_id": "chr_b", "anchor_id": "mark_door"}, {"character_id": "chr_a", "anchor_id": "mark_bed"}]);
+        let side = |intent: &Value, y: f64| {
+            axis_from_intent(intent, &space, &json!({"x": 0.0, "y": y, "z": 1.5}))["side"].clone()
+        };
+        let unnamed = json!({"entry_marks": marks});
+        assert_ne!(side(&unnamed, -3.0), side(&unnamed, 3.0));
+        let named = json!({"entry_marks": marks, "axis_from_ref": "character:chr_a", "axis_to_ref": "character:chr_b"});
+        assert_eq!(side(&named, -3.0), side(&unnamed, -3.0));
+        assert_ne!(side(&named, -3.0), side(&named, 3.0));
     }
 
     #[test]
