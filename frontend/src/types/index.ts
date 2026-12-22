@@ -634,6 +634,7 @@ export interface SceneSpace {
 export interface CharacterMarkIntent {
   character_id: string;
   anchor_id: string;
+  posture?: 'stand' | 'sit' | 'lie';
   gaze_ref?: string;
   hand_props?: string[];
 }

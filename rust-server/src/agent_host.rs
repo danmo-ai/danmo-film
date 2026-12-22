@@ -24,7 +24,6 @@ use crate::{
     film_settings,
     gate::{run_story_gate, StoryCatalog, StoryGateRequest},
     gate_stages::{compile_spatial, run_direction_gate, run_direction_intent_gate},
-    previz_render,
     templates::{read_template_source, template_source},
 };
 
@@ -113,10 +112,6 @@ impl SkillProvider for FileSkillProvider {
                 "film-direction",
                 "Author shot intent, compile spatial geometry, then run the direction gate.",
             ),
-            (
-                "film-previz",
-                "Render the optional white-model guide for one approved shot group.",
-            ),
         ]
         .into_iter()
         .filter(|(id, _)| {
@@ -129,13 +124,6 @@ impl SkillProvider for FileSkillProvider {
             name: id.into(),
             description: description.into(),
             tool_ids: match id {
-                "film-previz" => vec![
-                    "read_file".into(),
-                    "write".into(),
-                    "edit".into(),
-                    "previz_handoff".into(),
-                    "previz_render".into(),
-                ],
                 "film-direction" => direction_tool_grants()
                     .into_iter()
                     .filter(|tool| tool != "read_skill")
@@ -492,32 +480,6 @@ impl ToolHandler for JsonTool {
                 serde_json::to_string_pretty(&result)
                     .map_err(|error| RunError::Tool(error.to_string()))?
             }
-            "previz_handoff" => {
-                let context = read_previz_context(&self.workspace).map_err(RunError::Tool)?;
-                let episode_id = context
-                    .get("episode_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let output_size = context
-                    .get("output_size")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let packet =
-                    crate::previz_handoff::live(episode_id, output_size).map_err(RunError::Tool)?;
-                serde_json::to_string_pretty(&packet)
-                    .map_err(|error| RunError::Tool(error.to_string()))?
-            }
-            "previz_render" => {
-                let context = read_previz_context(&self.workspace).map_err(RunError::Tool)?;
-                let group_id = context
-                    .get("group_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let result = previz_render::render_group(&self.workspace, group_id)
-                    .map_err(RunError::Tool)?;
-                serde_json::to_string_pretty(&result)
-                    .map_err(|error| RunError::Tool(error.to_string()))?
-            }
             "compile_spatial" => {
                 let mut pipeline =
                     crate::artifacts::load_workspace(&self.workspace).map_err(RunError::Tool)?;
@@ -630,22 +592,6 @@ pub fn build_story_agent(
         workspace.clone(),
         film.clone(),
     )?;
-    register_json_tool(
-        &tools,
-        "previz_handoff",
-        "Read the live previz_handoff.v1 packet for this episode",
-        json!({"type":"object","properties":{}}),
-        workspace.clone(),
-        film.clone(),
-    )?;
-    register_json_tool(
-        &tools,
-        "previz_render",
-        "Render the prepared shot_config into the group workdir and return projection, frame, and YAVG checks",
-        json!({"type":"object","properties":{}}),
-        workspace.clone(),
-        film.clone(),
-    )?;
     let config = RunConfig {
         permission_mode: "auto".into(),
         auto_approve: true,
@@ -697,12 +643,6 @@ fn register_json_tool(
         .register_handler(descriptor, handler)
         .map_err(|error| error.to_string())?;
     Ok(())
-}
-
-fn read_previz_context(workspace: &Path) -> Result<Value, String> {
-    let path = workspace.join("previz-context.json");
-    let bytes = std::fs::read(&path).map_err(|error| format!("previz context missing: {error}"))?;
-    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
 
 fn resolve_under(root: &Path, path: &str) -> Result<PathBuf, String> {
@@ -837,30 +777,6 @@ pub fn direction_review_submit(
     direction_stage_submit(workspace, episode_id, "direction_review", goal, llm)
 }
 
-pub fn previz_submit(
-    workspace: &str,
-    episode_id: &str,
-    group_id: &str,
-    goal: &str,
-    llm: &StoryLlmConfig,
-) -> agent_core::SubmitRun {
-    let mut submit = blueprint_submit(workspace, episode_id, "previz", goal, llm);
-    submit.external_session_id = format!("previz-{episode_id}-{group_id}");
-    submit.agent_id = "film-previz".into();
-    submit.skill_grants = vec!["film-previz".into()];
-    submit.system_prompt = "You execute the embedded film-previz skill for one approved shot group. Read the live handoff, call previz_render, and write validation.json. Do not change locked camera, SceneSpace, story, or approval. The server binds the guide after you return. Binding is not acceptance. Do not submit paid generation.".into();
-    submit.tool_grants = vec![
-        "read_file".into(),
-        "write".into(),
-        "edit".into(),
-        "previz_handoff".into(),
-        "previz_render".into(),
-        "read_skill".into(),
-    ];
-    submit.context = format!("workspace={workspace}; episode_id={episode_id}; group_id={group_id}");
-    submit
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -983,11 +899,9 @@ mod tests {
 
     #[test]
     fn film_tool_names_match_openai_function_name_contract() {
-        let previz = previz_submit("/tmp/ep", "ep1", "SG001", "render", &llm());
         for name in story_tool_grants()
             .into_iter()
             .chain(direction_tool_grants())
-            .chain(previz.tool_grants)
         {
             assert!(
                 !name.is_empty()

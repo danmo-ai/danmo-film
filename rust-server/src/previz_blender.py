@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import shutil
 import sys
@@ -9,6 +10,12 @@ from mathutils import Vector
 
 CONFIG = sys.argv[sys.argv.index("--") + 1]
 GROUP_ID = sys.argv[sys.argv.index("--") + 2]
+
+# Linear-light gray levels. Cast shades come from the handoff.
+BACKGROUND = 0.45
+GROUND = 0.35
+SET = 0.18
+PROP = 0.65
 
 
 def load():
@@ -21,20 +28,25 @@ def clear_scene():
     bpy.ops.object.delete(use_global=False)
 
 
-def box(name, loc, dims):
+def paint(obj, shade):
+    obj.color = (shade, shade, shade, 1.0)
+    return obj
+
+
+def box(name, loc, dims, shade=SET):
     bpy.ops.mesh.primitive_cube_add(size=1, location=loc)
     obj = bpy.context.active_object
     obj.name = name
     obj.scale = (max(dims[0], 0.05), max(dims[1], 0.05), max(dims[2], 0.05))
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-    return obj
+    return paint(obj, shade)
 
 
-def cylinder(name, loc, radius, depth):
+def cylinder(name, loc, radius, depth, shade=SET):
     bpy.ops.mesh.primitive_cylinder_add(radius=radius, depth=depth, location=loc)
     obj = bpy.context.active_object
     obj.name = name
-    return obj
+    return paint(obj, shade)
 
 
 def look_at(obj, target):
@@ -52,6 +64,7 @@ def vec(value, fallback):
 
 
 def build_space(space):
+    box("previz_ground", (0, 0, -0.03), (40, 40, 0.02), GROUND)
     for entity in space.get("entities") or []:
         pos = vec(entity.get("position"), (0, 0, 0))
         dims = vec(entity.get("dimensions"), (1, 1, 1))
@@ -78,22 +91,124 @@ def world_has_set(space):
     return False
 
 
-def place_cast(spatial, frame_start, frame_end):
+def primitive(kind, name, parent, shade):
+    """A unit mesh under `parent`, so posture changes only need transform keys."""
+    if kind == "box":
+        bpy.ops.mesh.primitive_cube_add(size=1)
+    elif kind == "cylinder":
+        bpy.ops.mesh.primitive_cylinder_add(radius=1, depth=1)
+    else:
+        bpy.ops.mesh.primitive_uv_sphere_add(radius=1)
+    obj = bpy.context.active_object
+    obj.name = name
+    obj.parent = parent
+    return paint(obj, shade)
+
+
+def pose_parts(mark):
+    """Part transforms in the character's own frame: +Y is forward, or head-ward lying."""
+    floor = vec(mark.get("position"), (0, 0, 0))[2]
+    seat = float(mark.get("support_z", floor))
+    posture = mark.get("posture") or "stand"
+    flat = (math.pi / 2, 0.0, 0.0)
+    up = (0.0, 0.0, 0.0)
+    if posture == "sit":
+        return {
+            "legs": ((0, 0.22, seat + 0.08), (0.3, 0.45, 0.16), up),
+            "body": ((0, 0, seat + 0.3), (0.2, 0.2, 0.6), up),
+            "head": ((0, 0, seat + 0.72), (0.13, 0.13, 0.13), up),
+            "nose": ((0, 0.15, seat + 0.72), (0.06, 0.1, 0.06), up),
+            "hand": (0.27, 0.22, seat + 0.3),
+        }
+    if posture == "lie":
+        return {
+            "legs": ((0, -0.425, seat + 0.1), (0.3, 0.9, 0.18), up),
+            "body": ((0, 0.325, seat + 0.14), (0.2, 0.14, 0.6), flat),
+            "head": ((0, 0.75, seat + 0.14), (0.13, 0.13, 0.13), up),
+            "nose": ((0, 0.75, seat + 0.29), (0.06, 0.06, 0.1), up),
+            "hand": (0.3, 0.2, seat + 0.15),
+        }
+    return {
+        "legs": ((0, 0, floor + 0.45), (0.3, 0.2, 0.9), up),
+        "body": ((0, 0, floor + 1.2), (0.22, 0.22, 0.6), up),
+        "head": ((0, 0, floor + 1.63), (0.13, 0.13, 0.13), up),
+        "nose": ((0, 0.15, floor + 1.63), (0.06, 0.1, 0.06), up),
+        "hand": (0.29, 0.1, floor + 1.0),
+    }
+
+
+def body_ends(mark):
+    """Head and feet in world space, for the projection check."""
+    x, y, floor = vec(mark.get("position"), (0, 0, 0))
+    seat = float(mark.get("support_z", floor))
+    heading = vec(mark.get("heading"), (0, -1, 0))
+    posture = mark.get("posture") or "stand"
+    if posture == "sit":
+        return (x, y, seat + 0.85), (x, y, seat)
+    if posture == "lie":
+        head = (x + heading[0] * 0.88, y + heading[1] * 0.88, seat + 0.3)
+        return head, (x - heading[0] * 0.875, y - heading[1] * 0.875, seat)
+    return (x, y, floor + 1.75), (x, y, floor)
+
+
+def hand_side(raw):
+    hand = str(raw).partition(":")[2].strip()
+    if hand in ("left", "left_hand", "左手"):
+        return -1
+    if hand in ("both", "both_hands", "双手"):
+        return 0
+    return 1
+
+
+def place_cast(spatial, shades, frame_start, frame_end):
     entry = {row.get("character_id"): row for row in spatial.get("entry") or []}
     exit_rows = {row.get("character_id"): row for row in spatial.get("exit") or []}
-    ids = list(dict.fromkeys([*(entry.keys()), *(exit_rows.keys())]))
     proxies = []
-    for character_id in ids:
-        start = entry.get(character_id) or exit_rows.get(character_id) or {}
+    for cast in shades:
+        character_id = cast.get("character_id")
+        shade = float(cast.get("value", 0.85))
+        start = entry.get(character_id) or exit_rows.get(character_id)
+        if start is None:
+            continue
         end = exit_rows.get(character_id) or start
-        start_pos = vec(start.get("position"), (0, 0, 0))
-        end_pos = vec(end.get("position"), start_pos)
-        proxy = cylinder(character_id or "cast", (start_pos[0], start_pos[1], start_pos[2] + 0.875), 0.25, 1.75)
-        proxy.location = (start_pos[0], start_pos[1], start_pos[2] + 0.875)
-        proxy.keyframe_insert(data_path="location", frame=frame_start)
-        proxy.location = (end_pos[0], end_pos[1], end_pos[2] + 0.875)
-        proxy.keyframe_insert(data_path="location", frame=frame_end)
-        proxies.append((character_id, start_pos, end_pos))
+        root = bpy.data.objects.new(character_id, None)
+        bpy.context.scene.collection.objects.link(root)
+        parts = {
+            "legs": primitive("box", character_id + "_legs", root, shade),
+            "body": primitive("cylinder", character_id + "_body", root, shade),
+            "head": primitive("sphere", character_id + "_head", root, shade),
+            # The marker contrasts with its own stand-in so facing stays readable.
+            "nose": primitive("box", character_id + "_nose", root, 0.02 if shade > 0.2 else 0.85),
+        }
+        props = [
+            (hand_side(raw), primitive("box", f"{character_id}_prop_{index}", root, PROP))
+            for index, raw in enumerate(start.get("hand_props") or [])
+        ]
+        previous_yaw = None
+        for mark, frame in ((start, frame_start), (end, frame_end)):
+            x, y, _ = vec(mark.get("position"), (0, 0, 0))
+            heading = vec(mark.get("heading"), (0, -1, 0))
+            yaw = math.atan2(-heading[0], heading[1])
+            if previous_yaw is not None:
+                # Turn the short way round.
+                yaw = previous_yaw + math.remainder(yaw - previous_yaw, math.tau)
+            previous_yaw = yaw
+            root.location = (x, y, 0)
+            root.rotation_euler = (0, 0, yaw)
+            root.keyframe_insert(data_path="location", frame=frame)
+            root.keyframe_insert(data_path="rotation_euler", frame=frame)
+            pose = pose_parts(mark)
+            for name, obj in parts.items():
+                obj.location, obj.scale, obj.rotation_euler = pose[name]
+                for path in ("location", "scale", "rotation_euler"):
+                    obj.keyframe_insert(data_path=path, frame=frame)
+            hand = pose["hand"]
+            for side, obj in props:
+                obj.location = (hand[0] * side, hand[1] + (0.2 if side == 0 else 0.0), hand[2])
+                obj.scale = (0.12, 0.12, 0.18)
+                obj.keyframe_insert(data_path="location", frame=frame)
+                obj.keyframe_insert(data_path="scale", frame=frame)
+        proxies.append((character_id, start, end))
     return proxies
 
 
@@ -112,10 +227,10 @@ def check_projection(scene, camera, proxies, wide):
     failures = []
     for frame, label in ((scene.frame_start, "start"), (scene.frame_end, "end")):
         scene.frame_set(frame)
-        for character_id, start_pos, end_pos in proxies:
-            pos = start_pos if label == "start" else end_pos
-            head = project(scene, camera, (pos[0], pos[1], pos[2] + 1.75))
-            feet = project(scene, camera, (pos[0], pos[1], pos[2]))
+        for character_id, start, end in proxies:
+            head_point, feet_point = body_ends(start if label == "start" else end)
+            head = project(scene, camera, head_point)
+            feet = project(scene, camera, feet_point)
             rows.append({"frame": label, "character_id": character_id, "head": head, "feet": feet})
             if wide and not head["in_frame"]:
                 failures.append(f"{character_id} head out of frame at {label}")
@@ -124,6 +239,18 @@ def check_projection(scene, camera, proxies, wide):
             if not wide and not head["in_frame"] and not feet["in_frame"]:
                 failures.append(f"{character_id} is out of frame at {label}")
     return rows, failures
+
+
+def style_render(scene):
+    scene.view_settings.view_transform = "Standard"
+    scene.view_settings.exposure = 0.8
+    world = scene.world or bpy.data.worlds.new("PrevizWorld")
+    scene.world = world
+    world.color = (BACKGROUND, BACKGROUND, BACKGROUND)
+    shading = scene.display.shading
+    shading.light = "STUDIO"
+    shading.color_type = "OBJECT"
+    shading.show_object_outline = True
 
 
 def main():
@@ -139,6 +266,8 @@ def main():
         copied = os.path.join(workdir, "world_readonly.blend")
         shutil.copy2(blend, copied)
         bpy.ops.wm.open_mainfile(filepath=copied)
+        for obj in bpy.data.objects:
+            paint(obj, SET)
         if not world_has_set(space):
             build_space(space)
     else:
@@ -147,7 +276,7 @@ def main():
 
     spatial = group.get("spatial") or {}
     frames = int(group.get("duration_frames") or 1)
-    proxies = place_cast(spatial, 1, frames)
+    proxies = place_cast(spatial, group.get("cast") or [], 1, frames)
 
     camera_data = bpy.data.cameras.new("PrevizCamera")
     start = ((spatial.get("camera") or {}).get("start") or {})
@@ -173,6 +302,7 @@ def main():
         scene.render.engine = "BLENDER_WORKBENCH"
     except Exception:
         scene.render.engine = "CYCLES"
+    style_render(scene)
 
     def key(frame, cam):
         pos = vec(cam.get("position"), (0, -4, 1.7))

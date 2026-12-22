@@ -17,6 +17,7 @@ mod jobs;
 mod library;
 mod llm;
 mod logs;
+mod mark_pose;
 mod media_runtime;
 mod model_dialect;
 mod model_metadata;

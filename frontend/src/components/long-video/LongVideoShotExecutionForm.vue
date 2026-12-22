@@ -131,6 +131,12 @@
         <span class="lv-shot-edit__subject-name">{{ subject.character_id }}</span>
         <input v-model="subject.anchor_id" :placeholder="zh ? '入场站位锚点' : 'Entry position anchor'" />
         <input v-model="subject.exit_anchor_id" :placeholder="zh ? '出场站位锚点（不动留空）' : 'Exit position anchor (empty = unchanged)'" />
+        <select v-model="subject.posture" :aria-label="zh ? '入场姿态' : 'Entry posture'">
+          <option v-for="option in postureOptions" :key="option.value" :value="option.value">{{ zh ? '入场' : 'Entry ' }}{{ option.label }}</option>
+        </select>
+        <select v-model="subject.exit_posture" :aria-label="zh ? '出场姿态' : 'Exit posture'">
+          <option v-for="option in postureOptions" :key="option.value" :value="option.value">{{ zh ? '出场' : 'Exit ' }}{{ option.label }}</option>
+        </select>
         <input v-model="subject.gaze_ref" :placeholder="zh ? '视线目标 character:char_yyy 或 anchor_id' : 'Gaze target character:char_yyy or anchor_id'" />
         <input v-model="subject.handPropsText" :placeholder="zh ? '手持物 prop_id:left|right|both，多个用逗号分隔' : 'Hand props prop_id:left, ...'" />
       </div>
@@ -210,7 +216,13 @@ const seam = reactive<SeamDraft>({
 const isPixelSeam = computed(() => seam.continuity === 'pixel_frame' || seam.continuity === 'pixel_video');
 const proposals = props.shot.proposals ?? [];
 
-type SubjectDraft = { character_id: string; anchor_id: string; exit_anchor_id: string; gaze_ref: string; handPropsText: string };
+type Posture = 'stand' | 'sit' | 'lie';
+type SubjectDraft = { character_id: string; anchor_id: string; exit_anchor_id: string; posture: Posture; exit_posture: Posture; gaze_ref: string; handPropsText: string };
+const postureOptions: { value: Posture; label: string }[] = [
+  { value: 'stand', label: zh ? '站' : 'stand' },
+  { value: 'sit', label: zh ? '坐' : 'sit' },
+  { value: 'lie', label: zh ? '躺' : 'lie' },
+];
 const spatial = reactive({
   space_id: props.shot.spatial_intent?.space_id ?? props.shot.spatial?.space_id ?? '',
   camera_station_id: props.shot.spatial_intent?.camera_station_id ?? '',
@@ -233,6 +245,8 @@ for (const cast of props.shot.cast_looks ?? []) {
     character_id: cast.character_id,
     anchor_id: entry?.anchor_id ?? '',
     exit_anchor_id: exit?.anchor_id ?? '',
+    posture: entry?.posture ?? 'stand',
+    exit_posture: exit?.posture ?? entry?.posture ?? 'stand',
     gaze_ref: entry?.gaze_ref ?? '',
     handPropsText: (entry?.hand_props ?? []).join(', '),
   });
@@ -255,14 +269,18 @@ function continuityPayload(): Pick<ShotProductionEditPayload, 'transition_in' | 
     .map((s) => ({
       character_id: s.character_id,
       anchor_id: s.anchor_id.trim(),
+      posture: s.posture,
       gaze_ref: s.gaze_ref.trim() || undefined,
       hand_props: splitHandProps(s.handPropsText),
     }));
+  // The server reads exit marks as the whole cast, so one change lists everyone.
+  const changes = spatial.subjects.some((s) => s.exit_anchor_id.trim() || s.exit_posture !== s.posture);
   const exitMarks = spatial.subjects
-    .filter((s) => s.exit_anchor_id.trim())
+    .filter((s) => changes && (s.exit_anchor_id.trim() || s.anchor_id.trim()))
     .map((s) => ({
       character_id: s.character_id,
-      anchor_id: s.exit_anchor_id.trim(),
+      anchor_id: s.exit_anchor_id.trim() || s.anchor_id.trim(),
+      posture: s.exit_posture,
       gaze_ref: s.gaze_ref.trim() || undefined,
       hand_props: splitHandProps(s.handPropsText),
     }));
@@ -318,6 +336,7 @@ async function save() {
 .lv-shot-edit label { display: grid; gap: 4px; color: var(--dq-label-secondary); font-size: var(--film-text-xs); }
 .lv-shot-edit__row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
 .lv-shot-edit input,
+.lv-shot-edit select,
 .lv-shot-edit textarea { width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--film-radius-sm); background: var(--panel); color: var(--ink); font: inherit; resize: vertical; }
 .lv-shot-edit__note { margin: 0; color: var(--dq-label-tertiary); font-size: var(--film-text-2xs); line-height: 1.6; }
 .lv-shot-edit__error { margin: 0; color: var(--dq-danger); font-size: var(--film-text-xs); }
@@ -325,7 +344,7 @@ async function save() {
 .lv-shot-edit__seam { display: grid; gap: 8px; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: var(--film-radius-sm); }
 .lv-shot-edit__seam legend,
 .lv-shot-edit__legend { padding: 0 4px; color: var(--dq-label-secondary); font-size: var(--film-text-xs); }
-.lv-shot-edit__subject { display: grid; grid-template-columns: minmax(90px, 1fr) repeat(4, minmax(110px, 1.4fr)); gap: 6px; align-items: center; }
+.lv-shot-edit__subject { display: grid; grid-template-columns: minmax(90px, 1fr) repeat(2, minmax(100px, 1.4fr)) repeat(2, max-content) repeat(2, minmax(100px, 1.4fr)); gap: 6px; align-items: center; }
 .lv-shot-edit__subject-name { overflow: hidden; text-overflow: ellipsis; color: var(--ink); font-size: var(--film-text-2xs); }
 .lv-shot-edit__proposals { margin: 0; padding-left: 18px; color: var(--dq-label-secondary); font-size: var(--film-text-2xs); line-height: 1.7; }
 </style>
