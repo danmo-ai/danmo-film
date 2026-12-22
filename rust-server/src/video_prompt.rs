@@ -686,8 +686,10 @@ pub(crate) fn camera_language(shot: &Value, moving: bool) -> String {
     } else if let Some(start) = start {
         parts.push(derived_angle(start).to_string());
     }
-    if let Some(lens) = start
-        .and_then(|row| row.get("lens_mm"))
+    // The director's lens, not the one the framing pass reached the size with.
+    let authored_lens = camera.and_then(|row| row.get("authored_lens_mm"));
+    if let Some(lens) = authored_lens
+        .or_else(|| start.and_then(|row| row.get("lens_mm")))
         .and_then(Value::as_f64)
     {
         parts.push(

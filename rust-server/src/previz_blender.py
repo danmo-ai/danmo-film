@@ -24,6 +24,8 @@ SWING = math.radians(28)
 HIP = 0.9
 FAST_WALK = 2.0
 WIDE_SIZES = ("wide", "extreme_wide", "full")
+# A single on one person is what these sizes mean, so others off screen are expected.
+CLOSE_SIZES = ("medium_close", "close", "extreme_close")
 
 UP = (0.0, 0.0, 0.0)
 FLAT = (math.pi / 2, 0.0, 0.0)
@@ -392,7 +394,7 @@ def check_projection(scene, camera, proxies, size):
                 missing.append(f"{shown}里{proxy['name']}不在画内")
         if size not in ("insert", "empty") and proxies and len(missing) == len(proxies):
             failures.extend(missing)
-        else:
+        elif size not in CLOSE_SIZES:
             outside.extend(missing)
     return rows, failures, outside
 
