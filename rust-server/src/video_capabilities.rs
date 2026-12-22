@@ -1,11 +1,14 @@
 use model_types::{MediaCapability, MediaKind};
 use serde_json::{json, Map, Value};
 
+use crate::video_prompt::Dialect;
+
 const TABLE: &str = include_str!("video_capabilities.json");
 
 #[derive(Debug, Clone)]
 pub struct VideoModelSpec {
     pub capability: MediaCapability,
+    pub dialect: Dialect,
     /// The table or the user's settings describe this exact model.
     pub verified: bool,
     /// Adapters the model needs when it is given reference images.
@@ -67,6 +70,7 @@ pub fn spec_for(
         .map_err(|error| format!("video capability for {model_id}: {error}"))?;
     Ok(VideoModelSpec {
         capability,
+        dialect: Dialect::for_protocol(protocol_id),
         verified: entry.is_some() || user.is_some(),
         reference_adapters,
         requires_first_frame,

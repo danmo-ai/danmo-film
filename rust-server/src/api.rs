@@ -1159,7 +1159,11 @@ pub async fn media_preview(
         .get("model_profile")
         .and_then(Value::as_str)
         .unwrap_or("");
-    media_runtime::preview_groups(&episode_id, model_profile, output_size)
+    let style_anchor = body
+        .get("style_anchor")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    media_runtime::preview_groups(&episode_id, model_profile, output_size, style_anchor)
         .map(Json)
         .map_err(|error| fail(StatusCode::CONFLICT, error))
 }
@@ -1177,7 +1181,18 @@ pub async fn media_submit(
         .get("output_size")
         .and_then(Value::as_str)
         .unwrap_or("");
-    generation::submit_group(&state.jobs, &episode_id, &group_id, profile, output_size)
+    let style_anchor = body
+        .get("style_anchor")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    generation::submit_group(
+        &state.jobs,
+        &episode_id,
+        &group_id,
+        profile,
+        output_size,
+        style_anchor,
+    )
         .await
         .map(Json)
         .map_err(|error| fail(StatusCode::BAD_GATEWAY, error))

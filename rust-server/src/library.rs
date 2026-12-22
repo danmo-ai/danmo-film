@@ -1531,6 +1531,63 @@ fn attach_roster_to_state(
     obj.insert("scene_links".into(), json!(scene_links));
 }
 
+/// The characters, scenes and props as the workbench shows them, so text the
+/// user edited there reaches prompts. Ids the script used for a linked series
+/// entity are listed as aliases.
+pub fn workbench_entities(episode_id: &str) -> Result<Value, String> {
+    let file =
+        find_episode(episode_id)?.ok_or_else(|| "long video episode not found".to_string())?;
+    let detail = episode_detail(&file);
+    let state = detail.get("state").cloned().unwrap_or(json!({}));
+    let series_id = detail.get("series_id").and_then(Value::as_str).unwrap_or("");
+    let (series_chars, series_scenes, series_props) = if series_id.is_empty() {
+        Default::default()
+    } else {
+        load_series_entities(series_id)?
+    };
+    let merge = |key: &str, series: Vec<Value>, links: &str, members: &str, member_id: &str| {
+        let mut rows = state
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for mut master in series {
+            let id = value_text(&master, "id");
+            let episode_looks = state
+                .get(members)
+                .and_then(Value::as_array)
+                .and_then(|list| list.iter().find(|row| value_text(row, member_id) == id))
+                .and_then(|row| row.get("episode_looks"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(looks) = master.get_mut("looks").and_then(Value::as_array_mut) {
+                looks.extend(episode_looks);
+            }
+            rows.push(master);
+        }
+        let aliases: Vec<Value> = state
+            .get(links)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(alias, target)| {
+                let target = target.as_str()?;
+                let mut row = rows.iter().find(|row| value_text(row, "id") == target)?.clone();
+                row["id"] = json!(alias);
+                (alias != target).then_some(row)
+            })
+            .collect();
+        rows.extend(aliases);
+        rows
+    };
+    Ok(json!({
+        "characters": merge("characters", series_chars, "character_links", "cast", "character_id"),
+        "scenes": merge("scenes", series_scenes, "scene_links", "scene_cast", "scene_id"),
+        "props": merge("props", series_props, "prop_links", "prop_cast", "prop_id"),
+    }))
+}
+
 pub fn episode_detail(file: &EpisodeFile) -> Value {
     let mut row = file.value.clone();
     let mut state = row.get("state").cloned().unwrap_or(json!({}));

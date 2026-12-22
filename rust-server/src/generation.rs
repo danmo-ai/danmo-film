@@ -19,6 +19,7 @@ pub async fn submit_group(
     group_id: &str,
     model_profile: &str,
     output_size: &str,
+    style_anchor: &str,
 ) -> Result<Value, String> {
     let snap = production_snapshot(episode_id)?;
     if snap.get("status").and_then(Value::as_str) != Some("blueprint_approved") {
@@ -34,7 +35,14 @@ pub async fn submit_group(
     }
     let pipe = load_latest_pipeline(episode_id)?;
     let (target, plan) =
-        video_plan::plan_group(episode_id, &group, &pipe, model_profile, output_size)?;
+        video_plan::plan_group(
+        episode_id,
+        &group,
+        &pipe,
+        model_profile,
+        output_size,
+        style_anchor,
+    )?;
     if !plan.blockers.is_empty() {
         return Err(format!("group {group_id}: {}", plan.blockers.join("；")));
     }

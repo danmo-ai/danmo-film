@@ -770,20 +770,20 @@ const propRows = computed<EntityRef[]>(() => {
   });
 });
 
-const imageRefIndex = computed(() => {
-  const map = new Map<string, number>();
+const imageRefAlias = computed(() => {
+  const map = new Map<string, string>();
   let index = 0;
   for (const ref of props.preview?.references ?? []) {
     if (ref.kind !== 'image') continue;
     index += 1;
-    if (!map.has(ref.asset_ref)) map.set(ref.asset_ref, index);
+    if (!map.has(ref.asset_ref)) map.set(ref.asset_ref, ref.prompt_alias || `图${index}`);
   }
   return map;
 });
 
 function refBadge(assetId?: string): string {
-  const index = assetId ? imageRefIndex.value.get(assetId) : undefined;
-  if (index) return `图${index}`;
+  const alias = assetId ? imageRefAlias.value.get(assetId) : undefined;
+  if (alias) return alias;
   return zh.value ? '文字' : 'Text';
 }
 

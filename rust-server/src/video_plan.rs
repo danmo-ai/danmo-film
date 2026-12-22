@@ -8,9 +8,10 @@ use serde_json::Value;
 
 use crate::{
     film_settings,
-    library::{find_episode, get_series, reference_bindings},
+    library::{find_episode, get_series, reference_bindings, workbench_entities},
     speech,
     video_capabilities::{spec_for, VideoModelSpec},
+    video_prompt::{self, CompileInput, Dialect, RefKind, Reference},
 };
 
 pub const DEFAULT_OUTPUT_SIZE: &str = "720x1280";
@@ -34,6 +35,8 @@ pub struct VideoPlan {
     pub needs_audio_track: bool,
     pub warnings: Vec<String>,
     pub blockers: Vec<String>,
+    /// The reference images in send order, as the prompt numbers them.
+    pub references: Vec<Reference>,
 }
 
 pub struct PlanInput<'a> {
@@ -41,16 +44,18 @@ pub struct PlanInput<'a> {
     pub group: &'a Value,
     pub spec: &'a VideoModelSpec,
     pub model_id: &'a str,
-    pub prompt: String,
+    pub style: String,
     pub package_reference_ids: Vec<String>,
     /// Workbench bindings; they win over the look fields in the pipeline.
     pub bindings: HashMap<(String, String), String>,
+    pub workbench: Value,
     pub output_size: &'a str,
 }
 
 #[derive(Debug, Clone)]
 pub struct VideoTarget {
     pub profile: String,
+    pub dialect: Dialect,
     pub profile_id: String,
     pub model_id: String,
 }
@@ -68,6 +73,7 @@ pub fn video_target(model_profile: &str) -> Result<VideoTarget, String> {
         profile_id: profile_id.to_string(),
         model_id: model_id.to_string(),
         profile: profile.clone(),
+        dialect: Dialect::Plain,
     })
 }
 
@@ -77,47 +83,63 @@ pub fn plan_group(
     pipe: &Value,
     model_profile: &str,
     output_size: &str,
+    style_anchor: &str,
 ) -> Result<(VideoTarget, VideoPlan), String> {
-    let target = video_target(model_profile)?;
+    let mut target = video_target(model_profile)?;
     let protocol =
         film_settings::saved_media_protocol(&target.profile_id, &target.model_id, "video")?;
     let user = film_settings::saved_model_capability(&target.profile_id, &target.model_id)?;
     let spec = spec_for(&protocol, &target.model_id, user.as_ref())?;
+    target.dialect = spec.dialect;
     let size = episode_output_size(episode_id, output_size);
     let plan = build_plan(PlanInput {
         pipe,
         group,
         spec: &spec,
         model_id: &target.model_id,
-        prompt: crate::media_runtime::assemble_group_prompt(pipe, group),
+        style: episode_style(episode_id, style_anchor, pipe),
         package_reference_ids: crate::media_runtime::package_reference_ids(group),
         bindings: reference_bindings(episode_id)?,
+        workbench: workbench_entities(episode_id)?,
         output_size: &size,
     });
     Ok((target, plan))
 }
 
-/// Requested size, else the series setting, else the episode setting, else 9:16.
-pub fn episode_output_size(episode_id: &str, requested: &str) -> String {
+/// The requested value, else the series setting, else the episode setting.
+fn episode_setting(episode_id: &str, requested: &str, key: &str) -> Option<String> {
     if !requested.trim().is_empty() {
-        return requested.trim().to_string();
+        return Some(requested.trim().to_string());
     }
     let episode = find_episode(episode_id).ok().flatten();
     let stored = |value: Option<&Value>| {
         value
-            .and_then(|row| row.pointer("/state/output_size"))
+            .and_then(|row| row.pointer(&format!("/state/{key}")))
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|size| !size.is_empty())
+            .filter(|text| !text.is_empty())
             .map(str::to_string)
     };
     let series = episode
         .as_ref()
         .and_then(|file| file.value.get("series_id").and_then(Value::as_str))
         .and_then(|id| get_series(id).ok().flatten());
-    stored(series.as_ref())
-        .or_else(|| stored(episode.as_ref().map(|file| &file.value)))
+    stored(series.as_ref()).or_else(|| stored(episode.as_ref().map(|file| &file.value)))
+}
+
+pub fn episode_output_size(episode_id: &str, requested: &str) -> String {
+    episode_setting(episode_id, requested, "output_size")
         .unwrap_or_else(|| DEFAULT_OUTPUT_SIZE.to_string())
+}
+
+fn episode_style(episode_id: &str, requested: &str, pipe: &Value) -> String {
+    episode_setting(episode_id, requested, "style_anchor").unwrap_or_else(|| {
+        pipe.pointer("/story_map/style_anchor")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    })
 }
 
 pub fn parse_size(value: &str) -> Option<(u32, u32)> {
@@ -254,14 +276,32 @@ fn bound<'a>(input: &'a PlanInput, id: &str, look_id: &str) -> Option<&'a String
         })
 }
 
-fn push_unique(ids: &mut Vec<String>, id: String) {
-    if id.starts_with("fas_") && !ids.contains(&id) {
-        ids.push(id);
+fn push_reference(
+    refs: &mut Vec<Reference>,
+    asset_id: String,
+    kind: RefKind,
+    id: &str,
+    label: &str,
+) {
+    if asset_id.starts_with("fas_") && !refs.iter().any(|row| row.asset_id == asset_id) {
+        refs.push(Reference {
+            asset_id,
+            kind,
+            label: label.to_string(),
+            entity_id: id.to_string(),
+        });
     }
 }
 
+fn name_of<'a>(pipe: &'a Value, collection: &str, id: &'a str) -> &'a str {
+    entity(pipe, collection, id)
+        .map(|row| text(row, "name"))
+        .filter(|name| !name.is_empty())
+        .unwrap_or(id)
+}
+
 struct References {
-    images: Vec<String>,
+    images: Vec<Reference>,
     has_cast: bool,
     missing_cast: Vec<String>,
 }
@@ -271,17 +311,22 @@ fn references(input: &PlanInput) -> References {
     let mut images = Vec::new();
     let mut missing_cast = Vec::new();
     let mut has_cast = false;
-    for id in &input.package_reference_ids {
-        push_unique(&mut images, id.clone());
-    }
     if let Some(frame) = input
         .group
         .pointer("/state/continuation_frame_asset_ref")
         .and_then(Value::as_str)
     {
-        push_unique(&mut images, frame.to_string());
+        push_reference(&mut images, frame.to_string(), RefKind::Frame, "", "");
     }
     for shot in group_shots(pipe, input.group) {
+        let location_id = text(shot, "location_id");
+        let location_look = text(shot, "location_look_id");
+        if let Some(asset) = look_asset(input, "locations", location_id, location_look)
+            .or_else(|| look_asset(input, "scenes", location_id, location_look))
+        {
+            let name = name_of(pipe, "locations", location_id);
+            push_reference(&mut images, asset, RefKind::Scene, location_id, name);
+        }
         let bindings = shot
             .get("cast_bindings")
             .and_then(Value::as_array)
@@ -294,35 +339,23 @@ fn references(input: &PlanInput) -> References {
             }
             has_cast = true;
             let look_id = text(binding, "look_id");
+            let name = name_of(pipe, "characters", character_id);
+            let label = entity(pipe, "characters", character_id)
+                .and_then(|row| look(row, look_id))
+                .map(|row| text(row, "label"))
+                .unwrap_or("");
+            let who = if label.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name}（{label}）")
+            };
             match look_asset(input, "characters", character_id, look_id) {
-                Some(asset) => push_unique(&mut images, asset),
-                None => {
-                    let character = entity(pipe, "characters", character_id);
-                    let name = character
-                        .map(|row| text(row, "name"))
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or(character_id);
-                    let label = character
-                        .and_then(|row| look(row, look_id))
-                        .map(|row| text(row, "label"))
-                        .unwrap_or("");
-                    let who = if label.is_empty() {
-                        name.to_string()
-                    } else {
-                        format!("{name}（{label}）")
-                    };
-                    if !missing_cast.contains(&who) {
-                        missing_cast.push(who);
-                    }
+                Some(asset) => {
+                    push_reference(&mut images, asset, RefKind::Character, character_id, &who)
                 }
+                None if !missing_cast.contains(&who) => missing_cast.push(who),
+                None => {}
             }
-        }
-        let location_id = text(shot, "location_id");
-        let location_look = text(shot, "location_look_id");
-        if let Some(asset) = look_asset(input, "locations", location_id, location_look)
-            .or_else(|| look_asset(input, "scenes", location_id, location_look))
-        {
-            push_unique(&mut images, asset);
         }
         if let Some(props) = shot.get("prop_ids").and_then(Value::as_array) {
             for prop_id in props.iter().filter_map(Value::as_str) {
@@ -332,10 +365,14 @@ fn references(input: &PlanInput) -> References {
                         .and_then(|row| film_asset(row, &["reference_asset_id"])),
                 };
                 if let Some(asset) = asset {
-                    push_unique(&mut images, asset);
+                    let name = name_of(pipe, "props", prop_id);
+                    push_reference(&mut images, asset, RefKind::Prop, prop_id, name);
                 }
             }
         }
+    }
+    for id in &input.package_reference_ids {
+        push_reference(&mut images, id.clone(), RefKind::Extra, "", "");
     }
     References {
         images,
@@ -354,10 +391,6 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
             input.model_id
         ));
     }
-    if input.prompt.trim().is_empty() {
-        blockers.push("镜头组没有可用的提示词".into());
-    }
-
     let planned = input
         .group
         .pointer("/state/duration_sec")
@@ -389,6 +422,24 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
     if !cap.reference_image && !refs.has_cast && !images.is_empty() {
         warnings.push("该模型不接收参考图，场景与道具参考图未发送".into());
         images.clear();
+    }
+    let (images, dropped) =
+        video_prompt::arrange(images, input.spec.dialect, cap.max_reference_images);
+    if dropped.iter().any(|row| row.kind == RefKind::Character) {
+        blockers.push(format!(
+            "出场角色超过该模型 {} 张参考图的上限，请拆镜或换模型",
+            cap.max_reference_images.unwrap_or_default()
+        ));
+    } else if !dropped.is_empty() {
+        let names = dropped
+            .iter()
+            .map(|row| match row.kind {
+                RefKind::Scene => format!("场景“{}”", row.label),
+                RefKind::Prop => format!("道具“{}”", row.label),
+                _ => "补充参考图".to_string(),
+            })
+            .collect::<Vec<_>>();
+        warnings.push(format!("参考图超过模型上限，未发送：{}", names.join("、")));
     }
 
     let mut resolution = None;
@@ -438,6 +489,18 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
         .map(str::to_string);
+    let compiled = video_prompt::compile(&CompileInput {
+        pipe: input.pipe,
+        group: input.group,
+        workbench: &input.workbench,
+        dialect: input.spec.dialect,
+        style: &input.style,
+        references: &images,
+        generate_audio,
+    });
+    if compiled.prompt.is_empty() {
+        blockers.push("镜头组没有可用的提示词".into());
+    }
     let adapters = if images.is_empty() {
         Vec::new()
     } else {
@@ -445,9 +508,10 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
     };
     let request = VideoRequest {
         model: input.model_id.to_string(),
-        prompt: input.prompt,
+        prompt: compiled.prompt,
+        negative_prompt: compiled.negative_prompt,
         duration_sec: duration,
-        reference_image_urls: images,
+        reference_image_urls: images.iter().map(|row| row.asset_id.clone()).collect(),
         reference_video_url: guide,
         resolution,
         aspect_ratio,
@@ -467,6 +531,7 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         needs_audio_track,
         warnings,
         blockers,
+        references: images,
     }
 }
 
@@ -501,9 +566,10 @@ mod tests {
             group: &group,
             spec: &spec,
             model_id: model,
-            prompt: "画面".into(),
+            style: String::new(),
             package_reference_ids: Vec::new(),
             bindings: HashMap::new(),
+            workbench: Value::Null,
             output_size: size,
         })
     }
@@ -521,7 +587,7 @@ mod tests {
         assert_eq!(plan.planned_duration_sec, 2.5);
         assert_eq!(plan.request.resolution.as_deref(), Some("720P"));
         assert_eq!(plan.request.aspect_ratio.as_deref(), Some("9:16"));
-        assert_eq!(plan.request.reference_image_urls, ["fas_cast", "fas_loc"]);
+        assert_eq!(plan.request.reference_image_urls, ["fas_loc", "fas_cast"]);
         assert!(plan.request.generate_audio);
     }
 
@@ -535,12 +601,13 @@ mod tests {
             group: &group,
             spec: &spec,
             model_id: "MiniMax-H3",
-            prompt: "画面".into(),
+            style: String::new(),
             package_reference_ids: Vec::new(),
             bindings: HashMap::from([
                 (("chr_a".into(), "clk_a".into()), "fas_front".into()),
                 (("loc_a".into(), "llk".into()), "".into()),
             ]),
+            workbench: Value::Null,
             output_size: "720x1280",
         });
         assert_eq!(plan.blockers, Vec::<String>::new());
@@ -554,7 +621,7 @@ mod tests {
             json!({"views": [{"angle": "front", "asset_id": "fas_front"}]});
         let plan = plan(&pipe, "minimax_hailuo_video", "MiniMax-H3", "720x1280");
         assert_eq!(plan.blockers, Vec::<String>::new());
-        assert_eq!(plan.request.reference_image_urls, ["fas_front", "fas_loc"]);
+        assert_eq!(plan.request.reference_image_urls, ["fas_loc", "fas_front"]);
     }
 
     #[test]

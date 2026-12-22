@@ -9,6 +9,7 @@ use crate::{
     },
     paths::library_root,
     production::production_snapshot,
+    video_prompt::{package_by_shot, shot_by_id, shot_has_prompt, speech_kind, text_field},
 };
 
 pub fn group_public_id(record: &Value) -> String {
@@ -83,6 +84,7 @@ pub fn preview_groups(
     episode_id: &str,
     model_profile: &str,
     output_size: &str,
+    style_anchor: &str,
 ) -> Result<Value, String> {
     ensure_groups(episode_id)?;
     let pipe = load_latest_pipeline(episode_id).unwrap_or(json!({}));
@@ -94,6 +96,7 @@ pub fn preview_groups(
             &pipe,
             model_profile,
             output_size,
+            style_anchor,
         )?);
     }
     Ok(json!({ "groups": groups }))
@@ -119,7 +122,7 @@ pub fn compile_groups(episode_id: &str, output_size: &str) -> Result<Value, Stri
     }
     let mut views = Vec::new();
     for record in &groups {
-        let preview = preview_one(episode_id, record, &pipe, "", output_size)?;
+        let preview = preview_one(episode_id, record, &pipe, "", output_size, "")?;
         views.push(json!({
             "group_id": preview.get("group_id").cloned().unwrap_or(json!("")),
             "scene_id": preview.get("scene_id").cloned().unwrap_or(json!("")),
@@ -198,405 +201,6 @@ pub fn unbind_guide(episode_id: &str, group_id: &str) -> Result<Value, String> {
     group["updated_at"] = json!(now_stamp());
     write_record(episode_id, &group)?;
     Ok(json!({ "group_id": group_id, "guide_video_asset_ref": "" }))
-}
-
-pub fn assemble_group_prompt(pipe: &Value, group: &Value) -> String {
-    let shot_ids = group
-        .pointer("/state/shot_ids")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut blocks = Vec::new();
-    for shot_id in shot_ids {
-        let Some(id) = shot_id.as_str() else { continue };
-        let shot = shot_by_id(pipe, id);
-        let package = shot
-            .filter(|row| shot_has_prompt(row))
-            .or_else(|| package_by_shot(pipe, id));
-        if shot.is_none() && package.is_none() {
-            continue;
-        }
-        blocks.push(assemble_shot_prompt(shot, package, pipe));
-    }
-    if blocks.len() > 1 {
-        blocks = blocks
-            .into_iter()
-            .enumerate()
-            .map(|(index, block)| format!("第 {} 段\n{block}", index + 1))
-            .collect();
-    }
-    blocks.join("\n\n")
-}
-
-/// Provider-facing prompt. Video models read film language, not Film's
-/// internal ids, enums or metric coordinates, so every structured field is
-/// translated here and ids are resolved to registry names.
-fn assemble_shot_prompt(shot: Option<&Value>, package: Option<&Value>, pipe: &Value) -> String {
-    let mut lines = Vec::new();
-    if let Some(shot) = shot {
-        if let Some(duration) = shot.get("duration_sec").and_then(Value::as_f64) {
-            lines.push(format!("时长：{duration} 秒，一个连续镜头，不切镜。"));
-        }
-        push_fact(&mut lines, "镜头", camera_language(shot));
-        push_fact(&mut lines, "构图", text_field(shot, "composition"));
-        push_fact(&mut lines, "出场人物", cast_summary(shot, pipe));
-        push_fact(&mut lines, "站位", blocking_language(shot, pipe));
-        push_fact(&mut lines, "表演", performance_language(shot, pipe));
-        push_fact(&mut lines, "衔接", transition_language(shot));
-        if let Some(rows) = shot.get("dialogue_lines").and_then(Value::as_array) {
-            for line in rows {
-                let text = text_field(line, "text");
-                if text.is_empty() {
-                    continue;
-                }
-                if speech_kind(line) == "voiceover" {
-                    lines.push(format!("旁白：{text}"));
-                    continue;
-                }
-                let speaker = {
-                    let name = text_field(line, "speaker_name");
-                    if name.is_empty() {
-                        character_name(pipe, &text_field(line, "speaker_id"))
-                    } else {
-                        name
-                    }
-                };
-                let off = if text_field(line, "visibility") == "off_camera" {
-                    "，画外音"
-                } else {
-                    ""
-                };
-                if speaker.is_empty() {
-                    lines.push(format!("台词{off}：{text}"));
-                } else {
-                    lines.push(format!("台词（{speaker}{off}）：{text}"));
-                }
-            }
-        }
-        push_fact(&mut lines, "道具", prop_names(shot, pipe));
-    }
-    if let Some(package) = package {
-        push_fact(&mut lines, "起始画面", text_field(package, "start_visual"));
-        push_fact(&mut lines, "画面", text_field(package, "video_prompt"));
-        push_fact(&mut lines, "结束画面", text_field(package, "end_visual"));
-        push_fact(&mut lines, "声音", text_field(package, "audio_prompt"));
-        push_fact(&mut lines, "避免", text_field(package, "negative_prompt"));
-    }
-    lines.join("\n")
-}
-
-pub fn shot_size_label(size: &str) -> &'static str {
-    match size {
-        "extreme_wide" => "大远景",
-        "wide" => "全景",
-        "medium" => "中景",
-        "medium_close" => "中近景",
-        "close" => "近景特写",
-        "extreme_close" => "大特写",
-        "insert" => "插入特写",
-        "empty" => "空镜",
-        _ => "",
-    }
-}
-
-fn camera_angle_label(angle: &str) -> &'static str {
-    match angle {
-        "eye" => "平视",
-        "high" => "俯拍",
-        "low" => "仰拍",
-        "overhead" => "顶拍",
-        _ => "",
-    }
-}
-
-fn camera_move_label(movement: &str) -> &'static str {
-    match movement {
-        "static" => "固定机位",
-        "push_in" => "缓慢推近",
-        "pull_out" => "缓慢拉远",
-        "pan" => "摇镜",
-        "track" => "横移跟拍",
-        "handheld" => "手持跟随",
-        _ => "",
-    }
-}
-
-fn camera_language(shot: &Value) -> String {
-    let mut parts = Vec::new();
-    let size = shot_size_label(&text_field(shot, "shot_size"));
-    if !size.is_empty() {
-        parts.push(size.to_string());
-    }
-    let camera = shot.pointer("/spatial/camera");
-    let start = camera.and_then(|row| row.get("start"));
-    let end = camera.and_then(|row| row.get("end")).or(start);
-    let angle = camera_angle_label(&text_field(shot, "camera_angle"));
-    if !angle.is_empty() {
-        parts.push(angle.to_string());
-    } else if let Some(start) = start {
-        parts.push(derived_angle(start).to_string());
-    }
-    if let Some(lens) = start
-        .and_then(|row| row.get("lens_mm"))
-        .and_then(Value::as_f64)
-    {
-        parts.push(
-            if lens < 28.0 {
-                "广角"
-            } else if lens <= 60.0 {
-                "标准焦段"
-            } else {
-                "长焦压缩"
-            }
-            .to_string(),
-        );
-    }
-    let movement = camera_move_label(&text_field(shot, "camera_move"));
-    if !movement.is_empty() {
-        parts.push(movement.to_string());
-    } else if let (Some(start), Some(end)) = (start, end) {
-        parts.push(derived_movement(start, end).to_string());
-    }
-    parts.retain(|part| !part.is_empty());
-    parts.join("，")
-}
-
-fn derived_angle(pose: &Value) -> &'static str {
-    let position = pose.get("position").cloned().unwrap_or(Value::Null);
-    let target = pose.get("target").cloned().unwrap_or(Value::Null);
-    let dx = num(&target, "x") - num(&position, "x");
-    let dy = num(&target, "y") - num(&position, "y");
-    let dz = num(&target, "z") - num(&position, "z");
-    let pitch = dz.atan2((dx * dx + dy * dy).sqrt()).to_degrees();
-    if pitch < -45.0 {
-        "顶拍"
-    } else if pitch < -10.0 {
-        "俯拍"
-    } else if pitch > 10.0 {
-        "仰拍"
-    } else {
-        "平视"
-    }
-}
-
-fn derived_movement(start: &Value, end: &Value) -> &'static str {
-    let from = start.get("position").cloned().unwrap_or(Value::Null);
-    let to = end.get("position").cloned().unwrap_or(Value::Null);
-    let target = start.get("target").cloned().unwrap_or(Value::Null);
-    let travel = distance(&from, &to);
-    if travel < 0.05 {
-        return "固定机位";
-    }
-    let closer = distance(&from, &target) - distance(&to, &target);
-    if closer > travel * 0.5 {
-        "缓慢推近"
-    } else if closer < -travel * 0.5 {
-        "缓慢拉远"
-    } else {
-        "横移"
-    }
-}
-
-fn distance(left: &Value, right: &Value) -> f64 {
-    let dx = num(left, "x") - num(right, "x");
-    let dy = num(left, "y") - num(right, "y");
-    let dz = num(left, "z") - num(right, "z");
-    (dx * dx + dy * dy + dz * dz).sqrt()
-}
-
-fn num(value: &Value, key: &str) -> f64 {
-    value.get(key).and_then(Value::as_f64).unwrap_or(0.0)
-}
-
-fn registry_row<'a>(
-    pipe: &'a Value,
-    collection: &str,
-    id_key: &str,
-    id: &str,
-) -> Option<&'a Value> {
-    if id.is_empty() {
-        return None;
-    }
-    pipe.pointer(&format!("/entity_registry/{collection}"))
-        .and_then(Value::as_array)?
-        .iter()
-        .find(|row| {
-            row.get(id_key)
-                .or_else(|| row.get("id"))
-                .and_then(Value::as_str)
-                == Some(id)
-        })
-}
-
-fn character_name(pipe: &Value, id: &str) -> String {
-    registry_row(pipe, "characters", "character_id", id)
-        .map(|row| text_field(row, "name"))
-        .filter(|name| !name.is_empty())
-        .unwrap_or_default()
-}
-
-fn cast_summary(shot: &Value, pipe: &Value) -> String {
-    shot.get("cast_bindings")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|binding| {
-                    let id = text_field(binding, "character_id");
-                    let character = registry_row(pipe, "characters", "character_id", &id)?;
-                    let name = text_field(character, "name");
-                    if name.is_empty() {
-                        return None;
-                    }
-                    let look_id = text_field(binding, "look_id");
-                    let label = character
-                        .get("looks")
-                        .and_then(Value::as_array)
-                        .and_then(|looks| {
-                            looks.iter().find(|look| {
-                                look.get("look_id")
-                                    .or_else(|| look.get("id"))
-                                    .and_then(Value::as_str)
-                                    == Some(look_id.as_str())
-                            })
-                        })
-                        .map(|look| text_field(look, "label"))
-                        .unwrap_or_default();
-                    Some(if label.is_empty() {
-                        name
-                    } else {
-                        format!("{name}（{label}）")
-                    })
-                })
-                .collect::<Vec<_>>()
-                .join("、")
-        })
-        .unwrap_or_default()
-}
-
-fn prop_names(shot: &Value, pipe: &Value) -> String {
-    shot.get("prop_ids")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(Value::as_str)
-                .filter_map(|id| registry_row(pipe, "props", "prop_id", id))
-                .map(|row| text_field(row, "name"))
-                .filter(|name| !name.is_empty())
-                .collect::<Vec<_>>()
-                .join("、")
-        })
-        .unwrap_or_default()
-}
-
-fn screen_side_label(side: &str) -> &'static str {
-    match side {
-        "left" => "画面左侧",
-        "right" => "画面右侧",
-        "center" => "画面中央",
-        _ => "",
-    }
-}
-
-fn blocking_language(shot: &Value, pipe: &Value) -> String {
-    let Some(blocking) = shot.get("blocking") else {
-        return String::new();
-    };
-    let mut parts = Vec::new();
-    for subject in blocking
-        .get("subjects")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-    {
-        let name = character_name(pipe, &text_field(&subject, "character_id"));
-        let start = screen_side_label(&text_field(&subject, "screen_side"));
-        if name.is_empty() || start.is_empty() {
-            continue;
-        }
-        let end = screen_side_label(&text_field(&subject, "exit_screen_side"));
-        if end.is_empty() || end == start {
-            parts.push(format!("{name}在{start}"));
-        } else {
-            parts.push(format!("{name}从{start}移到{end}"));
-        }
-    }
-    for (key, verb) in [("enters", "入画"), ("exits", "出画，本镜之后不再出现")] {
-        for id in blocking
-            .get(key)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-        {
-            let name = character_name(pipe, id.as_str().unwrap_or(""));
-            if !name.is_empty() {
-                parts.push(format!("{name}{verb}"));
-            }
-        }
-    }
-    parts.join("；")
-}
-
-fn performance_language(shot: &Value, pipe: &Value) -> String {
-    shot.get("performance")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| {
-                    let name = character_name(pipe, &text_field(row, "character_id"));
-                    let parts = ["action", "emotion", "subtext"]
-                        .iter()
-                        .map(|key| text_field(row, key))
-                        .filter(|text| !text.is_empty())
-                        .collect::<Vec<_>>();
-                    if name.is_empty() || parts.is_empty() {
-                        None
-                    } else {
-                        Some(format!("{name}：{}", parts.join("，")))
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("；")
-        })
-        .unwrap_or_default()
-}
-
-fn transition_language(shot: &Value) -> String {
-    let Some(seam) = shot.get("transition_in") else {
-        return String::new();
-    };
-    let mut parts = Vec::new();
-    match text_field(seam, "continuity").as_str() {
-        "pixel_frame" => parts.push("首帧与上一镜尾帧完全连续".to_string()),
-        "pixel_video" => parts.push("动作从上一镜无缝延续".to_string()),
-        _ => {}
-    }
-    match text_field(seam, "kind").as_str() {
-        "cut_on_action" => parts.push("承接上一镜动作切入".to_string()),
-        "match_cut" => parts.push("与上一镜形状或动作匹配".to_string()),
-        "dissolve" => parts.push("由上一镜叠化进入".to_string()),
-        "fade" => parts.push("由黑场渐显".to_string()),
-        _ => {}
-    }
-    let handoff = text_field(seam, "handoff");
-    if !handoff.is_empty() {
-        parts.push(handoff);
-    }
-    parts.join("，")
-}
-
-fn push_fact(lines: &mut Vec<String>, label: &str, value: String) {
-    if !value.is_empty() {
-        lines.push(format!("{label}：{value}"));
-    }
-}
-
-fn text_field(value: &Value, key: &str) -> String {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string()
 }
 
 fn blocking_summary(blocking: &Value) -> String {
@@ -686,6 +290,7 @@ fn preview_one(
     pipe: &Value,
     model_profile: &str,
     output_size: &str,
+    style_anchor: &str,
 ) -> Result<Value, String> {
     let group_id = group_public_id(record);
     let shot_ids = record
@@ -697,7 +302,6 @@ fn preview_one(
         .pointer("/state/duration_sec")
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
-    let scene_prompt = assemble_group_prompt(pipe, record);
     let previz = previz_prompt(pipe, &shot_ids, duration, output_size);
     let shot_specs = shot_specs(pipe, &shot_ids);
     let (shots, packages, mut warnings) = group_artifacts(pipe, &shot_ids);
@@ -705,12 +309,27 @@ fn preview_one(
         .pointer("/state/guide_video_asset_ref")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let planned =
-        crate::video_plan::plan_group(episode_id, record, pipe, model_profile, output_size);
+    let planned = crate::video_plan::plan_group(
+        episode_id,
+        record,
+        pipe,
+        model_profile,
+        output_size,
+        style_anchor,
+    );
+    let mut scene_prompt = String::new();
+    let mut references = Vec::new();
     let (generate_audio, needs_audio_track, pending_reason, output) = match planned {
         Ok((target, plan)) => {
             warnings.extend(plan.warnings.iter().map(|warning| json!(warning)));
             let request = plan.request;
+            scene_prompt = request.prompt.clone();
+            references = plan
+                .references
+                .iter()
+                .enumerate()
+                .map(|(index, row)| row.preview(target.dialect, index + 1))
+                .collect();
             (
                 request.generate_audio,
                 plan.needs_audio_track,
@@ -725,7 +344,19 @@ fn preview_one(
                 }),
             )
         }
-        Err(error) => (false, false, error, Value::Null),
+        Err(error) => {
+            scene_prompt = crate::video_prompt::compile(&crate::video_prompt::CompileInput {
+                pipe,
+                group: record,
+                workbench: &crate::library::workbench_entities(episode_id)?,
+                dialect: crate::video_prompt::Dialect::Plain,
+                style: style_anchor,
+                references: &[],
+                generate_audio: true,
+            })
+            .prompt;
+            (false, false, error, Value::Null)
+        }
     };
     Ok(json!({
         "group_id": group_id,
@@ -736,6 +367,7 @@ fn preview_one(
         "control_mode": record.pointer("/state/control_mode").cloned().unwrap_or(json!("reference")),
         "status": record.get("status").cloned().unwrap_or(json!("")),
         "scene_prompt": scene_prompt,
+        "references": references,
         "previz_prompt": previz,
         "generate_audio": generate_audio,
         "needs_audio_track": needs_audio_track,
@@ -806,27 +438,6 @@ fn episode_package_body(group: &Value) -> Option<Value> {
         .and_then(Value::as_str)?;
     let pipe = load_latest_pipeline(episode_id).ok()?;
     package_by_shot(&pipe, shot_id).cloned()
-}
-
-fn shot_has_prompt(shot: &Value) -> bool {
-    ["start_visual", "end_visual", "video_prompt", "audio_prompt"]
-        .iter()
-        .any(|key| {
-            shot.get(*key)
-                .and_then(Value::as_str)
-                .map(|text| !text.is_empty())
-                .unwrap_or(false)
-        })
-}
-
-fn package_by_shot<'a>(pipe: &'a Value, shot_id: &str) -> Option<&'a Value> {
-    pipe.get("generation_packages")
-        .and_then(Value::as_array)?
-        .iter()
-        .find(|row| {
-            row.get("shot_id").and_then(Value::as_str) == Some(shot_id)
-                || row.get("package_id").and_then(Value::as_str) == Some(shot_id)
-        })
 }
 
 fn group_artifacts(pipe: &Value, shot_ids: &[Value]) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
@@ -975,28 +586,12 @@ fn shot_specs(pipe: &Value, shot_ids: &[Value]) -> Vec<Value> {
     out
 }
 
-fn speech_kind(line: &Value) -> String {
-    let kind = text_field(line, "kind");
-    if kind.is_empty() {
-        "dialogue".into()
-    } else {
-        kind
-    }
-}
-
-fn shot_by_id<'a>(pipe: &'a Value, shot_id: &str) -> Option<&'a Value> {
-    pipe.get("shot_list")
-        .and_then(Value::as_array)?
-        .iter()
-        .find(|shot| shot.get("shot_id").and_then(Value::as_str) == Some(shot_id))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn group_prompt_reads_template_package_and_dialogue() {
+    fn shot_specs_read_template_dialogue_and_prompt() {
         let pipe = json!({
             "entity_registry": {
                 "characters": [{"character_id": "chr_liu", "name": "刘明", "looks": [{"look_id": "clk_liu_suit", "label": "值班制服"}]}],
@@ -1036,33 +631,6 @@ mod tests {
                 "negative_prompt": "不要出现可读文字"
             }]
         });
-        let group = json!({ "state": { "shot_ids": ["S001_SH02"] } });
-        let prompt = assemble_group_prompt(&pipe, &group);
-        assert!(prompt.contains("固定过肩中景，刘明把案卷拍在操作台上"));
-        assert!(prompt.contains("台词（刘明）：假基站！又是假基站！"));
-        assert!(prompt.contains("旁白：两小时后。"));
-        assert!(prompt.contains("道具：工具箱"));
-        assert!(!prompt.contains("原文不应进入配音。"));
-        assert!(prompt.contains("起始画面：刘明侧身举案卷至肩高"));
-        assert!(prompt.contains("镜头：中景，平视，标准焦段，固定机位"));
-        assert!(prompt.contains("出场人物：刘明（值班制服）"));
-        assert!(prompt.contains("刘明从画面左侧移到画面右侧"));
-        assert!(prompt.contains("刘明出画，本镜之后不再出现"));
-        assert!(prompt.contains("衔接：承接上一镜动作切入，拍桌动作延续"));
-        for leaked in [
-            "S001",
-            "prp_",
-            "chr_",
-            "clk_",
-            "CAM_INTERNAL_ONLY",
-            "cam_station_a_ots",
-            "{\"x\"",
-            "reference",
-            "cut_on_action",
-            "narrative",
-        ] {
-            assert!(!prompt.contains(leaked), "prompt leaked {leaked}: {prompt}");
-        }
         let specs = shot_specs(&pipe, &[json!("S001_SH02")]);
         assert_eq!(specs[0]["dialogue"][0]["text"], "假基站！又是假基站！");
         assert_eq!(specs[0]["dialogue"][0]["kind"], "dialogue");

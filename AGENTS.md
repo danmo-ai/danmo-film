@@ -101,6 +101,8 @@ Film UI / API  →  rust-server generation  →  model-client
 
 **One video request planner** (`video_plan.rs`) serves both preview and submit. It picks the duration tier, resolution and aspect from the output size (series, then episode, default `720x1280`), collects references, turns native audio off when the lines are dubbed, and blocks submit when a cast look has no reference image or the model cannot take what the shot needs. Per-model facts live in `video_capabilities.json` (keyed by protocol and exact model id); a user can override or add them with `providers.<id>.models.<model>.capability`. An unlisted model gets no duration limits and a preview warning, except Make, which fails because its fps is unknown. `model-client` sends every field it is given or returns an error; it never drops one.
 
+**The video prompt is compiled, not authored** (`video_prompt.rs`), in the dialect of the model's protocol. It declares each reference image and what it controls (order scene, character, prop; over the model cap, extras and props are dropped first and a dropped cast image blocks), then repeats identical scene, character and prop lock lines in every shot of a scene, then writes the shot itself. Entity text edited in the workbench wins over the script registry. A new field meant to reach the model needs a case in `every_prompt_field_reaches_the_model`.
+
 Vendor calls use the native async (or sync-image) HTTP API. Model lists come from live refresh. Film stages `fas_*` inputs for the job only, then downloads result bytes into the local asset library.
 
 ### Shot continuity, grouping and control modes
