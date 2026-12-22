@@ -3,8 +3,8 @@ use serde_json::{json, Value};
 use crate::{
     gate_stages::compile_spatial,
     library::{
-        find_episode, find_record, list_episode_records, load_latest_pipeline, save_pipeline,
-        write_json, write_record,
+        episode_detail, find_episode, find_record, list_episode_records, load_latest_pipeline,
+        save_pipeline, update_episode, write_json, write_record,
     },
     logs,
     production::{pipeline_response, production_snapshot},
@@ -150,28 +150,45 @@ pub fn bind_voice(episode_id: &str, body: &Value) -> Result<Value, String> {
     if character_id.is_empty() || model_ref.is_empty() || vendor_voice_id.is_empty() {
         return Err("voice binding requires character_id, model_ref and vendor_voice_id".into());
     }
-    let mut pipe = load_latest_pipeline(episode_id)?;
-    let characters = pipe
-        .get_mut("characters")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| "pipeline has no characters".to_string())?;
-    let character = characters
-        .iter_mut()
-        .find(|row| {
-            row.get("character_id").and_then(Value::as_str) == Some(character_id)
-                || row.get("id").and_then(Value::as_str) == Some(character_id)
-        })
-        .ok_or_else(|| format!("character {character_id} not found in the episode registry"))?;
-    let voice_id = format!("voice_{character_id}");
-    character["voice_id"] = json!(voice_id);
-    character["vendor_voice_id"] = json!(vendor_voice_id);
-    character["voice_model_ref"] = json!(model_ref);
-    if !timbre.is_empty() {
-        character["timbre"] = json!(timbre);
-    }
-    save_pipeline(episode_id, &pipe)?;
     let episode =
         find_episode(episode_id)?.ok_or_else(|| "long video episode not found".to_string())?;
+    // The voice lives on the episode's own character row in episode.json.
+    // Saving a pipeline keeps no character registry to hold it.
+    let is_character = |row: &&Value| row.get("id").and_then(Value::as_str) == Some(character_id);
+    let shown = episode_detail(&episode)
+        .pointer("/state/characters")
+        .and_then(Value::as_array)
+        .and_then(|rows| rows.iter().find(is_character).cloned())
+        .ok_or_else(|| {
+            format!("{character_id} is not an episode character; a series character takes its voice from the series")
+        })?;
+    let mut state = episode
+        .value
+        .get("state")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let mut characters = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let index = match characters.iter().position(|row| is_character(&row)) {
+        Some(index) => index,
+        None => {
+            characters.push(shown);
+            characters.len() - 1
+        }
+    };
+    let voice_id = format!("voice_{character_id}");
+    let character = &mut characters[index];
+    character["voice_id"] = json!(voice_id);
+    character["voice_vendor_id"] = json!(vendor_voice_id);
+    character["voice_model_ref"] = json!(model_ref);
+    if !timbre.is_empty() {
+        character["voice_timbre"] = json!(timbre);
+    }
+    state["characters"] = json!(characters);
+    update_episode(episode_id, None, Some(state))?;
     let series_id = episode
         .value
         .get("series_id")
@@ -406,4 +423,55 @@ fn write_entity_voice(path: &std::path::Path, voice_id: &str) -> Result<(), Stri
     let mut row = crate::library::read_json(path)?;
     row["voice_id"] = json!(voice_id);
     write_json(path, &row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::{
+        create_series, create_series_episode, update_series, workbench_entities,
+    };
+
+    #[test]
+    fn a_bound_voice_is_still_there_when_the_episode_is_read_again() {
+        let _workspace = crate::paths::TestWorkspace::new();
+        let series = create_series("配音", json!({})).expect("series");
+        let series_id = series["id"].as_str().unwrap();
+        update_series(
+            series_id,
+            None,
+            Some(json!({"characters": [{
+                "id": "chr_series", "name": "林", "voice_vendor_id": "male-qn",
+                "voice_model_ref": "mm/speech",
+            }]})),
+        )
+        .expect("series roster");
+        let created = create_series_episode(series_id, "第一集", 1).expect("episode");
+        let episode_id = created["episode"]["id"].as_str().unwrap();
+        save_pipeline(
+            episode_id,
+            &json!({"entity_registry": {"characters": [
+                {"character_id": "chr_zhou", "name": "周敏", "scope": "episode"},
+                {"character_id": "chr_series", "name": "林", "scope": "series", "decision": "reuse"},
+            ], "locations": [], "props": []}}),
+        )
+        .expect("pipeline");
+
+        let bind = |id: &str| {
+            bind_voice(
+                episode_id,
+                &json!({"character_id": id, "model_ref": "mm/speech", "vendor_voice_id": "female-shaonv", "timbre": "清亮"}),
+            )
+        };
+        bind("chr_zhou").expect("bind");
+        assert!(bind("chr_series").unwrap_err().contains("series"));
+
+        let rows = workbench_entities(episode_id).expect("entities")["characters"].clone();
+        let voice = |id: &str| {
+            let row = rows.as_array().unwrap().iter().find(|row| row["id"] == id);
+            row.expect("character")["voice_vendor_id"].clone()
+        };
+        assert_eq!(voice("chr_zhou"), "female-shaonv");
+        assert_eq!(voice("chr_series"), "male-qn");
+    }
 }

@@ -1418,6 +1418,12 @@ fn attach_roster_to_state(
             char_links.insert(name.clone(), incoming_id.clone());
         }
         if let Some(prior) = owned_chars.get(&incoming_id).copied() {
+            // Voice bindings are made in the workbench; the pipeline roster has none.
+            if let (Some(map), Some(saved)) = (incoming.as_object_mut(), prior.as_object()) {
+                for (key, value) in saved.iter().filter(|(key, _)| key.starts_with("voice_")) {
+                    map.insert(key.clone(), value.clone());
+                }
+            }
             if let Some(sheet) = prior.get("identity_sheet") {
                 if let Some(map) = incoming.as_object_mut() {
                     map.insert("identity_sheet".into(), sheet.clone());

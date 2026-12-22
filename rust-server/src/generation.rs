@@ -7,7 +7,10 @@ use serde_json::{json, Value};
 use crate::{
     assets, film_settings,
     jobs::JobStore,
-    library::{find_episode, load_latest_pipeline, now_stamp, save_pipeline, write_record},
+    library::{
+        find_episode, load_latest_pipeline, now_stamp, save_pipeline, workbench_entities,
+        write_record,
+    },
     logs,
     production::production_snapshot,
     video_plan,
@@ -221,9 +224,10 @@ pub async fn submit_group(
 
 pub async fn generate_dialogue_audio(jobs: &JobStore, episode_id: &str) -> Result<Value, String> {
     let mut pipe = load_latest_pipeline(episode_id)?;
-    let characters = pipe
-        .get("characters")
-        .and_then(Value::as_array)
+    // Episode characters and series masters, plus the ids the script used for
+    // linked series characters.
+    let characters = workbench_entities(episode_id)?["characters"]
+        .as_array()
         .cloned()
         .unwrap_or_default();
     let mut generated: i64 = 0;
@@ -277,12 +281,11 @@ pub async fn generate_dialogue_audio(jobs: &JobStore, episode_id: &str) -> Resul
                 continue;
             }
             let speaker = line.get("speaker_id").and_then(Value::as_str).unwrap_or("");
-            let character = characters.iter().find(|row| {
-                row.get("character_id").and_then(Value::as_str) == Some(speaker)
-                    || row.get("id").and_then(Value::as_str) == Some(speaker)
-            });
+            let character = characters
+                .iter()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(speaker));
             let voice = character
-                .and_then(|row| row.get("vendor_voice_id").and_then(Value::as_str))
+                .and_then(|row| row.get("voice_vendor_id").and_then(Value::as_str))
                 .unwrap_or("");
             let model = character
                 .and_then(|row| row.get("voice_model_ref").and_then(Value::as_str))

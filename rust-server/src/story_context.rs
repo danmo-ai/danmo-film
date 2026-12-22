@@ -631,19 +631,7 @@ mod tests {
 
     #[test]
     fn prepare_bootstraps_fresh_episode_and_reuses_unchanged_scene_hashes() {
-        struct RestoreWorkspace(Option<std::ffi::OsString>);
-        impl Drop for RestoreWorkspace {
-            fn drop(&mut self) {
-                if let Some(value) = self.0.take() {
-                    std::env::set_var("DANMO_FILM_WORKSPACE", value);
-                } else {
-                    std::env::remove_var("DANMO_FILM_WORKSPACE");
-                }
-            }
-        }
-        let temp = tempfile::tempdir().expect("temp workspace");
-        let restore = RestoreWorkspace(std::env::var_os("DANMO_FILM_WORKSPACE"));
-        std::env::set_var("DANMO_FILM_WORKSPACE", temp.path());
+        let temp = crate::paths::TestWorkspace::new();
         let series = library::create_series("测试", json!({})).expect("series");
         let series_id = series["id"].as_str().unwrap();
         library::update_series(
@@ -665,6 +653,7 @@ mod tests {
         to_save["entity_registry"] = json!({"characters":[{"character_id":"char_new","name":"新角色","scope":"episode","owner_episode_id":episode_id}],"locations":[],"props":[]});
         library::save_pipeline(episode_id, &to_save).expect("save episode entities");
         assert!(!temp
+            .dir
             .path()
             .join("library/series")
             .join(series_id)
@@ -792,7 +781,6 @@ mod tests {
             .find(|row| row["prop_id"] == "prp_new")
             .expect("series prop visible");
         assert_eq!(prop["body"], "银色金属外壳");
-        drop(restore);
     }
     #[test]
     fn supplied_hints_keep_complete_coverage_and_add_hashes() {
