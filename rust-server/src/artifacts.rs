@@ -2,7 +2,10 @@
 //! `pipeline.json` keeps the episode index. Loaders assemble the in-memory
 //! pipeline the gates and workbench already read.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{json, Map, Value};
 
@@ -213,6 +216,131 @@ const PROP_KEYS: &[&str] = &[
 
 pub fn workspace_has_products(root: &Path) -> bool {
     root.join("artifacts").is_dir() || root.join("entities").is_dir()
+}
+
+/// Scene-local beat ids like `B001` are allowed inside one scene, but the
+/// direction pipeline keys beats globally. When two scenes use the same beat
+/// directory name, rename both to scene-prefixed ids (`S001_B001`) before the
+/// story locks and direction starts. File contents and shots in the same scene
+/// are updated together.
+pub fn normalize_duplicate_beat_ids(root: &Path) -> Result<usize, String> {
+    let scenes_root = root.join("artifacts/scenes");
+    if !scenes_root.is_dir() {
+        return Ok(0);
+    }
+    let mut scene_dirs = fs::read_dir(&scenes_root)
+        .map_err(|error| error.to_string())?
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .collect::<Vec<_>>();
+    scene_dirs.sort();
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    let mut pairs = Vec::<(String, String, PathBuf)>::new();
+    for scene_id in &scene_dirs {
+        let beats_dir = scenes_root.join(scene_id).join("beats");
+        let Ok(entries) = fs::read_dir(&beats_dir) else {
+            continue;
+        };
+        let mut beat_dirs = entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+            .collect::<Vec<_>>();
+        beat_dirs.sort();
+        for beat_id in beat_dirs {
+            *counts.entry(beat_id.clone()).or_insert(0) += 1;
+            pairs.push((scene_id.clone(), beat_id.clone(), beats_dir.join(&beat_id)));
+        }
+    }
+    let mut renamed = 0usize;
+    for (scene_id, beat_id, old_dir) in pairs {
+        if counts.get(&beat_id).copied().unwrap_or(0) <= 1 {
+            continue;
+        }
+        let prefix = format!("{scene_id}_");
+        if beat_id.starts_with(&prefix) {
+            continue;
+        }
+        let canonical = format!("{scene_id}_{beat_id}");
+        let new_dir = old_dir.with_file_name(&canonical);
+        if new_dir.exists() {
+            return Err(format!(
+                "cannot normalize beat {beat_id} in {scene_id}: {canonical} already exists"
+            ));
+        }
+        fs::rename(&old_dir, &new_dir).map_err(|error| error.to_string())?;
+        let beat_path = new_dir.join("beat.json");
+        if beat_path.exists() {
+            let mut beat = read_json(&beat_path)?;
+            if let Some(map) = beat.as_object_mut() {
+                if map.contains_key("beat_id") {
+                    map.insert("beat_id".into(), json!(canonical));
+                    write_json(&beat_path, &beat)?;
+                }
+            }
+        }
+        let analysis_path = scenes_root.join(&scene_id).join("analysis.json");
+        if analysis_path.exists() {
+            let mut analysis = read_json(&analysis_path)?;
+            if let Some(beats) = analysis
+                .get_mut("beats")
+                .and_then(Value::as_array_mut)
+            {
+                for row in beats {
+                    if row.get("beat_id").and_then(Value::as_str) == Some(beat_id.as_str()) {
+                        row["beat_id"] = json!(canonical);
+                    }
+                }
+                write_json(&analysis_path, &analysis)?;
+            }
+        }
+        let shots_dir = new_dir.join("shots");
+        if shots_dir.is_dir() {
+            let replacements = [("source_beat_ids", beat_id.clone(), canonical.clone())];
+            rewrite_shot_text(&shots_dir, &replacements)?;
+        }
+        renamed += 1;
+    }
+    Ok(renamed)
+}
+
+fn rewrite_shot_text(
+    dir: &Path,
+    replacements: &[(&str, String, String)],
+) -> Result<(), String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rewrite_shot_text(&path, replacements)?;
+            continue;
+        }
+        if path.file_name().and_then(|name| name.to_str()) != Some("shot.json") {
+            continue;
+        }
+        let mut shot = read_json(&path)?;
+        let Some(map) = shot.as_object_mut() else {
+            continue;
+        };
+        let mut changed = false;
+        for (field, old_id, new_id) in replacements {
+            if let Some(ids) = map.get_mut(*field).and_then(Value::as_array_mut) {
+                for id in ids {
+                    if id.as_str() == Some(old_id.as_str()) {
+                        *id = json!(new_id);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            write_json(&path, &shot)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn load_workspace(root: &Path) -> Result<Value, String> {
@@ -2455,6 +2583,71 @@ mod tests {
         );
         let stored = read_json(&root.join("artifacts/scenes/S001/breakdown.json")).expect("stored");
         assert!(stored.get("heading").is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn duplicate_beat_ids_across_scenes_are_scene_prefixed() {
+        let root = std::env::temp_dir().join(format!(
+            "film-artifacts-beats-{}-{}",
+            std::process::id(),
+            now_rfc3339()
+        ));
+        write_json(
+            &root.join("pipeline.json"),
+            &json!({"scene_index": [
+                {"scene_id": "S001", "source_start_line": 1, "source_end_line": 2},
+                {"scene_id": "S002", "source_start_line": 3, "source_end_line": 4}
+            ]}),
+        )
+        .expect("index");
+        for (scene, line) in [("S001", 2), ("S002", 4)] {
+            write_json(
+                &root.join(format!("artifacts/scenes/{scene}/analysis.json")),
+                &json!({"dramatic_function": "hook"}),
+            )
+            .expect("analysis");
+            write_json(
+                &root.join(format!("artifacts/scenes/{scene}/beats/B001/beat.json")),
+                &json!({"beat_type": "hook", "source_start_line": line, "source_end_line": line}),
+            )
+            .expect("beat");
+            write_json(
+                &root.join(format!(
+                    "artifacts/scenes/{scene}/beats/B001/shots/{scene}_SH01/shot.json"
+                )),
+                &json!({"shot_size": "wide", "duration_sec": 3}),
+            )
+            .expect("shot");
+        }
+        write_json(
+            &root.join("artifacts/scenes/S001/beats/B002/beat.json"),
+            &json!({"beat_type": "turn", "source_start_line": 2, "source_end_line": 2}),
+        )
+        .expect("unique beat");
+        let renamed = normalize_duplicate_beat_ids(&root).expect("normalize");
+        assert_eq!(renamed, 2);
+        assert!(root.join("artifacts/scenes/S001/beats/S001_B001/beat.json").exists());
+        assert!(root.join("artifacts/scenes/S002/beats/S002_B001/beat.json").exists());
+        assert!(root.join("artifacts/scenes/S001/beats/B002/beat.json").exists());
+        assert!(!root.join("artifacts/scenes/S001/beats/B001").exists());
+        let assembled = load_workspace(&root).expect("load");
+        let s1 = assembled["scene_artifacts"]["S001"]["analysis"]["beats"]
+            .as_array()
+            .expect("s1 beats");
+        let s2 = assembled["scene_artifacts"]["S002"]["analysis"]["beats"]
+            .as_array()
+            .expect("s2 beats");
+        let ids = |rows: &[Value]| {
+            rows.iter()
+                .filter_map(|row| row["beat_id"].as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(s1), vec!["B002", "S001_B001"]);
+        assert_eq!(ids(s2), vec!["S002_B001"]);
+        let shots = assembled["shot_list"].as_array().expect("shots");
+        assert_eq!(shots[0]["source_beat_ids"], json!(["S001_B001"]));
+        assert_eq!(shots[1]["source_beat_ids"], json!(["S002_B001"]));
         let _ = fs::remove_dir_all(root);
     }
 }

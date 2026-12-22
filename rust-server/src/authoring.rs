@@ -153,7 +153,7 @@ pub(crate) fn story_goal_scoped(
     profile: &str,
 ) -> String {
     let mut goal = format!(
-        "Author story for episode {episode_id}. script.txt is the locked episode script. Read scene_index from pipeline.json and never rewrite pipeline.json. Read catalog.json: it is the authoritative series plus retained episode entity catalog. Reuse a unique name/alias match with its exact catalog id and inherited scope; every genuinely new entity is scope=episode. Use template_list and write each story artifact to its template path. Write artifacts/story.json and only the assigned scenes' breakdown.json, analysis.json, beats/*/beat.json and space.json, plus required entity files. Ground performance: analysis.json carries pov_character_id and dramatic_question, and every beat carries objective, obstacle, tactic, subtext and value_shift (from->to; required in spirit for hook/turn/reveal), inferred only from the script's actions and lines and left empty without evidence. Set director_profile_id={profile}. The episode target is {target} seconds. The opening story beat must use beat_type=hook, and hook/turn beats must support the short-drama pacing contract at least every 30 seconds; direction pacing is computed from story beat_type, never shot_function. Run gate_story and repair until no blocking findings remain. Do not write shot files. Do not approve.{}",
+        "Author story for episode {episode_id}. script.txt is the locked episode script. Read scene_index from pipeline.json and never rewrite pipeline.json. Read catalog.json: it is the authoritative series plus retained episode entity catalog. Reuse a unique name/alias match with its exact catalog id and inherited scope; every genuinely new entity is scope=episode. Use template_list and write each story artifact to its template path. Write artifacts/story.json and only the assigned scenes' breakdown.json, analysis.json, beats/*/beat.json and space.json, plus required entity files. Beat ids are episode-wide unique: prefix every beat directory and beat_id with its scene id (for example S001_B001), never reuse B001 across scenes. Ground performance: analysis.json carries pov_character_id and dramatic_question, and every beat carries objective, obstacle, tactic, subtext and value_shift (from->to; required in spirit for hook/turn/reveal), inferred only from the script's actions and lines and left empty without evidence. Set director_profile_id={profile}. The episode target is {target} seconds. The opening story beat must use beat_type=hook, and hook/turn beats must support the short-drama pacing contract at least every 30 seconds; direction pacing is computed from story beat_type, never shot_function. Run gate_story and repair until no blocking findings remain. Do not write shot files. Do not approve.{}",
         scope_rule(scene_ids, "story")
     );
     let instruction = instruction.trim();
@@ -277,6 +277,7 @@ async fn author_episode(
             .await
             .map_err(|error| error.to_string())?;
         require_completed("story", &story.status, &story.summary)?;
+        crate::artifacts::normalize_duplicate_beat_ids(&workspace)?;
         require_story_gate(
             &workspace,
             &script,
@@ -303,6 +304,7 @@ async fn author_episode(
             .map_err(|error| error.to_string())?;
         require_completed("story review", &story_review.status, &story_review.summary)?;
     }
+    crate::artifacts::normalize_duplicate_beat_ids(&workspace)?;
     require_story_gate(
         &workspace,
         &script,

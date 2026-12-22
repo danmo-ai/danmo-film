@@ -996,6 +996,540 @@ pub fn find_episode(episode_id: &str) -> Result<Option<EpisodeFile>, String> {
     Ok(None)
 }
 
+fn value_text(row: &Value, key: &str) -> String {
+    row.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn first_value_text(row: &Value, keys: &[&str]) -> String {
+    for key in keys {
+        let text = value_text(row, *key);
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    String::new()
+}
+
+fn compose_character_look_body(look: &Value) -> String {
+    let body = value_text(look, "body");
+    if !body.is_empty() {
+        return body;
+    }
+    let mut parts = Vec::new();
+    for (key, label) in [("hair", "发型："), ("wardrobe", "服装："), ("accessories", "随身物：")] {
+        let value = value_text(look, key);
+        if !value.is_empty() {
+            parts.push(format!("{label}{value}"));
+        }
+    }
+    parts.join(" | ")
+}
+
+/// Project the engine entity registry into the UI roster shape used by the
+/// episode cast, scene and workbench panels.
+pub fn roster_from_pipeline(pipe: &Value) -> (Vec<Value>, Vec<Value>) {
+    let Some(registry) = pipe.get("entity_registry") else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut characters = Vec::new();
+    for entity in registry
+        .get("characters")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let id = first_value_text(&entity, &["character_id", "id"]);
+        if id.is_empty() {
+            continue;
+        }
+        let raw_scope = first_value_text(&entity, &["scope"]);
+        let scope = if raw_scope.is_empty() { "episode".to_string() } else { raw_scope };
+        let decision = first_value_text(&entity, &["decision"]);
+        let mut looks = Vec::new();
+        for look in entity
+            .get("looks")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            let look_id = first_value_text(&look, &["look_id", "id"]);
+            let look_id = if look_id.is_empty() {
+                format!("{id}_{}", looks.len() + 1)
+            } else {
+                look_id
+            };
+            let body = compose_character_look_body(&look);
+            let mut obj = match look {
+                Value::Object(map) => map,
+                _ => Map::new(),
+            };
+            obj.remove("look_id");
+            obj.insert("id".into(), json!(look_id));
+            if value_text(&Value::Object(obj.clone()), "label").is_empty() {
+                obj.insert("label".into(), json!("默认"));
+            }
+            obj.insert("body".into(), json!(body));
+            if !obj.contains_key("decision") && !decision.is_empty() {
+                obj.insert("decision".into(), json!(decision));
+            }
+            if !obj.contains_key("scope") {
+                obj.insert("scope".into(), json!(scope));
+            }
+            looks.push(Value::Object(obj));
+        }
+        if looks.is_empty() {
+            looks.push(json!({"id": format!("{id}_default"), "label": "默认", "body": ""}));
+        }
+        let default_look_id = {
+            let stored = value_text(&entity, "default_look_id");
+            if stored.is_empty() {
+                looks[0].get("id").and_then(Value::as_str).unwrap_or("").to_string()
+            } else {
+                stored
+            }
+        };
+        let mut out = Map::new();
+        out.insert("id".into(), json!(id));
+        out.insert("name".into(), json!(value_text(&entity, "name")));
+        let role = value_text(&entity, "role");
+        out.insert(
+            "role".into(),
+            json!(if role.is_empty() { "supporting".to_string() } else { role }),
+        );
+        for key in [
+            "aliases",
+            "age_range",
+            "gender_presentation",
+            "identity_baseline",
+            "visual_identity",
+            "voice_id",
+            "voice_manner",
+            "voice_preset_id",
+            "voice_description",
+            "performance_notes",
+        ] {
+            if let Some(value) = entity.get(key) {
+                out.insert(key.into(), value.clone());
+            }
+        }
+        out.insert("default_look_id".into(), json!(default_look_id));
+        out.insert("looks".into(), json!(looks));
+        out.insert("decision".into(), json!(decision));
+        out.insert("scope".into(), json!(scope));
+        out.insert("episode_only".into(), json!(scope == "episode"));
+        characters.push(Value::Object(out));
+    }
+
+    let mut scenes = Vec::new();
+    for entity in registry
+        .get("locations")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let id = first_value_text(&entity, &["location_id", "id"]);
+        if id.is_empty() {
+            continue;
+        }
+        let raw_scope = first_value_text(&entity, &["scope"]);
+        let scope = if raw_scope.is_empty() { "episode".to_string() } else { raw_scope };
+        let decision = first_value_text(&entity, &["decision"]);
+        let mut looks = Vec::new();
+        for look in entity
+            .get("looks")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            let look_id = first_value_text(&look, &["look_id", "id"]);
+            let look_id = if look_id.is_empty() {
+                format!("{id}_{}", looks.len() + 1)
+            } else {
+                look_id
+            };
+            let fallback_body = value_text(&entity, "body");
+            let mut obj = match look {
+                Value::Object(map) => map,
+                _ => Map::new(),
+            };
+            obj.remove("look_id");
+            obj.insert("id".into(), json!(look_id));
+            if value_text(&Value::Object(obj.clone()), "label").is_empty() {
+                obj.insert("label".into(), json!("默认"));
+            }
+            if value_text(&Value::Object(obj.clone()), "body").is_empty() {
+                obj.insert("body".into(), json!(fallback_body));
+            }
+            if !obj.contains_key("decision") && !decision.is_empty() {
+                obj.insert("decision".into(), json!(decision));
+            }
+            if !obj.contains_key("scope") {
+                obj.insert("scope".into(), json!(scope));
+            }
+            looks.push(Value::Object(obj));
+        }
+        if looks.is_empty() {
+            looks.push(json!({
+                "id": format!("{id}_default"),
+                "label": "默认",
+                "body": value_text(&entity, "body")
+            }));
+        }
+        let default_look_id = {
+            let stored = value_text(&entity, "default_look_id");
+            if stored.is_empty() {
+                looks[0].get("id").and_then(Value::as_str).unwrap_or("").to_string()
+            } else {
+                stored
+            }
+        };
+        let mut out = Map::new();
+        out.insert("id".into(), json!(id));
+        out.insert("name".into(), json!(value_text(&entity, "name")));
+        out.insert("default_look_id".into(), json!(default_look_id));
+        out.insert("looks".into(), json!(looks));
+        for key in ["time_of_day", "weather", "spatial_layout_json"] {
+            if let Some(value) = entity.get(key) {
+                out.insert(key.into(), value.clone());
+            }
+        }
+        out.insert("decision".into(), json!(decision));
+        out.insert("scope".into(), json!(scope));
+        out.insert("episode_only".into(), json!(scope == "episode"));
+        scenes.push(Value::Object(out));
+    }
+    (characters, scenes)
+}
+
+fn attach_names(row: &Value) -> Vec<String> {
+    let mut names = Vec::new();
+    let name = value_text(row, "name").to_lowercase();
+    if !name.is_empty() {
+        names.push(name);
+    }
+    if let Some(aliases) = row.get("aliases").and_then(Value::as_array) {
+        for alias in aliases {
+            let alias = alias.as_str().unwrap_or("").trim().to_lowercase();
+            if !alias.is_empty() {
+                names.push(alias);
+            }
+        }
+    }
+    names
+}
+
+fn attach_match(
+    incoming: &Value,
+    masters: &[Value],
+    id_field: &str,
+    links: &std::collections::BTreeMap<String, String>,
+    incoming_id: &str,
+    incoming_name: &str,
+) -> Option<(String, Value)> {
+    if incoming.get("episode_only").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    for key in [incoming_name, incoming_id] {
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(linked) = links.get(key) {
+            if let Some(master) = masters
+                .iter()
+                .find(|row| value_text(row, id_field) == *linked)
+            {
+                return Some((linked.clone(), master.clone()));
+            }
+        }
+    }
+    let keys = attach_names(incoming);
+    let mut hit: Option<Value> = None;
+    for master in masters {
+        let master_id = value_text(master, id_field);
+        let mut matched = !incoming_id.is_empty() && master_id == incoming_id;
+        if !matched {
+            matched = attach_names(master)
+                .iter()
+                .any(|key| keys.iter().any(|incoming_key| incoming_key == key));
+        }
+        if !matched {
+            continue;
+        }
+        if hit.is_some() {
+            return None;
+        }
+        hit = Some(master.clone());
+    }
+    hit.map(|master| (value_text(&master, id_field), master))
+}
+
+fn preserve_prior_look_media(incoming: &mut Value, prior: Option<&Value>, copy_entire_look: bool) {
+    let Some(prior_looks) = prior
+        .and_then(|row| row.get("looks"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    let Some(look) = incoming.as_object_mut() else {
+        return;
+    };
+    let look_id = look.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let Some(old) = prior_looks
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(look_id.as_str()))
+    else {
+        return;
+    };
+    if copy_entire_look {
+        if let Value::Object(old_map) = old {
+            for (key, value) in old_map {
+                look.insert(key.clone(), value.clone());
+            }
+        }
+        return;
+    }
+    for key in [
+        "wardrobe_ref_asset_id",
+        "reference_asset_id",
+        "vision_description",
+        "master_asset_ref",
+        "camera_anchor_id",
+        "visible_anchor_ids",
+    ] {
+        if let Some(value) = old.get(key) {
+            if !value.is_null() {
+                look.insert(key.into(), value.clone());
+            }
+        }
+    }
+}
+
+fn lookup_row<'a>(rows: &'a [Value], id_field: &str) -> std::collections::BTreeMap<String, &'a Value> {
+    let mut out = std::collections::BTreeMap::new();
+    for row in rows {
+        let id = value_text(row, id_field);
+        if !id.is_empty() {
+            out.insert(id, row);
+        }
+    }
+    out
+}
+
+fn attach_roster_to_state(
+    state: &mut Value,
+    pipe: &Value,
+    series: Option<&(Vec<Value>, Vec<Value>, Vec<Value>)>,
+) {
+    let (incoming_chars, incoming_scenes) = roster_from_pipeline(pipe);
+    if incoming_chars.is_empty() && incoming_scenes.is_empty() {
+        return;
+    }
+    let Some(obj) = state.as_object_mut() else {
+        return;
+    };
+    let series_chars = series.map(|rows| rows.0.clone()).unwrap_or_default();
+    let series_scenes = series.map(|rows| rows.1.clone()).unwrap_or_default();
+    let prior_chars = obj
+        .get("characters")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let prior_scenes = obj
+        .get("scenes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let owned_chars = lookup_row(&prior_chars, "id");
+    let owned_scenes = lookup_row(&prior_scenes, "id");
+    let mut char_links = std::collections::BTreeMap::new();
+    if let Some(map) = obj.get("character_links").and_then(Value::as_object) {
+        for (key, value) in map {
+            if let Some(text) = value.as_str() {
+                char_links.insert(key.clone(), text.to_string());
+            }
+        }
+    }
+    let mut scene_links = std::collections::BTreeMap::new();
+    if let Some(map) = obj.get("scene_links").and_then(Value::as_object) {
+        for (key, value) in map {
+            if let Some(text) = value.as_str() {
+                scene_links.insert(key.clone(), text.to_string());
+            }
+        }
+    }
+    let mut characters_out = Vec::new();
+    let mut cast_out = Vec::new();
+    for mut incoming in incoming_chars {
+        let incoming_id = value_text(&incoming, "id");
+        let name = value_text(&incoming, "name").to_lowercase();
+        let matched = attach_match(
+            &incoming,
+            &series_chars,
+            "id",
+            &char_links,
+            &incoming_id,
+            &name,
+        );
+        if let Some((master_id, master)) = matched {
+            char_links.insert(incoming_id.clone(), master_id.clone());
+            if !name.is_empty() {
+                char_links.insert(name.clone(), master_id.clone());
+            }
+            let master_looks = master
+                .get("looks")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let prior_owned = owned_chars.get(&incoming_id).copied();
+            let mut episode_looks = Vec::new();
+            for mut look in incoming
+                .get("looks")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+            {
+                let look_id = value_text(&look, "id");
+                if master_looks
+                    .iter()
+                    .any(|row| value_text(row, "id") == look_id)
+                {
+                    continue;
+                }
+                preserve_prior_look_media(&mut look, prior_owned, true);
+                episode_looks.push(look);
+            }
+            let mut member = Map::new();
+            member.insert("character_id".into(), json!(master_id));
+            member.insert("source".into(), json!("series"));
+            member.insert("default_look_id".into(), incoming.get("default_look_id").cloned().unwrap_or(json!("")));
+            if !episode_looks.is_empty() {
+                member.insert("episode_looks".into(), json!(episode_looks));
+            }
+            cast_out.push(Value::Object(member));
+            continue;
+        }
+        char_links.insert(incoming_id.clone(), incoming_id.clone());
+        if !name.is_empty() {
+            char_links.insert(name.clone(), incoming_id.clone());
+        }
+        if let Some(prior) = owned_chars.get(&incoming_id).copied() {
+            if let Some(sheet) = prior.get("identity_sheet") {
+                if let Some(map) = incoming.as_object_mut() {
+                    map.insert("identity_sheet".into(), sheet.clone());
+                }
+            }
+            if let Some(looks) = incoming.get("looks").and_then(Value::as_array).cloned() {
+                let merged = looks
+                    .into_iter()
+                    .map(|mut look| {
+                        preserve_prior_look_media(&mut look, Some(prior), false);
+                        look
+                    })
+                    .collect::<Vec<_>>();
+                if let Some(map) = incoming.as_object_mut() {
+                    map.insert("looks".into(), json!(merged));
+                }
+            }
+        }
+        let default_look = incoming.get("default_look_id").cloned().unwrap_or(json!(""));
+        characters_out.push(incoming);
+        cast_out.push(json!({
+            "character_id": incoming_id,
+            "source": "episode",
+            "default_look_id": default_look
+        }));
+    }
+
+    let mut scenes_out = Vec::new();
+    let mut scene_cast_out = Vec::new();
+    for mut incoming in incoming_scenes {
+        let incoming_id = value_text(&incoming, "id");
+        let name = value_text(&incoming, "name").to_lowercase();
+        let matched = attach_match(
+            &incoming,
+            &series_scenes,
+            "id",
+            &scene_links,
+            &incoming_id,
+            &name,
+        );
+        if let Some((master_id, master)) = matched {
+            scene_links.insert(incoming_id.clone(), master_id.clone());
+            if !name.is_empty() {
+                scene_links.insert(name.clone(), master_id.clone());
+            }
+            let master_looks = master
+                .get("looks")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let prior_owned = owned_scenes.get(&incoming_id).copied();
+            let mut episode_looks = Vec::new();
+            for mut look in incoming
+                .get("looks")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+            {
+                let look_id = value_text(&look, "id");
+                if master_looks
+                    .iter()
+                    .any(|row| value_text(row, "id") == look_id)
+                {
+                    continue;
+                }
+                preserve_prior_look_media(&mut look, prior_owned, true);
+                episode_looks.push(look);
+            }
+            let mut member = Map::new();
+            member.insert("scene_id".into(), json!(master_id));
+            member.insert("source".into(), json!("series"));
+            member.insert("default_look_id".into(), incoming.get("default_look_id").cloned().unwrap_or(json!("")));
+            if !episode_looks.is_empty() {
+                member.insert("episode_looks".into(), json!(episode_looks));
+            }
+            scene_cast_out.push(Value::Object(member));
+            continue;
+        }
+        scene_links.insert(incoming_id.clone(), incoming_id.clone());
+        if !name.is_empty() {
+            scene_links.insert(name.clone(), incoming_id.clone());
+        }
+        if let Some(prior) = owned_scenes.get(&incoming_id).copied() {
+            if let Some(looks) = incoming.get("looks").and_then(Value::as_array).cloned() {
+                let merged = looks
+                    .into_iter()
+                    .map(|mut look| {
+                        preserve_prior_look_media(&mut look, Some(prior), false);
+                        look
+                    })
+                    .collect::<Vec<_>>();
+                if let Some(map) = incoming.as_object_mut() {
+                    map.insert("looks".into(), json!(merged));
+                }
+            }
+        }
+        let default_look = incoming.get("default_look_id").cloned().unwrap_or(json!(""));
+        scenes_out.push(incoming);
+        scene_cast_out.push(json!({
+            "scene_id": incoming_id,
+            "source": "episode",
+            "default_look_id": default_look
+        }));
+    }
+
+    obj.insert("characters".into(), json!(characters_out));
+    obj.insert("cast".into(), json!(cast_out));
+    obj.insert("scenes".into(), json!(scenes_out));
+    obj.insert("scene_cast".into(), json!(scene_cast_out));
+    obj.insert("character_links".into(), json!(char_links));
+    obj.insert("scene_links".into(), json!(scene_links));
+}
+
 pub fn episode_detail(file: &EpisodeFile) -> Value {
     let mut row = file.value.clone();
     let mut state = row.get("state").cloned().unwrap_or(json!({}));
@@ -1029,6 +1563,15 @@ pub fn episode_detail(file: &EpisodeFile) -> Value {
             );
             obj.insert("script_pipeline".into(), pipeline_for_client(pipe));
         }
+    }
+    if let Ok(pipe) = load_episode_pipeline(file) {
+        let series_id = row.get("series_id").and_then(Value::as_str).unwrap_or("");
+        let series = if series_id.is_empty() {
+            None
+        } else {
+            load_series_entities(series_id).ok()
+        };
+        attach_roster_to_state(&mut state, &pipe, series.as_ref());
     }
     row["state"] = state;
     row
@@ -1625,8 +2168,66 @@ fn production_status(episode_dir: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::pipeline_for_client;
+    use super::{attach_roster_to_state, pipeline_for_client, roster_from_pipeline};
     use serde_json::json;
+
+    #[test]
+    fn episode_roster_projection_attaches_episode_and_series_entities() {
+        let pipe = json!({
+            "entity_registry": {
+                "characters": [
+                    {
+                        "character_id": "chr_ep", "name": "老陈", "scope": "episode",
+                        "decision": "create", "role": "supporting",
+                        "identity_baseline": "病人",
+                        "looks": [{"look_id": "clk_ep", "label": "病号服", "wardrobe": "浅蓝病号服"}]
+                    },
+                    {
+                        "character_id": "chr_series", "name": "周敏", "scope": "series",
+                        "decision": "reuse", "role": "protagonist",
+                        "looks": [
+                            {"look_id": "clk_series", "label": "守夜", "wardrobe": "外套"},
+                            {"look_id": "clk_ep_extra", "label": "病房", "wardrobe": "便装"}
+                        ]
+                    }
+                ],
+                "locations": [{
+                    "location_id": "loc_ep", "name": "病房", "scope": "episode",
+                    "decision": "create",
+                    "looks": [{"look_id": "llk_ep", "label": "夜", "body": "深夜病房"}]
+                }]
+            }
+        });
+        let (chars, scenes) = roster_from_pipeline(&pipe);
+        assert_eq!(chars[0]["id"], "chr_ep");
+        assert_eq!(chars[0]["looks"][0]["id"], "clk_ep");
+        assert_eq!(chars[0]["looks"][0]["body"], "服装：浅蓝病号服");
+        assert_eq!(chars[1]["episode_only"], false);
+        assert_eq!(scenes[0]["id"], "loc_ep");
+        assert_eq!(scenes[0]["looks"][0]["body"], "深夜病房");
+
+        let mut state = json!({});
+        let series = (
+            vec![json!({
+                "id": "chr_series", "name": "周敏", "role": "protagonist",
+                "default_look_id": "clk_series",
+                "looks": [{"id": "clk_series", "label": "守夜", "body": "外套"}]
+            })],
+            vec![],
+            vec![]
+        );
+        attach_roster_to_state(&mut state, &pipe, Some(&series));
+        assert_eq!(state["characters"].as_array().unwrap().len(), 1);
+        assert_eq!(state["characters"][0]["id"], "chr_ep");
+        assert_eq!(state["cast"].as_array().unwrap().len(), 2);
+        assert_eq!(state["cast"][1]["character_id"], "chr_series");
+        assert_eq!(state["cast"][1]["source"], "series");
+        assert_eq!(state["cast"][1]["episode_looks"].as_array().unwrap().len(), 1);
+        assert_eq!(state["cast"][1]["episode_looks"][0]["id"], "clk_ep_extra");
+        assert_eq!(state["character_links"]["周敏"], "chr_series");
+        assert_eq!(state["scene_cast"][0]["scene_id"], "loc_ep");
+        assert_eq!(state["scene_cast"][0]["source"], "episode");
+    }
 
     #[test]
     fn client_pipeline_omits_fields_the_current_flow_does_not_write() {
