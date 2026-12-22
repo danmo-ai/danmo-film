@@ -86,7 +86,7 @@ scaffold:
       source_end_line: "{{source_end_line}}"
 ```
 
-`story_time` 到 `set_dressing` 和 `cast_state` 是本场的状态单，整集一次定好，同一场的每个镜头都照它生成。`light` 写本场主光的方向、色温和明暗；`atmosphere` 写本场的环境声和空气感；`set_dressing` 只写本场多出来或变化了的东西，不重复地点造型。`cast_state` 列出本场在场的每个角色：`look_id` 是他本场的造型，`hand_props` 是开场时拿在手里或随身带着的道具 `prp_id`，空手写 `[]`；镜头 mark 没写手持物时，只有本镜文字提到它才沿用。相邻场次的时间、造型和手持物要前后接得上。`cast_present` 由 server 从 `cast_state` 生成。
+`story_time` 到 `set_dressing` 和 `cast_state` 是本场的状态单，整集一次定好，同一场的每个镜头都照它生成。`light` 写本场主光的方向、色温和明暗；`atmosphere` 写本场的环境声和空气感；`set_dressing` 只写本场多出来或变化了的东西，不重复地点造型。`cast_state` 列出本场在场的每个角色：`look_id` 是他本场的造型，`hand_props` 是开场时拿在手里或随身带着的道具 `prp_id`，空手写 `[]`；它是写分镜时的参考，不会自动进入镜头。相邻场次的时间、造型和手持物要前后接得上。`cast_present` 由 server 从 `cast_state` 生成。
 
 对白和动作 `text` 逐字来自对应 occurrence 行。除由 `scene_index` 持有的场头行外，本场其余非空原文行必须被 occurrence 行区间完整覆盖。`speaker_id` / `character_id` 必须命中本集可见 registry。`visibility` 取 `on_camera` 或 `off_camera`。
 
@@ -288,7 +288,7 @@ scaffold:
 
 `shot_size` 只取 `extreme_wide`（大远景）、`wide`（全景）、`medium`（中景）、`medium_close`（中近景）、`close`（近景特写）、`extreme_close`（大特写）、`insert`（物件插入）、`empty`（空镜）。`extreme_wide` 和 `wide` 要求镜头两端所有在场角色都入画。`medium`、`medium_close`、`close`、`extreme_close` 由 server 按景别取景：对准本镜主体（目标锚点指向的角色，否则画内说话人），沿机位到主体的直线推近，画面竖向分别容纳约 1.3、0.95、0.68、0.42 米；固定机位的主体会走出画面时保留原机位。编译结果里的 `camera.start/end` 是取景后的实际机位和焦距，`authored_lens_mm` 是分镜写的焦距。`camera_angle` 取 `eye`、`high`、`low`、`overhead`。`camera_move` 取 `static`、`push_in`、`pull_out`、`pan`、`track`、`handheld`：`static` 和 `pan` 不得设置不同的 `camera_end_station_id`；`push_in`、`pull_out`、`track` 必须设置不同的终点机位，`push_in` 的终点离拍摄目标更近，`pull_out` 更远。景别、角度和运镜在 intent 通过后锁定。
 
-看得见道具的镜头都要写：拿在手里的写 `hand_props`，戴在或背在身上的写 `worn_props`。mark 没写时，只有本镜文字（原文、构图、画面描述、表演动作）提到的道具沿用 `cast_state` 或上一镜的状态；放下或摘下要写 `[]`。`exit_marks` 不重写时沿用本镜入口；同一道具不会既拿着又戴着。
+道具只在本镜 mark 写明时进入画面和提示词，不从 `cast_state` 或上一镜延续：看得见的镜头都要写，拿在手里的写 `hand_props`，戴在或背在身上的写 `worn_props`。`exit_marks` 不重写时沿用本镜入口；同一道具不会既拿着又戴着。
 
 `composition` 写画面构图（前景遮挡、三分位、留白、纵深、对称……），`performance` 每项为 `{character_id, action, emotion, subtext}`，只写本镜出场角色，`action` 必须是看得见的表演动作，`subtext` 从节拍的潜台词落到这一镜。两者由 execution 写，可以为空。`entry_marks` / `exit_marks` 分别描述镜头两端的真实位置；未写 `exit_marks` 时由 server 继承入口。`posture` 只取 `stand`（缺省）、`sit`、`lie`；`sit` 和 `lie` 的支撑物是锚点正下方标了 `support: true` 的实体，高度取它的顶面；没有时坐按椅高、躺按地面算。`cast_bindings` 由 server 按 marks 和 `enters` / `exits` 生成，造型取本场 `cast_state`；只有剧本写了换装，才为换装的角色写 `cast_bindings: [{character_id, look_id}]`。角色原地不动时不写 `exit_marks`。`enters` / `exits` 的元素为出场或离场角色的 `character_id` 字符串。`camera_end_station_id` 缺省时机位不移动。`camera_end_target_id` 是镜头末尾对准的另一个 `camera_target`，`static` 不可设置；`pan` 和 `track` 未设置时，末尾转向本镜走动距离最远角色的终点（仅当尾帧构图仍满足景别时）。
 

@@ -459,28 +459,12 @@ pub fn fill_compiled_spatial(pipeline: &mut Value) {
     settle_props(pipeline);
 }
 
-/// What each character holds and wears, as `hand_props` then `worn_props`.
-type Props = [Vec<Value>; 2];
-const PROP_KEYS: [&str; 2] = ["hand_props", "worn_props"];
-
-/// A mark that writes `hand_props` or `worn_props` is taken at its word. One
-/// that does not keeps the state from `cast_state` or the previous shot, but
-/// only for props this shot's text mentions: carrying everything turns one
-/// missed put-down into a wrong prompt for the rest of the scene, and carrying
-/// nothing loses what the model simply did not repeat. The result lands in the
+/// A prop is held or worn in a shot only where that shot's marks write it: a
+/// state carried from shot to shot turns one missed put-down into a wrong prompt
+/// for the rest of the scene. Within a shot an exit mark keeps what it does not
+/// rewrite, and something worn is not also in a hand. The result lands in the
 /// compiled geometry, and each prop joins `prop_ids` because it is in the picture.
 fn settle_props(pipeline: &mut Value) {
-    let scenes = pipeline.get("scene_artifacts").cloned().unwrap_or_default();
-    let names = pipeline
-        .pointer("/entity_registry/props")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|row| {
-            let id = row.get("prop_id").or_else(|| row.get("id"))?.as_str()?;
-            Some((id.to_string(), row.get("name")?.as_str()?.to_string()))
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
     let Some(shots) = pipeline.get_mut("shot_list").and_then(Value::as_array_mut) else {
         return;
     };
@@ -488,57 +472,13 @@ fn settle_props(pipeline: &mut Value) {
         let entry = entry.as_str().unwrap_or("");
         entry.split(':').next().unwrap_or(entry).to_string()
     };
-    let mut state = std::collections::BTreeMap::<(String, String), Props>::new();
     for shot in shots {
-        let scene_id = shot
-            .get("scene_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
         let intent = shot.get("spatial_intent").cloned().unwrap_or_default();
-        let text = shot_text(shot);
-        let shown = |rows: &[Value]| {
-            rows.iter()
-                .filter(|row| {
-                    names
-                        .get(&prop(row))
-                        .is_some_and(|name| mentions(&text, name))
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        };
         let mut in_picture = Vec::new();
-        // The entry's full state and what of it shows, which the exit starts from.
-        let mut entered = std::collections::BTreeMap::<String, (Props, Props)>::new();
         for (end, field, held_key) in [
             ("entry", "entry_marks", "hand_props"),
             ("exit", "exit_marks", "exit_hand_props"),
         ] {
-            let written = |id: &str, key: &str| {
-                intent
-                    .get(field)
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .find(|row| row.get("character_id").and_then(Value::as_str) == Some(id))
-                    .and_then(|row| row.get(key))
-                    .and_then(Value::as_array)
-                    .cloned()
-            };
-            // A prop written on anyone at this end has left whoever had it.
-            let claimed = intent
-                .get(field)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .flat_map(|row| {
-                    PROP_KEYS
-                        .iter()
-                        .filter_map(|key| row.get(*key).and_then(Value::as_array))
-                })
-                .flatten()
-                .map(prop)
-                .collect::<Vec<_>>();
             let Some(marks) = shot
                 .pointer_mut(&format!("/spatial/{end}"))
                 .and_then(Value::as_array_mut)
@@ -552,56 +492,42 @@ fn settle_props(pipeline: &mut Value) {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                let (full_before, visible_before) =
-                    entered.get(&id).cloned().unwrap_or_else(|| {
-                        let full = state
-                            .entry((scene_id.clone(), id.clone()))
-                            .or_insert_with(|| opening(&scenes, &scene_id, &id))
-                            .clone();
-                        let visible = [shown(&full[0]), shown(&full[1])];
-                        (full, visible)
+                let written = |field: &str, key: &str| {
+                    intent
+                        .get(field)
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .find(|row| row.get("character_id").and_then(Value::as_str) == Some(&id))
+                        .and_then(|row| row.get(key))
+                        .and_then(Value::as_array)
+                        .cloned()
+                };
+                let (held_here, worn_here) =
+                    (written(field, "hand_props"), written(field, "worn_props"));
+                // What this end writes wins over what it inherits from the entry.
+                let inherited = |key: &str, other: &Option<Vec<Value>>| {
+                    let mut rows = written("entry_marks", key).unwrap_or_default();
+                    rows.retain(|row| {
+                        !other.iter().flatten().any(|moved| prop(moved) == prop(row))
                     });
-                let here = PROP_KEYS.map(|key| written(&id, key));
-                let settle = |before: &Props| -> Props {
-                    let mut rows = [0, 1].map(|slot| {
-                        here[slot].clone().unwrap_or_else(|| {
-                            let mut kept = before[slot].clone();
-                            kept.retain(|row| !claimed.contains(&prop(row)));
-                            kept
-                        })
-                    });
-                    let [held, worn] = &mut rows;
-                    // Written into a hand, it is off the body; otherwise worn wins.
-                    if here[0].is_some() && here[1].is_none() {
-                        worn.retain(|on| !held.iter().any(|row| prop(row) == prop(on)));
-                    } else {
-                        held.retain(|row| !worn.iter().any(|on| prop(on) == prop(row)));
-                    }
                     rows
                 };
-                let full = settle(&full_before);
-                let visible = settle(&visible_before);
-                in_picture.extend(visible.iter().flatten().map(prop));
-                mark["hand_props"] = Value::Array(visible[0].clone());
-                if visible[1].is_empty() {
+                let worn = worn_here
+                    .clone()
+                    .unwrap_or_else(|| inherited("worn_props", &held_here));
+                let mut held = held_here.unwrap_or_else(|| inherited("hand_props", &worn_here));
+                held.retain(|row| !worn.iter().any(|on| prop(on) == prop(row)));
+                in_picture.extend(held.iter().chain(&worn).map(prop));
+                mark["hand_props"] = Value::Array(held.clone());
+                if worn.is_empty() {
                     if let Some(mark) = mark.as_object_mut() {
                         mark.remove("worn_props");
                     }
                 } else {
-                    mark["worn_props"] = Value::Array(visible[1].clone());
+                    mark["worn_props"] = Value::Array(worn);
                 }
-                settled.push((id.clone(), Value::Array(visible[0].clone())));
-                if end == "entry" {
-                    entered.insert(id.clone(), (full.clone(), visible));
-                }
-                state.insert((scene_id.clone(), id), full);
-            }
-            for ((scene, id), rows) in &mut state {
-                if *scene == scene_id && !settled.iter().any(|(row, _)| row == id) {
-                    for held in rows {
-                        held.retain(|row| !claimed.contains(&prop(row)));
-                    }
-                }
+                settled.push((id, Value::Array(held)));
             }
             let subjects = shot
                 .pointer_mut("/blocking/subjects")
@@ -630,58 +556,6 @@ fn settle_props(pipeline: &mut Value) {
             }
         }
     }
-}
-
-/// The scene state sheet's row for a character.
-fn opening(scenes: &Value, scene_id: &str, character_id: &str) -> Props {
-    let row = scenes
-        .pointer(&format!("/{scene_id}/breakdown/cast_state"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|row| row.get("character_id").and_then(Value::as_str) == Some(character_id));
-    PROP_KEYS.map(|key| {
-        row.and_then(|row| row.get(key))
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    })
-}
-
-/// Everything a shot says is on screen or happening, without the mark fields.
-fn shot_text(shot: &Value) -> String {
-    let mut text = [
-        "excerpt",
-        "composition",
-        "start_visual",
-        "end_visual",
-        "video_prompt",
-    ]
-    .iter()
-    .filter_map(|key| shot.get(*key).and_then(Value::as_str))
-    .collect::<Vec<_>>()
-    .join("\n");
-    let actions = shot.get("performance").and_then(Value::as_array);
-    for action in actions
-        .into_iter()
-        .flatten()
-        .filter_map(|row| row.get("action").and_then(Value::as_str))
-    {
-        text.push('\n');
-        text.push_str(action);
-    }
-    text
-}
-
-/// Whether the text names the prop, by its full name or, for a longer name, by
-/// its last two characters, which in Chinese carry the noun (铁皮钱匣, 钱匣).
-fn mentions(text: &str, name: &str) -> bool {
-    let length = name.chars().count();
-    let noun = name
-        .chars()
-        .skip(length.saturating_sub(2))
-        .collect::<String>();
-    !name.is_empty() && (text.contains(name) || (length > 2 && text.contains(&noun)))
 }
 
 pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
@@ -2507,7 +2381,7 @@ mod tests {
     }
 
     #[test]
-    fn props_carry_only_into_shots_that_mention_them() {
+    fn props_show_only_where_the_shot_writes_them() {
         let mark = |props: Value| {
             let mut mark = json!({"character_id":"chr_a","anchor_id":"mark"});
             for (key, value) in props.as_object().into_iter().flatten() {
@@ -2536,11 +2410,6 @@ mod tests {
             "scene_artifacts": {"S001": {"breakdown": {"cast_state": [
                 {"character_id":"chr_a","look_id":"clk_a","hand_props":["prp_hat"]}
             ]}}},
-            "entity_registry": {"props": [
-                {"prop_id":"prp_hat","name":"旧毡帽"},
-                {"prop_id":"prp_cup","name":"搪瓷杯"},
-                {"prop_id":"prp_glasses","name":"老花镜"}
-            ]},
             "shot_list": [
                 shot(Value::Null, Value::Null),
                 shot(json!({"hand_props": ["prp_cup:left"]}), json!({"hand_props": []})),
@@ -2552,7 +2421,7 @@ mod tests {
         let at = |index: usize, end: &str, key: &str| {
             pipeline["shot_list"][index]["spatial"][end][0][key].clone()
         };
-        // The scene's opening state stays out of a shot whose text does not mention it.
+        // The scene's opening state is not copied into a shot that names nothing.
         assert_eq!(at(0, "entry", "hand_props"), json!([]));
         assert!(pipeline["shot_list"][0].get("prop_ids").is_none());
         assert_eq!(at(1, "entry", "hand_props"), json!(["prp_cup:left"]));
@@ -2562,22 +2431,6 @@ mod tests {
         assert_eq!(at(2, "exit", "hand_props"), json!([]));
         assert_eq!(at(3, "exit", "hand_props"), json!(["prp_glasses"]));
         assert!(at(3, "exit", "worn_props").is_null());
-
-        // Nothing written: the hat shows only where the text names it, by its noun.
-        let mut said = shot(Value::Null, Value::Null);
-        said["excerpt"] = json!("他按了按毡帽。杯子还在窗台上。");
-        let mut quiet = shot(Value::Null, Value::Null);
-        quiet["excerpt"] = json!("他看向窗外。");
-        let mut again = shot(Value::Null, Value::Null);
-        again["video_prompt"] = json!("毡帽压得很低");
-        pipeline["shot_list"] = json!([said, quiet, again]);
-        compile_spatial(&mut pipeline).expect("compile result");
-        let held = |index: usize| {
-            pipeline["shot_list"][index]["spatial"]["entry"][0]["hand_props"].clone()
-        };
-        assert_eq!(held(0), json!(["prp_hat"]));
-        assert_eq!(held(1), json!([]));
-        assert_eq!(held(2), json!(["prp_hat"]));
     }
 
     #[test]
