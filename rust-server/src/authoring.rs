@@ -199,7 +199,7 @@ pub(crate) fn direction_execution_goal_scoped(profile: &str) -> String {
 /// Shots per execution call; the calls run side by side.
 const SHOTS_PER_CALL: usize = 6;
 /// Repair calls a blocked stage gets before the run fails.
-const MAX_REPAIRS: usize = 2;
+const MAX_REPAIRS: usize = 3;
 
 const SHOT_STRUCTURE: &[&str] = &[
     "shot_id",
