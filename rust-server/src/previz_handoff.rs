@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::{
     assets,
     library::{find_episode, get_series, load_latest_pipeline, read_json, write_json},
-    media_runtime::preview_groups,
+    media_runtime::previz_groups,
     paths::workspace_dir,
     production::production_snapshot,
 };
@@ -72,7 +72,7 @@ fn handoff(
     } else {
         output_size.trim().to_string()
     };
-    let preview = preview_groups(episode_id, "", &size, "")?;
+    let rows = previz_groups(episode_id, &pipe, &size, only)?;
     let spaces = pipe.get("scene_spaces").cloned().unwrap_or(json!([]));
     let world = world_from_series(
         series_id,
@@ -82,16 +82,8 @@ fn handoff(
     let hints = space_hints(spaces.as_array().map(Vec::as_slice).unwrap_or(&[]));
     let mut groups = Vec::new();
     let mut skipped = Vec::new();
-    for row in preview
-        .get("groups")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-    {
+    for row in rows {
         let group_id = row.get("group_id").and_then(Value::as_str).unwrap_or("");
-        if only.is_some_and(|wanted| wanted != group_id) {
-            continue;
-        }
         match handoff_group(episode_id, &previz_dir, &pipe, &row) {
             Ok(group) => groups.push(group),
             Err(error) if only.is_some() => return Err(error),

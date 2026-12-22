@@ -9,6 +9,7 @@ use crate::{
     },
     paths::library_root,
     production::production_snapshot,
+    video_plan::Planner,
     video_prompt::{package_by_shot, shot_by_id, shot_has_prompt, speech_kind, text_field},
 };
 
@@ -88,21 +89,81 @@ pub fn preview_groups(
 ) -> Result<Value, String> {
     ensure_groups(episode_id)?;
     let pipe = load_latest_pipeline(episode_id).unwrap_or(json!({}));
-    let mut groups = Vec::new();
-    for record in live_groups(episode_id)? {
-        groups.push(preview_one(
-            episode_id,
-            &record,
-            &pipe,
-            model_profile,
-            output_size,
-            style_anchor,
-        )?);
-    }
+    let records = live_groups(episode_id)?;
+    let planner = Planner::new(episode_id, &pipe, model_profile, output_size, style_anchor);
+    // Without a video model each group still shows its prompt.
+    let workbench = match &planner {
+        Ok(_) => Value::Null,
+        Err(_) => crate::library::workbench_entities(episode_id)?,
+    };
+    let groups = records
+        .iter()
+        .map(|record| {
+            preview_one(
+                record,
+                &pipe,
+                planner.as_ref(),
+                &workbench,
+                output_size,
+                style_anchor,
+            )
+        })
+        .collect::<Vec<_>>();
     Ok(json!({ "groups": groups }))
 }
 
-pub fn compile_groups(episode_id: &str, output_size: &str) -> Result<Value, String> {
+/// The fields of a group that its record holds, without planning a request.
+pub fn group_summary(record: &Value) -> Value {
+    let state = |key: &str| record.pointer(&format!("/state/{key}")).cloned();
+    let guide = state("guide_video_asset_ref")
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default();
+    json!({
+        "group_id": group_public_id(record),
+        "scene_id": state("scene_id").unwrap_or(json!("")),
+        "shot_ids": state("shot_ids").filter(Value::is_array).unwrap_or(json!([])),
+        "duration_sec": state("duration_sec").and_then(|value| value.as_f64()).unwrap_or(0.0),
+        "generation_semantic": state("semantic").unwrap_or(json!("t2v")),
+        "control_mode": state("control_mode").unwrap_or(json!("reference")),
+        "status": record.get("status").cloned().unwrap_or(json!("")),
+        "spatial_control_level": if guide.is_empty() { "L0" } else { "L2" },
+        "guide_video_asset_ref": guide,
+        "guide_video_stale": state("guide_video_stale").unwrap_or(json!(false)),
+    })
+}
+
+/// Every live group as `group_summary` with its white-model prompt, compiling
+/// the groups first when there are none.
+pub fn previz_groups(
+    episode_id: &str,
+    pipe: &Value,
+    output_size: &str,
+    only: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    ensure_groups(episode_id)?;
+    Ok(live_groups(episode_id)?
+        .iter()
+        .filter(|record| only.is_none_or(|wanted| group_public_id(record) == wanted))
+        .map(|record| {
+            let mut row = group_summary(record);
+            let (prompt, error) = previz_prompt_of(pipe, &row, output_size);
+            row["previz_prompt"] = json!(prompt);
+            row["previz_error"] = json!(error);
+            row
+        })
+        .collect())
+}
+
+fn previz_prompt_of(pipe: &Value, summary: &Value, output_size: &str) -> (String, String) {
+    let shot_ids = summary["shot_ids"].as_array().map(Vec::as_slice);
+    let duration = summary["duration_sec"].as_f64().unwrap_or(0.0);
+    match crate::previz_prompt::build(pipe, shot_ids.unwrap_or(&[]), duration, output_size) {
+        Ok(text) => (text, String::new()),
+        Err(error) => (String::new(), error),
+    }
+}
+
+pub fn compile_groups(episode_id: &str) -> Result<Value, String> {
     let snap = production_snapshot(episode_id)?;
     if snap.get("status").and_then(Value::as_str) != Some("blueprint_approved") {
         return Err("compile.groups requires blueprint approval".into());
@@ -120,24 +181,26 @@ pub fn compile_groups(episode_id: &str, output_size: &str) -> Result<Value, Stri
                 .unwrap_or_else(|| "blocking finding".into())
         ));
     }
-    let mut views = Vec::new();
-    for record in &groups {
-        let preview = preview_one(episode_id, record, &pipe, "", output_size, "")?;
-        views.push(json!({
-            "group_id": preview.get("group_id").cloned().unwrap_or(json!("")),
-            "scene_id": preview.get("scene_id").cloned().unwrap_or(json!("")),
-            "shot_ids": preview.get("shot_ids").cloned().unwrap_or(json!([])),
-            "duration_sec": preview.get("duration_sec").cloned().unwrap_or(json!(0)),
-            "generation_semantic": preview.get("generation_semantic").cloned().unwrap_or(json!("t2v")),
-            "control_mode": preview.get("control_mode").cloned().unwrap_or(json!("reference")),
-            "request_hash": record.pointer("/state/request_hash").cloned().unwrap_or(json!("")),
-            "group_ref": record.pointer("/state/group_ref").cloned().unwrap_or(json!({})),
-            "package_ref": record.pointer("/state/package_ref").cloned().unwrap_or(json!({})),
-            "status": record.get("status").cloned().unwrap_or(json!("")),
-            "continuation_frame_asset_ref": record.pointer("/state/continuation_frame_asset_ref").cloned(),
-            "continuation_video_asset_ref": record.pointer("/state/continuation_video_asset_ref").cloned(),
-        }));
-    }
+    let views = groups
+        .iter()
+        .map(|record| {
+            let summary = group_summary(record);
+            json!({
+                "group_id": summary["group_id"],
+                "scene_id": summary["scene_id"],
+                "shot_ids": summary["shot_ids"],
+                "duration_sec": summary["duration_sec"],
+                "generation_semantic": summary["generation_semantic"],
+                "control_mode": summary["control_mode"],
+                "request_hash": record.pointer("/state/request_hash").cloned().unwrap_or(json!("")),
+                "group_ref": record.pointer("/state/group_ref").cloned().unwrap_or(json!({})),
+                "package_ref": record.pointer("/state/package_ref").cloned().unwrap_or(json!({})),
+                "status": summary["status"],
+                "continuation_frame_asset_ref": record.pointer("/state/continuation_frame_asset_ref").cloned(),
+                "continuation_video_asset_ref": record.pointer("/state/continuation_video_asset_ref").cloned(),
+            })
+        })
+        .collect::<Vec<_>>();
     Ok(json!({ "groups": views, "gate": gate }))
 }
 
@@ -318,42 +381,19 @@ fn ensure_groups(episode_id: &str) -> Result<(), String> {
 }
 
 fn preview_one(
-    episode_id: &str,
     record: &Value,
     pipe: &Value,
-    model_profile: &str,
+    planner: Result<&Planner, &String>,
+    workbench: &Value,
     output_size: &str,
     style_anchor: &str,
-) -> Result<Value, String> {
-    let group_id = group_public_id(record);
-    let shot_ids = record
-        .pointer("/state/shot_ids")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let duration = record
-        .pointer("/state/duration_sec")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    let (previz, previz_error) =
-        match crate::previz_prompt::build(pipe, &shot_ids, duration, output_size) {
-            Ok(text) => (text, String::new()),
-            Err(error) => (String::new(), error),
-        };
+) -> Value {
+    let summary = group_summary(record);
+    let shot_ids = summary["shot_ids"].as_array().cloned().unwrap_or_default();
+    let (previz, previz_error) = previz_prompt_of(pipe, &summary, output_size);
     let shot_specs = shot_specs(pipe, &shot_ids);
     let (shots, packages, mut warnings) = group_artifacts(pipe, &shot_ids);
-    let guide = record
-        .pointer("/state/guide_video_asset_ref")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let planned = crate::video_plan::plan_group(
-        episode_id,
-        record,
-        pipe,
-        model_profile,
-        output_size,
-        style_anchor,
-    );
+    let planned = planner.map(|planner| planner.plan(pipe, record));
     let scene_prompt;
     let mut references = Vec::new();
     let mut attempts = Value::Null;
@@ -392,7 +432,7 @@ fn preview_one(
             scene_prompt = crate::video_prompt::compile(&crate::video_prompt::CompileInput {
                 pipe,
                 group: record,
-                workbench: &crate::library::workbench_entities(episode_id)?,
+                workbench,
                 dialect: crate::video_prompt::Dialect::Plain,
                 style: style_anchor,
                 references: &[],
@@ -401,17 +441,10 @@ fn preview_one(
                 first_frame: false,
             })
             .prompt;
-            (false, false, error, Value::Null)
+            (false, false, error.clone(), Value::Null)
         }
     };
-    Ok(json!({
-        "group_id": group_id,
-        "scene_id": record.pointer("/state/scene_id").cloned().unwrap_or(json!("")),
-        "shot_ids": shot_ids,
-        "duration_sec": duration,
-        "generation_semantic": record.pointer("/state/semantic").cloned().unwrap_or(json!("t2v")),
-        "control_mode": record.pointer("/state/control_mode").cloned().unwrap_or(json!("reference")),
-        "status": record.get("status").cloned().unwrap_or(json!("")),
+    let mut view = json!({
         "scene_prompt": scene_prompt,
         "references": references,
         "previz_prompt": previz,
@@ -429,18 +462,19 @@ fn preview_one(
         "shots": shots,
         "packages": packages,
         "warnings": warnings,
-        "guide_video_asset_ref": guide,
-        "guide_video_stale": record.pointer("/state/guide_video_stale").cloned().unwrap_or(json!(false)),
         "guide_video_warnings": record.pointer("/state/guide_video_warnings").cloned().unwrap_or(json!([])),
-        "spatial_control_level": if guide.is_empty() { "L0" } else { "L2" },
         "depends_on_group_id": record.pointer("/state/depends_on_group_id").cloned().unwrap_or(json!("")),
         "continuation_frame_asset_ref": record.pointer("/state/continuation_frame_asset_ref").cloned(),
         "continuation_video_asset_ref": record.pointer("/state/continuation_video_asset_ref").cloned(),
-    }))
+    });
+    if let (Some(view), Value::Object(summary)) = (view.as_object_mut(), summary) {
+        view.extend(summary);
+    }
+    view
 }
 
-pub fn package_reference_ids(group: &Value) -> Vec<String> {
-    let Ok(body) = package_body(group) else {
+pub fn package_reference_ids(pipe: &Value, group: &Value) -> Vec<String> {
+    let Ok(body) = package_body(pipe, group) else {
         return Vec::new();
     };
     let mut ids = Vec::new();
@@ -460,8 +494,8 @@ pub fn package_reference_ids(group: &Value) -> Vec<String> {
     ids
 }
 
-fn package_body(group: &Value) -> Result<Value, String> {
-    if let Some(body) = episode_package_body(group) {
+fn package_body(pipe: &Value, group: &Value) -> Result<Value, String> {
+    if let Some(body) = episode_package_body(pipe, group) {
         return Ok(body);
     }
     let series_id = group.get("series_id").and_then(Value::as_str).unwrap_or("");
@@ -482,15 +516,13 @@ fn package_body(group: &Value) -> Result<Value, String> {
     Ok(env.get("body").cloned().unwrap_or(env))
 }
 
-fn episode_package_body(group: &Value) -> Option<Value> {
-    let episode_id = group.get("episode_id").and_then(Value::as_str)?;
+fn episode_package_body(pipe: &Value, group: &Value) -> Option<Value> {
     let shot_id = group
         .pointer("/state/shot_ids")
         .and_then(Value::as_array)
         .and_then(|rows| rows.first())
         .and_then(Value::as_str)?;
-    let pipe = load_latest_pipeline(episode_id).ok()?;
-    package_by_shot(&pipe, shot_id).cloned()
+    package_by_shot(pipe, shot_id).cloned()
 }
 
 fn group_artifacts(pipe: &Value, shot_ids: &[Value]) -> (Vec<Value>, Vec<Value>, Vec<Value>) {

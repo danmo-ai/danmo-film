@@ -125,6 +125,78 @@ pub fn video_target(model_profile: &str) -> Result<VideoTarget, String> {
     })
 }
 
+/// What every group of an episode shares when its video request is planned.
+/// Reading it loads the whole episode, so a list of groups builds it once.
+pub struct Planner {
+    target: VideoTarget,
+    spec: VideoModelSpec,
+    style: String,
+    bindings: HashMap<(String, String), String>,
+    workbench: Value,
+    size: String,
+    preview_first: bool,
+    max_attempts: u32,
+    stills_cannot_keep_looks: bool,
+}
+
+impl Planner {
+    pub fn new(
+        episode_id: &str,
+        pipe: &Value,
+        model_profile: &str,
+        output_size: &str,
+        style_anchor: &str,
+    ) -> Result<Self, String> {
+        let mut target = video_target(model_profile)?;
+        let protocol =
+            film_settings::saved_media_protocol(&target.profile_id, &target.model_id, "video")?;
+        let user = film_settings::saved_model_capability(&target.profile_id, &target.model_id)?;
+        let spec = spec_for(&protocol, &target.model_id, user.as_ref())?;
+        target.dialect = spec.dialect;
+        let preview_setting = episode_setting(episode_id, "", "preview_first");
+        let stills_keep_looks = takes_references(&still_model(episode_id, ""));
+        Ok(Self {
+            target,
+            spec,
+            style: episode_style(episode_id, style_anchor, pipe),
+            bindings: reference_bindings(episode_id)?,
+            workbench: workbench_entities(episode_id)?,
+            size: episode_output_size(episode_id, output_size),
+            preview_first: match preview_setting.as_deref() {
+                Some("on") => true,
+                Some("off") => false,
+                _ => stills_keep_looks,
+            },
+            max_attempts: episode_setting(episode_id, "", "max_take_attempts")
+                .and_then(|value| value.parse().ok())
+                .filter(|value| *value > 0)
+                .unwrap_or(DEFAULT_MAX_TAKE_ATTEMPTS),
+            stills_cannot_keep_looks: preview_setting.is_none() && !stills_keep_looks,
+        })
+    }
+
+    pub fn plan(&self, pipe: &Value, group: &Value) -> (VideoTarget, VideoPlan) {
+        let mut plan = build_plan(PlanInput {
+            pipe,
+            group,
+            spec: &self.spec,
+            model_id: &self.target.model_id,
+            style: self.style.clone(),
+            package_reference_ids: crate::media_runtime::package_reference_ids(pipe, group),
+            bindings: self.bindings.clone(),
+            workbench: self.workbench.clone(),
+            output_size: &self.size,
+            preview_first: self.preview_first,
+            max_attempts: self.max_attempts,
+        });
+        if self.stills_cannot_keep_looks {
+            plan.warnings
+                .push("图片模型不能带参考图生成静帧，本次不要求先审静帧".into());
+        }
+        (self.target.clone(), plan)
+    }
+}
+
 pub fn plan_group(
     episode_id: &str,
     group: &Value,
@@ -133,40 +205,8 @@ pub fn plan_group(
     output_size: &str,
     style_anchor: &str,
 ) -> Result<(VideoTarget, VideoPlan), String> {
-    let mut target = video_target(model_profile)?;
-    let protocol =
-        film_settings::saved_media_protocol(&target.profile_id, &target.model_id, "video")?;
-    let user = film_settings::saved_model_capability(&target.profile_id, &target.model_id)?;
-    let spec = spec_for(&protocol, &target.model_id, user.as_ref())?;
-    target.dialect = spec.dialect;
-    let size = episode_output_size(episode_id, output_size);
-    let preview_setting = episode_setting(episode_id, "", "preview_first");
-    let stills_keep_looks = takes_references(&still_model(episode_id, ""));
-    let mut plan = build_plan(PlanInput {
-        pipe,
-        group,
-        spec: &spec,
-        model_id: &target.model_id,
-        style: episode_style(episode_id, style_anchor, pipe),
-        package_reference_ids: crate::media_runtime::package_reference_ids(group),
-        bindings: reference_bindings(episode_id)?,
-        workbench: workbench_entities(episode_id)?,
-        output_size: &size,
-        preview_first: match preview_setting.as_deref() {
-            Some("on") => true,
-            Some("off") => false,
-            _ => stills_keep_looks,
-        },
-        max_attempts: episode_setting(episode_id, "", "max_take_attempts")
-            .and_then(|value| value.parse().ok())
-            .filter(|value| *value > 0)
-            .unwrap_or(DEFAULT_MAX_TAKE_ATTEMPTS),
-    });
-    if preview_setting.is_none() && !stills_keep_looks {
-        plan.warnings
-            .push("图片模型不能带参考图生成静帧，本次不要求先审静帧".into());
-    }
-    Ok((target, plan))
+    let planner = Planner::new(episode_id, pipe, model_profile, output_size, style_anchor)?;
+    Ok(planner.plan(pipe, group))
 }
 
 /// Every bound reference image of a group, before any model cap.
@@ -176,7 +216,7 @@ pub fn reference_images(
     pipe: &Value,
 ) -> Result<Vec<Reference>, String> {
     let bindings = reference_bindings(episode_id)?;
-    let package_reference_ids = crate::media_runtime::package_reference_ids(group);
+    let package_reference_ids = crate::media_runtime::package_reference_ids(pipe, group);
     let sources = Sources {
         pipe,
         group,
@@ -210,7 +250,7 @@ pub fn plan_still(
     style_anchor: &str,
 ) -> Result<StillRequest, String> {
     let bindings = reference_bindings(episode_id)?;
-    let package_reference_ids = crate::media_runtime::package_reference_ids(group);
+    let package_reference_ids = crate::media_runtime::package_reference_ids(pipe, group);
     Ok(still_request(
         &Sources {
             pipe,

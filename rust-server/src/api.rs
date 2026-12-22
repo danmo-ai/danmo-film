@@ -679,13 +679,8 @@ fn start_previz_job(
 
 pub async fn media_compile(
     Path(episode_id): Path<String>,
-    Json(body): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let output_size = body
-        .get("output_size")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    media_runtime::compile_groups(&episode_id, output_size)
+    media_runtime::compile_groups(&episode_id)
         .map(Json)
         .map_err(|error| fail(StatusCode::CONFLICT, error))
 }
