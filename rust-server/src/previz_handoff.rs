@@ -157,6 +157,7 @@ fn handoff_group(
         "space_id": space_id,
         "spatial": shot.get("spatial").cloned().unwrap_or(Value::Null),
         "spatial_intent": shot.get("spatial_intent").cloned().unwrap_or(Value::Null),
+        "cast": crate::previz_prompt::cast_shades(&shot["spatial"]),
         "spatial_control_level": preview.get("spatial_control_level").cloned().unwrap_or(json!("L0")),
         "editorial_cut_count": 1,
         "duration_sec": duration,

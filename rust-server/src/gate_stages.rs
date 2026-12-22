@@ -594,11 +594,13 @@ fn compile_marks(
             return Err(format!("anchor {anchor_id} is not a character_mark"));
         }
         let side = screen_side(camera, target, &placed.1);
-        out.push(serde_json::json!({
+        let mut compiled = serde_json::json!({
             "character_id": character_id, "anchor_id": anchor_id, "position": placed.1,
             "screen_side": side, "facing": "toward", "gaze_ref": mark.get("gaze_ref").cloned().unwrap_or(Value::Null),
             "hand_props": mark.get("hand_props").cloned().unwrap_or(serde_json::json!([])),
-        }));
+        });
+        crate::mark_pose::pose_mark(&mut compiled, mark, space, marks, camera)?;
+        out.push(compiled);
     }
     Ok(out)
 }
@@ -692,10 +694,7 @@ fn validate_framing(
     }
     let visible = marks
         .iter()
-        .filter(|mark| {
-            mark.get("position")
-                .is_some_and(|position| head_visible(camera, position))
-        })
+        .filter(|mark| head_visible(camera, crate::mark_pose::head_point(mark)))
         .count();
     let full_cast = size == "wide" || size == "extreme_wide";
     if (full_cast && visible != marks.len()) || (!full_cast && visible == 0) {
@@ -707,7 +706,7 @@ fn validate_framing(
     Ok(())
 }
 
-fn head_visible(camera: &Value, position: &Value) -> bool {
+fn head_visible(camera: &Value, head: [f64; 3]) -> bool {
     let origin = camera.get("position").cloned().unwrap_or(Value::Null);
     let target = camera.get("target").cloned().unwrap_or(Value::Null);
     let lens = camera
@@ -746,9 +745,9 @@ fn head_visible(camera: &Value, position: &Value) -> bool {
         right[0] * forward[1] - right[1] * forward[0],
     ];
     let point = [
-        num(position, "x") - num(&origin, "x"),
-        num(position, "y") - num(&origin, "y"),
-        num(position, "z") + 1.75 - num(&origin, "z"),
+        head[0] - num(&origin, "x"),
+        head[1] - num(&origin, "y"),
+        head[2] - num(&origin, "z"),
     ];
     let depth = dot(point, forward);
     if depth <= 0.0 {
@@ -927,13 +926,14 @@ fn check_shot_seams(shots: &[Value], findings: &mut Vec<GateFinding>) {
                 continue;
             };
             let side_changed = before.get("screen_side") != after.get("screen_side")
-                || before.get("facing") != after.get("facing");
+                || before.get("facing") != after.get("facing")
+                || before.get("posture") != after.get("posture");
             let props_changed = before.get("hand_props") != after.get("hand_props");
             let position_changed = previous.pointer("/spatial/space_id")
                 == current.pointer("/spatial/space_id")
                 && before.get("position") != after.get("position");
             if !motivated && (side_changed || props_changed || position_changed) {
-                findings.push(finding(&format!("GATE_direction_seam_{index}_{id}"), "continuity.spatial_handoff", &format!("shot_list[{index}].spatial_intent.entry_marks"), &format!("unmotivated seam mismatch for {id}"), "previous exit and next entry agree on position, screen side, facing and hand props unless the seam is motivated", "needs_llm"));
+                findings.push(finding(&format!("GATE_direction_seam_{index}_{id}"), "continuity.spatial_handoff", &format!("shot_list[{index}].spatial_intent.entry_marks"), &format!("unmotivated seam mismatch for {id}"), "previous exit and next entry agree on position, posture, screen side, facing and hand props unless the seam is motivated", "needs_llm"));
             }
         }
     }

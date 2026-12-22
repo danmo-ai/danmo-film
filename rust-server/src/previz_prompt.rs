@@ -3,12 +3,41 @@
 //! It states the same camera, blocking and seam facts as the video prompt, plus
 //! the geometry a blockout needs. Looks, references, lighting and style are left out.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::video_prompt::{
     blocking_language, camera_language, camera_move_label, character_name, derived_movement,
     package_by_shot, registry_row, shot_by_id, speech_kind, text_field, transition_language,
 };
+
+/// Gray levels that tell the stand-ins apart, in linear light. Colour would risk
+/// leaking into a video that uses the clip as a motion reference.
+const SHADES: [(&str, f64); 4] = [
+    ("白色", 0.85),
+    ("黑色", 0.01),
+    ("浅灰", 0.42),
+    ("深灰", 0.05),
+];
+
+/// One shade per character of a shot, entries first. The renderer reads this list.
+pub fn cast_shades(spatial: &Value) -> Vec<Value> {
+    let mut ids: Vec<String> = Vec::new();
+    for key in ["entry", "exit"] {
+        for mark in rows(spatial, key) {
+            let id = text_field(mark, "character_id");
+            if !id.is_empty() && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids.iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let (label, value) = SHADES[index % SHADES.len()];
+            json!({"character_id": id, "label": label, "value": value})
+        })
+        .collect()
+}
 
 pub fn build(
     pipe: &Value,
@@ -44,7 +73,7 @@ pub fn build(
             "白模预演：{} 秒，一个连续镜头，{size}24 fps，输出 MP4。",
             number(duration)
         ),
-        "只做灰模体块，不做材质、灯光、五官和服装。人物用约 1.75 米高的替身。不切镜，不越轴。"
+        "只做灰模体块，不做材质、灯光、五官和服装。人物用不同明度的替身区分，站高约 1.75 米，正面带朝向标记。不切镜，不越轴。"
             .to_string(),
     ];
 
@@ -137,7 +166,7 @@ fn shot_lines(pipe: &Value, space: &Value, shot: &Value, shot_id: &str) -> Vec<S
         )
     } else {
         format!(
-            "机位：{movement}，从 {} 对准 {}，匀速到 {} 对准 {}，{optics}",
+            "机位：{movement}，从 {} 对准 {}，缓入缓出到 {} 对准 {}，{optics}",
             point(&start["position"]),
             point(&start["target"]),
             point(&end["position"]),
@@ -155,26 +184,43 @@ fn shot_lines(pipe: &Value, space: &Value, shot: &Value, shot_id: &str) -> Vec<S
     if !entry.is_empty() {
         lines.push("人物".into());
     }
-    for mark in &entry {
-        let id = text_field(mark, "character_id");
-        let exit = rows(spatial, "exit")
-            .into_iter()
-            .find(|row| text_field(row, "character_id") == id);
-        let from = point(&mark["position"]);
-        let to = exit.map(|row| point(&row["position"]));
-        let mut facts = vec![match to {
-            Some(to) if to != from => format!("{from} 走到 {to}"),
-            _ => format!("{from}，不走位"),
+    for shade in cast_shades(spatial) {
+        let id = text_field(&shade, "character_id");
+        let find = |key: &str| {
+            rows(spatial, key)
+                .into_iter()
+                .find(|row| text_field(row, "character_id") == id)
+        };
+        let Some(first) = find("entry").or_else(|| find("exit")) else {
+            continue;
+        };
+        let last = find("exit").unwrap_or(first);
+        let (from, to) = (place(first), place(last));
+        let mut facts = vec![if from == to {
+            from
+        } else if point(&first["position"]) == point(&last["position"]) {
+            format!("从{from} 变为{to}")
+        } else if text_field(last, "posture") == "stand" {
+            format!("{from}，走到 {}", point(&last["position"]))
+        } else {
+            format!("{from}，移动后{to}")
         }];
-        let gaze = text_field(mark, "gaze_ref");
-        if !gaze.is_empty() {
-            facts.push(format!("看向{}", gaze_target(pipe, space, &gaze)));
-        }
-        facts.extend(rows(mark, "hand_props").iter().filter_map(|prop| {
+        let gaze = text_field(first, "gaze_ref");
+        facts.push(if gaze.is_empty() {
+            "面向镜头".to_string()
+        } else {
+            format!("看向{}", gaze_target(pipe, space, &gaze))
+        });
+        facts.extend(rows(first, "hand_props").iter().filter_map(|prop| {
             let text = hand_prop(pipe, prop.as_str()?);
             (!text.is_empty()).then_some(text)
         }));
-        lines.push(format!("- {}：{}", name_of(pipe, &id), facts.join("，")));
+        lines.push(format!(
+            "- {}（{}替身）：{}",
+            name_of(pipe, &id),
+            text_field(&shade, "label"),
+            facts.join("，")
+        ));
     }
 
     let actions: Vec<String> = rows(shot, "performance")
@@ -204,6 +250,29 @@ fn shot_lines(pipe: &Value, space: &Value, shot: &Value, shot_id: &str) -> Vec<S
     push(&mut lines, "台词节拍", speech_beats(pipe, shot));
     push(&mut lines, "衔接", transition_language(shot));
     lines
+}
+
+/// Posture, support and position of one mark, e.g. `坐在病床上 (0, 0, 0.55)`.
+fn place(mark: &Value) -> String {
+    let posture = text_field(mark, "posture");
+    let verb = match posture.as_str() {
+        "sit" => "坐",
+        "lie" => "躺",
+        _ => return format!("站在 {}", point(&mark["position"])),
+    };
+    let support = text_field(mark, "support_name");
+    let on = if support.is_empty() {
+        "着".to_string()
+    } else {
+        format!("在{support}上")
+    };
+    let position = &mark["position"];
+    format!(
+        "{verb}{on} ({}, {}, {})",
+        number(axis(position, "x")),
+        number(axis(position, "y")),
+        number(axis(mark, "support_z"))
+    )
 }
 
 /// When each on-screen speaker talks. The blockout needs the beat, not the words.
@@ -236,6 +305,10 @@ fn speech_beats(pipe: &Value, shot: &Value) -> String {
 
 /// A gaze ref names a character or a SceneSpace row. A blockout needs a person or a point.
 fn gaze_target(pipe: &Value, space: &Value, reference: &str) -> String {
+    if reference == "offscreen" {
+        return "画外".to_string();
+    }
+    let reference = reference.strip_prefix("character:").unwrap_or(reference);
     let name = character_name(pipe, reference);
     if !name.is_empty() {
         return name;
@@ -368,7 +441,7 @@ mod tests {
                 "spatial_intent": {
                     "space_id": "sp_ward", "camera_station_id": "cam_far", "camera_end_station_id": end_station,
                     "camera_target_id": "tgt",
-                    "entry_marks": [{"character_id": "chr_zhou", "anchor_id": "mark_bed", "gaze_ref": "mark_door", "hand_props": ["prp_cup:right"]}]
+                    "entry_marks": [{"character_id": "chr_zhou", "anchor_id": "mark_bed", "posture": "sit", "gaze_ref": "mark_door", "hand_props": ["prp_cup:right"]}]
                 },
                 "performance": [{"character_id": "chr_zhou", "action": "抬头看向门口", "emotion": "委屈", "subtext": "等了很久"}],
                 "dialogue_lines": [{"speaker_id": "chr_zhou", "text": "你怎么现在才来？", "start_sec": 1.0, "end_sec": 2.5}],
@@ -389,7 +462,7 @@ mod tests {
             "- 病床 (-0.7, 0.8, 0)  1×2×0.55",
             "机位：固定机位，(0, -4, 1.5) 对准 (-0.6, 0.6, 1.3)，35mm",
             "景别：中景",
-            "- 周敏：(-0.6, 0.6, 0)，不走位，看向门口 (1.5, 2, 0)，右手持保温杯",
+            "- 周敏（白色替身）：坐在病床上 (-0.6, 0.6, 0.55)，看向门口 (1.5, 2, 0)，右手持保温杯",
             "- 周敏：抬头看向门口",
             "台词节拍：周敏 1–2.5 秒开口",
         ] {
@@ -415,7 +488,7 @@ mod tests {
         let text = build(&pipe("cam_near"), &[json!("S001_SH01")], 4.0, "").unwrap();
         assert!(
             text.contains(
-                "机位：缓慢推近，从 (0, -4, 1.5) 对准 (-0.6, 0.6, 1.3)，匀速到 (0, -2.5, 1.5)"
+                "机位：缓慢推近，从 (0, -4, 1.5) 对准 (-0.6, 0.6, 1.3)，缓入缓出到 (0, -2.5, 1.5)"
             ),
             "{text}"
         );
