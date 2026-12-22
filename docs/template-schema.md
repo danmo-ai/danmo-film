@@ -101,6 +101,22 @@ scaffold:
 
 `pov_character_id` 是本场跟随谁的体验（观众站在谁身边），必须是本场在场角色。`dramatic_question` 用一句话写本场悬而未决的问题（例如“她会不会当场揭穿他”）。两者都只能从原文推断，不得新增剧情事实。
 
+### `artifacts/scenes/{{scene_id}}/staging.json`
+
+导演在写镜头之前给每场定的调度卡，由分镜意图回合撰写。`key_light` 会进入该场每个镜头的场景锁定词。
+
+```yaml
+template_id: film.direction.staging
+template_version: t1
+path: artifacts/scenes/{{scene_id}}/staging.json
+scaffold:
+  axis: "{{line_of_action}}"
+  blocking: "{{positions_and_movement}}"
+  key_light: "{{main_light_direction}}"
+  emotional_arc: "{{from->to}}"
+  size_rhythm: "{{how_shot_sizes_build}}"
+```
+
 ### `artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json`
 
 ```yaml

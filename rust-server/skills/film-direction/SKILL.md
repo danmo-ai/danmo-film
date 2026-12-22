@@ -5,6 +5,10 @@ Direct in three separate turns: shot intent, execution, then review. Never rewri
 ## Shot intent turn
 
 - Read `script.txt`, `template_list` and `story_brief`. The brief already carries registry names and looks, beats, dialogue/action occurrences and SceneSpace anchor ids; read individual story files only when a detail is missing.
+- First stage each scene in `artifacts/scenes/<scene_id>/staging.json` (`axis`, `blocking`, `key_light`, `emotional_arc`, `size_rhythm`), then shoot to that plan. `story_brief` returns it and suggests coverage per beat.
+- Keep the camera on one side of the line between two characters unless the crossing is motivated, turn at least 30 degrees or change size between shots of the same subject, and answer a close single with its reverse.
+- Video models render fine hand work, body contact, readable text and handoffs poorly: cut to an insert or a reaction, or let them happen out of frame.
+- For a portrait frame, keep faces and key props in the upper 70% and leave the bottom for subtitles; separate foreground, subject and background.
 - Write all shots of a scene with one `artifacts_write_many` call.
 - Write each shot at `artifacts/scenes/<scene_id>/beats/<beat_id>/shots/<shot_id>/shot.json`. Put a multi-beat shot under its first beat and write all `source_beat_ids`; omit that field for a single-beat shot because its directory supplies it.
 - Cover every assigned beat. One shot is one continuous take and never crosses a scene.

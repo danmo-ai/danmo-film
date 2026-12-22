@@ -103,6 +103,11 @@ pub fn lint_craft(pipeline: &Value, execution: bool) -> CraftReport {
     check_scene_variety(&shots, &mut report);
     check_dialogue_reactions(&shots, &mut report);
     check_camera_angles(&shots, &mut report);
+    check_thirty_degrees(&shots, &mut report);
+    check_line_of_action(&shots, &mut report);
+    check_reverse_pairs(&shots, &mut report);
+    check_generation_risks(&shots, execution, &mut report);
+    check_staging(pipeline, &shots, &mut report);
     if execution {
         check_performance(&shots, &mut report);
     }
@@ -342,6 +347,235 @@ fn check_camera_angles(shots: &[Value], report: &mut CraftReport) {
     }
 }
 
+/// Heading of the camera around its target on the floor plane, in degrees.
+fn heading(shot: &Value) -> Option<f64> {
+    let camera = shot.pointer("/spatial/camera/start/position")?;
+    let target = shot.pointer("/spatial/camera/start/target")?;
+    Some(
+        (coordinate(camera, "y") - coordinate(target, "y"))
+            .atan2(coordinate(camera, "x") - coordinate(target, "x"))
+            .to_degrees(),
+    )
+}
+
+/// A cut on the same subject needs a clear change of angle or of size.
+fn check_thirty_degrees(shots: &[Value], report: &mut CraftReport) {
+    for (index, pair) in shots.windows(2).enumerate() {
+        let (previous, next) = (&pair[0], &pair[1]);
+        if !same_space_cut(previous, next)
+            || cast(previous) != cast(next)
+            || size(previous) != size(next)
+            || station(previous) == station(next)
+        {
+            continue;
+        }
+        let (Some(before), Some(after)) = (heading(previous), heading(next)) else {
+            continue;
+        };
+        let turn = (before - after).rem_euclid(360.0);
+        let turn = turn.min(360.0 - turn);
+        report.checks += 1;
+        if turn < 30.0 {
+            report.push(
+                "craft.thirty_degrees",
+                &format!("shot_list[{}]", index + 1),
+                format!(
+                    "{} moves the camera only {turn:.0} degrees on the same subject at the same size",
+                    text(next, "shot_id")
+                ),
+                "move at least 30 degrees or change the shot size".into(),
+            );
+        }
+    }
+}
+
+fn same_space_cut(previous: &Value, next: &Value) -> bool {
+    let space = |shot: &Value| {
+        shot.pointer("/spatial/space_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    text(previous, "scene_id") == text(next, "scene_id")
+        && !space(previous).is_empty()
+        && space(previous) == space(next)
+}
+
+fn marks(shot: &Value) -> BTreeMap<String, (f64, f64)> {
+    shot.pointer("/spatial/entry")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|mark| {
+            let at = mark.get("position")?;
+            Some((
+                text(mark, "character_id"),
+                (coordinate(at, "x"), coordinate(at, "y")),
+            ))
+        })
+        .collect()
+}
+
+/// Which side of the line between two characters the camera stands on.
+fn side_of_line(shot: &Value, from: (f64, f64), to: (f64, f64)) -> Option<bool> {
+    let camera = shot.pointer("/spatial/camera/start/position")?;
+    let cross = (to.0 - from.0) * (coordinate(camera, "y") - from.1)
+        - (to.1 - from.1) * (coordinate(camera, "x") - from.0);
+    (cross.abs() > 0.15).then_some(cross > 0.0)
+}
+
+/// Keeping the camera on one side of two characters is what keeps their
+/// screen order and eyelines matched across a cut.
+fn check_line_of_action(shots: &[Value], report: &mut CraftReport) {
+    for (index, pair) in shots.windows(2).enumerate() {
+        let (previous, next) = (&pair[0], &pair[1]);
+        let motivated = next
+            .pointer("/transition_in/motivation")
+            .and_then(Value::as_str)
+            .is_some_and(|reason| !reason.trim().is_empty());
+        if motivated || !same_space_cut(previous, next) {
+            continue;
+        }
+        let mut places = marks(previous);
+        places.extend(marks(next));
+        let on_screen: Vec<String> = cast(previous).union(&cast(next)).cloned().collect();
+        let [first, second] = on_screen.as_slice() else {
+            continue;
+        };
+        let (Some(from), Some(to)) = (places.get(first), places.get(second)) else {
+            continue;
+        };
+        let (Some(before), Some(after)) = (
+            side_of_line(previous, *from, *to),
+            side_of_line(next, *from, *to),
+        ) else {
+            continue;
+        };
+        report.checks += 1;
+        if before != after {
+            report.push(
+                "craft.line_of_action",
+                &format!("shot_list[{}]", index + 1),
+                format!(
+                    "{} crosses the line between {first} and {second}, so eyelines and screen order flip",
+                    text(next, "shot_id")
+                ),
+                "take a station on the same side of the line, or write the motivation for crossing".into(),
+            );
+        }
+    }
+}
+
+/// Shot/reverse: if one side of a conversation gets a close single, so should
+/// the other.
+fn check_reverse_pairs(shots: &[Value], report: &mut CraftReport) {
+    let mut scenes: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
+    for shot in shots {
+        let entry = scenes.entry(text(shot, "scene_id")).or_default();
+        entry.0.extend(speakers(shot));
+        if TIGHT_SIZES.contains(&size(shot)) && cast(shot).len() == 1 {
+            entry.1.extend(cast(shot));
+        }
+    }
+    for (scene, (speaking, singles)) in scenes {
+        if speaking.len() != 2 || speaking.is_disjoint(&singles) {
+            continue;
+        }
+        report.checks += 1;
+        if !speaking.is_subset(&singles) {
+            report.push(
+                "craft.reverse_pair",
+                &format!("scene {scene}"),
+                format!("scene {scene} closes in on only one side of the conversation"),
+                "answer the single with a matching reverse on the other character".into(),
+            );
+        }
+    }
+}
+
+/// Actions current video models render badly, with the minimum cast that makes
+/// them risky.
+const GENERATION_RISKS: &[(&str, usize, &[&str])] = &[
+    (
+        "fine hand work",
+        0,
+        &["手指", "系扣", "解扣", "打字", "写字", "穿针", "数钱", "按键"],
+    ),
+    (
+        "body contact between people",
+        2,
+        &["拥抱", "扭打", "厮打", "握手", "搀扶", "推搡", "亲吻", "抱起", "背起"],
+    ),
+    (
+        "readable on-screen text",
+        0,
+        &["屏幕上写", "字条上", "短信", "招牌上", "写着", "字样"],
+    ),
+    (
+        "a hand-to-hand handoff",
+        0,
+        &["递给", "交给", "接过", "塞给"],
+    ),
+];
+
+fn check_generation_risks(shots: &[Value], execution: bool, report: &mut CraftReport) {
+    for (index, shot) in shots.iter().enumerate() {
+        if matches!(size(shot), "insert" | "empty") {
+            continue;
+        }
+        let mut staged = text(shot, "excerpt");
+        if execution {
+            staged = text(shot, "video_prompt");
+            for row in shot
+                .get("performance")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                staged.push_str(&text(row, "action"));
+            }
+        }
+        if staged.is_empty() {
+            continue;
+        }
+        report.checks += 1;
+        let risk = GENERATION_RISKS.iter().find_map(|(name, people, words)| {
+            let word = words.iter().find(|word| staged.contains(*word))?;
+            (cast(shot).len() >= *people).then_some((*name, *word))
+        });
+        if let Some((name, word)) = risk {
+            report.push(
+                "craft.generation_risk",
+                &format!("shot_list[{index}]"),
+                format!(
+                    "{} stages {name} ({word}), which video models render poorly",
+                    text(shot, "shot_id")
+                ),
+                "cut to an insert or a reaction, or let it happen out of frame".into(),
+            );
+        }
+    }
+}
+
+fn check_staging(pipeline: &Value, shots: &[Value], report: &mut CraftReport) {
+    let scenes: BTreeSet<String> = shots.iter().map(|shot| text(shot, "scene_id")).collect();
+    for scene in scenes {
+        report.checks += 1;
+        let planned = pipeline
+            .pointer(&format!("/scene_artifacts/{scene}/staging/blocking"))
+            .and_then(Value::as_str)
+            .is_some_and(|plan| !plan.trim().is_empty());
+        if !planned {
+            report.push(
+                "craft.staging",
+                &format!("scene {scene}"),
+                format!("scene {scene} has no staging plan"),
+                "write staging.json: line of action, blocking, key light, emotional arc, size rhythm".into(),
+            );
+        }
+    }
+}
+
 fn check_performance(shots: &[Value], report: &mut CraftReport) {
     for (index, shot) in shots.iter().enumerate() {
         if cast(shot).is_empty()
@@ -484,10 +718,80 @@ mod tests {
         })
     }
 
+    fn placed(mut shot: Value, camera: (f64, f64), marks: &[(&str, f64, f64)]) -> Value {
+        shot["spatial"] = json!({
+            "space_id": "sp",
+            "camera": {"start": {
+                "position": {"x": camera.0, "y": camera.1, "z": 1.5},
+                "target": {"x": 0.0, "y": 0.0, "z": 1.5}
+            }},
+            "entry": marks.iter().map(|(id, x, y)| json!({"character_id": id, "position": {"x": x, "y": y}})).collect::<Vec<_>>(),
+        });
+        shot
+    }
+
+    fn rules(shots: Vec<Value>) -> BTreeSet<String> {
+        lint_craft(&pipeline(shots), false)
+            .findings
+            .into_iter()
+            .map(|finding| finding.rule)
+            .collect()
+    }
+
+    #[test]
+    fn cuts_keep_the_line_of_action_and_turn_at_least_30_degrees() {
+        let pair = [("lin", -1.0, 0.0), ("chen", 1.0, 0.0)];
+        let first = placed(
+            shot("SH1", "S1", "close", "cam_a", &["lin"], &["b1"]),
+            (1.0, -3.0),
+            &pair,
+        );
+        let across = placed(
+            shot("SH2", "S1", "close", "cam_b", &["chen"], &["b1"]),
+            (-1.0, 3.0),
+            &pair,
+        );
+        assert!(rules(vec![first.clone(), across]).contains("craft.line_of_action"));
+        let same_side = placed(
+            shot("SH2", "S1", "close", "cam_b", &["chen"], &["b1"]),
+            (-1.0, -3.0),
+            &pair,
+        );
+        assert!(!rules(vec![first.clone(), same_side]).contains("craft.line_of_action"));
+        let nudged = placed(
+            shot("SH2", "S1", "close", "cam_b", &["lin"], &["b1"]),
+            (1.4, -3.0),
+            &pair,
+        );
+        assert!(rules(vec![first, nudged]).contains("craft.thirty_degrees"));
+    }
+
+    #[test]
+    fn one_sided_singles_and_risky_actions_are_noted() {
+        let mut first = shot("SH1", "S1", "close", "cam_a", &["lin"], &["b1"]);
+        first["dialogue_lines"] = json!([{"speaker_id": "lin"}]);
+        first["excerpt"] = json!("他把信递给她。");
+        let mut second = shot("SH2", "S1", "wide", "cam_b", &["lin", "chen"], &["b2"]);
+        second["dialogue_lines"] = json!([{"speaker_id": "chen"}]);
+        second["excerpt"] = json!("两人拥抱。");
+        let found = lint_craft(&pipeline(vec![first, second]), false);
+        let risks = found
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "craft.generation_risk")
+            .count();
+        assert_eq!(risks, 2);
+        assert!(found
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "craft.reverse_pair"));
+        assert!(found.findings.iter().all(|finding| !finding.blocking));
+    }
+
     fn pipeline(shots: Vec<Value>) -> Value {
         json!({
             "story_map": {"director_profile_id": "default"},
-            "scene_artifacts": {"S1": {"analysis": {"beats": [
+            "scene_artifacts": {"S1": {"staging": {"blocking": "两人对坐"}, "analysis": {"beats": [
                 {"beat_id": "b1", "beat_type": "setup"},
                 {"beat_id": "b2", "beat_type": "reveal"}
             ]}}},

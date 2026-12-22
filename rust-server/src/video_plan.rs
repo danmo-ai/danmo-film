@@ -497,6 +497,7 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         style: &input.style,
         references: &images,
         generate_audio,
+        portrait: parse_size(input.output_size).is_some_and(|(width, height)| height > width),
     });
     if compiled.prompt.is_empty() {
         blockers.push("镜头组没有可用的提示词".into());

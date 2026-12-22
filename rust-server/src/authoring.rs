@@ -171,7 +171,7 @@ pub(crate) fn direction_intent_goal_scoped(
     profile: &str,
 ) -> String {
     format!(
-        "Author direction shot intent for episode {episode_id}. The story gate has passed. Read script.txt and call story_brief for the locked story, registry names/looks and SceneSpace anchors; read individual story files only when the brief lacks a detail. Use template_list. Write one shot file per shot at artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.json. Cover every assigned beat exactly through source_beat_ids; one shot is one continuous camera take and cannot cross a scene. Own shot structure, shot_size, camera_angle and camera_move chosen from each beat's objective/subtext/value_shift, positive duration, verbatim dialogue_lines, cast_bindings, prop_ids, spatial_intent and transition_in. Every story dialogue occurrence is spoken in exactly one shot. These fields lock after this turn, so the duration budget, pacing and dialogue coverage must pass here. Give each shot enough seconds to speak its lines. Shoot every close-up, camera move, angle and flashback the script itself asks for. Select existing SceneSpace anchors and write entry/exit marks for every visible cast member. Do not write start_visual, end_visual, video_prompt, audio_prompt or negative_prompt in this pass. Director profile: {}. Target duration: {target}s; fit the episode within 80%-110% and at most ceil(target/2) shots, with a hook within 3s and hook/turn at least every 30s. Pacing is computed from the source story beats' beat_type, not shot_function; the opening shot must bind a hook/turn story beat. Run compile_spatial, then gate_direction with phase=intent and repair all blockers. Do not rewrite story canon. Do not approve.{}",
+        "Author direction shot intent for episode {episode_id}. The story gate has passed. Read script.txt and call story_brief for the locked story, registry names/looks and SceneSpace anchors; read individual story files only when the brief lacks a detail. Use template_list. Write one shot file per shot at artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.json. Cover every assigned beat exactly through source_beat_ids; one shot is one continuous camera take and cannot cross a scene. Own shot structure, shot_size, camera_angle and camera_move chosen from each beat's objective/subtext/value_shift, positive duration, verbatim dialogue_lines, cast_bindings, prop_ids, spatial_intent and transition_in. Every story dialogue occurrence is spoken in exactly one shot. These fields lock after this turn, so the duration budget, pacing and dialogue coverage must pass here. Before writing shots, write artifacts/scenes/{{scene_id}}/staging.json for each assigned scene ({{axis, blocking, key_light, emotional_arc, size_rhythm}}: the line of action, who stands and moves where, the main light's direction, how the feeling turns, and how shot sizes build) and shoot to it; story_brief suggests coverage per beat. Give each shot enough seconds to speak its lines. Shoot every close-up, camera move, angle and flashback the script itself asks for. Select existing SceneSpace anchors and write entry/exit marks for every visible cast member. Do not write start_visual, end_visual, video_prompt, audio_prompt or negative_prompt in this pass. Director profile: {}. Target duration: {target}s; fit the episode within 80%-110% and at most ceil(target/2) shots, with a hook within 3s and hook/turn at least every 30s. Pacing is computed from the source story beats' beat_type, not shot_function; the opening shot must bind a hook/turn story beat. Run compile_spatial, then gate_direction with phase=intent and repair all blockers. Do not rewrite story canon. Do not approve.{}",
         crate::catalogs::director_profile_prompt(profile),
         scope_rule(scene_ids, "direction")
     )
@@ -222,6 +222,13 @@ async fn author_episode(
         .and_then(Value::as_str)
         .unwrap_or("default")
         .to_string();
+    // A reused workspace must not hand a rewritten scene its previous story.
+    for scene_id in &prepared.story_scene_ids {
+        let stale = workspace.join("artifacts/scenes").join(scene_id);
+        if stale.exists() {
+            std::fs::remove_dir_all(&stale).map_err(|error| error.to_string())?;
+        }
+    }
     crate::artifacts::write_workspace(&workspace, &prepared.pipeline)?;
     story_context::write_workspace_catalog(&workspace, episode_id, &prepared.catalog)?;
 

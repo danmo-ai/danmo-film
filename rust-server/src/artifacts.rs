@@ -89,6 +89,15 @@ const ANALYSIS_KEYS: &[&str] = &[
     "open_questions",
 ];
 
+/// The director's per-scene plan, written before the shots.
+const STAGING_KEYS: &[&str] = &[
+    "axis",
+    "blocking",
+    "key_light",
+    "emotional_arc",
+    "size_rhythm",
+];
+
 const BEAT_KEYS: &[&str] = &[
     "beat_id",
     "beat_type",
@@ -580,6 +589,12 @@ fn assemble_into(root: &Path, entity_root: &Path, pipeline: &mut Value) -> Resul
                 rows.push(beat);
             }
         }
+        for (scene_id, staging) in tree.staging {
+            let entry = scenes.entry(scene_id.clone()).or_insert_with(
+                || json!({"scene_id": scene_id, "breakdown": {}, "analysis": {"beats": []}}),
+            );
+            entry["staging"] = staging;
+        }
         for artifact in scenes.values_mut() {
             if let Some(rows) = artifact
                 .pointer_mut("/analysis/beats")
@@ -636,6 +651,7 @@ fn assemble_into(root: &Path, entity_root: &Path, pipeline: &mut Value) -> Resul
 struct SceneTree {
     breakdowns: Vec<(String, Value)>,
     analyses: Vec<(String, Value)>,
+    staging: Vec<(String, Value)>,
     beats: Vec<(String, Value)>,
     spaces: Vec<Value>,
     shots: Vec<Value>,
@@ -660,6 +676,12 @@ fn write_scene_tree(
                     &scene_dir.join("breakdown.json"),
                     &breakdown_document(breakdown),
                 )?;
+            }
+            let staging_path = scene_dir.join("staging.json");
+            if let Some(staging) = artifact.get("staging") {
+                write_json(&staging_path, &keep_object(staging, STAGING_KEYS))?;
+            } else if staging_path.exists() {
+                fs::remove_file(&staging_path).map_err(|error| error.to_string())?;
             }
             let mut beat_ids = Vec::new();
             if let Some(analysis) = artifact.get("analysis") {
@@ -849,6 +871,7 @@ fn read_scene_tree(root: &Path) -> Result<SceneTree, String> {
     let mut tree = SceneTree {
         breakdowns: Vec::new(),
         analyses: Vec::new(),
+        staging: Vec::new(),
         beats: Vec::new(),
         spaces: Vec::new(),
         shots: Vec::new(),
@@ -875,6 +898,11 @@ fn read_scene_tree(root: &Path) -> Result<SceneTree, String> {
         if analysis_path.exists() {
             tree.analyses
                 .push((scene_id.clone(), unwrap_body(read_json(&analysis_path)?)));
+        }
+        let staging_path = scene_dir.join("staging.json");
+        if staging_path.exists() {
+            tree.staging
+                .push((scene_id.clone(), unwrap_body(read_json(&staging_path)?)));
         }
         let space_path = scene_dir.join("space.json");
         if space_path.exists() {

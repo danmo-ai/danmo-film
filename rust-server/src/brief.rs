@@ -131,7 +131,24 @@ pub fn story_brief(pipeline: &Value) -> Value {
             let space = spaces
                 .iter()
                 .find(|row| text(row, "space_id") == space_id && !space_id.is_empty());
+            let prop_names = rows(&registry, "props")
+                .iter()
+                .map(|row| text(row, "name"))
+                .filter(|name| !name.is_empty())
+                .collect::<Vec<_>>();
+            let occurrence_text = |beat: &Value| {
+                let ids = rows(beat, "occurrence_ids");
+                ["dialogue_occurrences", "action_occurrences"]
+                    .iter()
+                    .flat_map(|key| rows(&breakdown, key))
+                    .filter(|row| ids.iter().any(|id| id.as_str() == Some(&text(row, "occurrence_id"))))
+                    .map(|row| text(row, "text"))
+                    .collect::<String>()
+            };
             let mut scene = Map::new();
+            if let Some(staging) = artifact.get("staging") {
+                scene.insert("staging".into(), staging.clone());
+            }
             scene.insert("scene_id".into(), json!(scene_id));
             scene.insert("heading".into(), json!(text(index, "heading")));
             scene.insert("lines".into(), lines(index));
@@ -171,6 +188,17 @@ pub fn story_brief(pipeline: &Value) -> Value {
                             beat.get("occurrence_ids").cloned().unwrap_or(json!([])),
                         );
                         row.insert("lines".into(), lines(beat));
+                        let coverage = coverage_hint(&text(beat, "beat_type"), &{
+                            let source = occurrence_text(beat);
+                            prop_names
+                                .iter()
+                                .filter(|name| source.contains(name.as_str()))
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        });
+                        if !coverage.is_empty() {
+                            row.insert("coverage".into(), json!(coverage));
+                        }
                         Value::Object(row)
                     })
                     .collect::<Vec<_>>()),
@@ -250,6 +278,26 @@ pub fn story_brief(pipeline: &Value) -> Value {
         "scenes": scenes,
         "shots": shots,
     })
+}
+
+/// Coverage a director would reach for first; the model may choose otherwise.
+fn coverage_hint(beat_type: &str, props: &[String]) -> String {
+    let mut hints = vec![match beat_type {
+        "setup" => "wide or empty view that places everyone before any close-up",
+        "hook" => "open close or on an insert and push_in",
+        "turn" => "establish the two sides, then shot/reverse and hold on the listener's reaction",
+        "reveal" => "show the reaction before the information, or reverse that order only with a reason",
+        "reaction" => "medium_close or close on the listener, static or a slow push_in",
+        "action" => "wide or track that keeps geography, cut on the action",
+        "resolution" => "step back with a wider size or pull_out",
+        _ => "",
+    }
+    .to_string()];
+    if !props.is_empty() {
+        hints.push(format!("insert on {}", props.join(", ")));
+    }
+    hints.retain(|hint| !hint.is_empty());
+    hints.join("; ")
 }
 
 fn rows<'a>(value: &'a Value, key: &str) -> &'a [Value] {

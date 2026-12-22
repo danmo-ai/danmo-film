@@ -353,6 +353,7 @@ fn preview_one(
                 style: style_anchor,
                 references: &[],
                 generate_audio: true,
+                portrait: false,
             })
             .prompt;
             (false, false, error, Value::Null)

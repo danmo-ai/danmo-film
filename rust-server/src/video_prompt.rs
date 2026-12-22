@@ -157,6 +157,8 @@ pub struct CompileInput<'a> {
     pub style: &'a str,
     pub references: &'a [Reference],
     pub generate_audio: bool,
+    /// Taller than wide: faces must stay clear of the subtitle band.
+    pub portrait: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -200,6 +202,11 @@ pub fn compile(input: &CompileInput) -> CompiledPrompt {
     locks.extend(prop_locks(pipe, input.workbench, &shots));
     if !locks.is_empty() {
         sections.push(locks.join("\n"));
+    }
+    if input.portrait {
+        sections.push(
+            "竖屏构图：人脸和关键道具放在画面上部约七成，底部留给字幕，用前中后景分层。".into(),
+        );
     }
     sections.push(body);
     if !input.generate_audio && shots.iter().any(|shot| has_on_camera_line(shot)) {
@@ -309,6 +316,14 @@ fn scene_locks(pipe: &Value, workbench: &Value, shots: &[&Value], style: &str) -
             ("地点", location.text("name")),
             ("时间", scene_fact("story_time")),
             ("天气", scene_fact("weather")),
+            (
+                "主光",
+                pipe.pointer(&format!("/scene_artifacts/{scene_id}/staging/key_light"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+            ),
             ("光线", light),
             ("环境", look.text("body")),
             ("陈设", scene_fact("set_dressing")),
@@ -964,6 +979,7 @@ mod tests {
             style: "写实刑侦",
             references: &refs,
             generate_audio,
+            portrait: false,
         })
     }
 
@@ -1086,10 +1102,12 @@ mod tests {
             style: "",
             references: &[],
             generate_audio: true,
+            portrait: true,
         })
         .prompt;
         assert!(out.contains("角色锁定：刘明（值班制服）——圆脸；灰色便装夹克；妆容：淡妆"));
         assert!(!out.contains("藏蓝制服"));
+        assert!(out.contains("竖屏构图"));
         assert!(out.contains("光线 红色应急灯，压抑安静"));
     }
 
