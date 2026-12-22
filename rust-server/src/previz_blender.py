@@ -272,6 +272,7 @@ def place_cast(spatial, shades, frames):
     for cast in shades:
         character_id = cast.get("character_id")
         shade = float(cast.get("value", 0.85))
+        head_shade = float(cast.get("head_value", shade))
         start = entry.get(character_id) or exit_rows.get(character_id)
         if start is None:
             continue
@@ -283,9 +284,9 @@ def place_cast(spatial, shades, frames):
             "leg_l": primitive("box", character_id + "_leg_l", root, shade),
             "leg_r": primitive("box", character_id + "_leg_r", root, shade),
             "body": primitive("cylinder", character_id + "_body", root, shade),
-            "head": primitive("sphere", character_id + "_head", root, shade),
-            # The marker contrasts with its own stand-in so facing stays readable.
-            "nose": primitive("box", character_id + "_nose", root, 0.02 if shade > 0.2 else 0.85),
+            "head": primitive("sphere", character_id + "_head", root, head_shade),
+            # The marker contrasts with its own head so facing stays readable.
+            "nose": primitive("box", character_id + "_nose", root, 0.02 if head_shade > 0.2 else 0.85),
         }
         props = [
             (hand_side(raw), primitive("box", f"{character_id}_prop_{index}", root, PROP))

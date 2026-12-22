@@ -12,13 +12,16 @@ use crate::video_prompt::{
     package_by_shot, registry_row, shot_by_id, speech_kind, text_field, transition_language,
 };
 
-/// Gray levels that tell the stand-ins apart, in linear light. Colour would risk
-/// leaking into a video that uses the clip as a motion reference.
-const SHADES: [(&str, f64); 4] = [
-    ("白色", 0.85),
-    ("黑色", 0.01),
-    ("浅灰", 0.42),
-    ("深灰", 0.05),
+/// Body and head gray levels that tell the stand-ins apart, in linear light.
+/// Colour would risk leaking into a video that uses the clip as a motion
+/// reference, and more than four plain grays stop being distinct.
+const SHADES: [(&str, f64, f64); 6] = [
+    ("白色", 0.85, 0.85),
+    ("黑色", 0.004, 0.004),
+    ("浅灰", 0.42, 0.42),
+    ("深灰", 0.07, 0.07),
+    ("白身黑头", 0.85, 0.004),
+    ("黑身白头", 0.004, 0.85),
 ];
 
 fn cast_ids(spatial: &Value) -> Vec<String> {
@@ -71,8 +74,8 @@ pub fn cast_shades(pipe: &Value, spatial: &Value) -> Vec<Value> {
         .enumerate()
         .map(|(order, id)| {
             let index = shades.get(id).copied().unwrap_or(order);
-            let (label, value) = SHADES[index % SHADES.len()];
-            json!({"character_id": id, "label": label, "value": value})
+            let (label, value, head) = SHADES[index % SHADES.len()];
+            json!({"character_id": id, "label": label, "value": value, "head_value": head})
         })
         .collect()
 }
@@ -541,6 +544,17 @@ mod tests {
         assert_eq!(shade(0), shade(1));
         assert_eq!(shade(0)["a"], shade(3)["a"]);
         assert_ne!(shade(3)["a"], shade(3)["c"]);
+    }
+
+    #[test]
+    fn six_characters_sharing_a_frame_all_look_different() {
+        let marks = ["a", "b", "c", "d", "e", "f"].map(|id| json!({"character_id": id}));
+        let pipe = json!({"shot_list": [{"spatial": {"entry": marks}}]});
+        let looks = cast_shades(&pipe, &pipe["shot_list"][0]["spatial"])
+            .iter()
+            .map(|row| (row["value"].to_string(), row["head_value"].to_string()))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(looks.len(), 6);
     }
 
     #[test]
