@@ -177,10 +177,15 @@ pub fn media_candidates(episode_id: &str) -> Result<Value, String> {
                 if selected {
                     accepted = take_id.to_string();
                 }
-                let duration = assets::get(asset_id)
-                    .ok()
-                    .flatten()
-                    .and_then(|asset| asset.metadata.get("duration_sec").and_then(Value::as_f64))
+                let duration = take
+                    .pointer("/state/duration_sec")
+                    .and_then(Value::as_f64)
+                    .filter(|seconds| *seconds > 0.0)
+                    .or_else(|| {
+                        assets::get(asset_id).ok().flatten().and_then(|asset| {
+                            asset.metadata.get("duration_sec").and_then(Value::as_f64)
+                        })
+                    })
                     .unwrap_or_else(|| {
                         group
                             .pointer("/state/duration_sec")
