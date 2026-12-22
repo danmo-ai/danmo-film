@@ -57,10 +57,12 @@ const groupStatusLabel = computed(() => {
   switch (groupStatus.value) {
     case 'accepted':
       return zh ? '已验收' : 'Accepted';
+    case 'review':
     case 'media_ready':
       return zh ? '待验收' : 'Review';
     case 'generating':
       return zh ? '生成中' : 'Generating';
+    case 'stale':
     case 'needs_revision':
       return zh ? '需重生成' : 'Needs revision';
     case 'pending_control_input':
@@ -154,6 +156,7 @@ const groupTitle = computed(() => {
   color: var(--dq-success);
 }
 
+.lv-beat-group__status[data-status='review'],
 .lv-beat-group__status[data-status='media_ready'],
 .lv-beat-group__status[data-status='pending_control_input'] {
   background: color-mix(in srgb, var(--dq-warning) 12%, transparent);
@@ -165,6 +168,7 @@ const groupTitle = computed(() => {
   color: var(--dq-accent);
 }
 
+.lv-beat-group__status[data-status='stale'],
 .lv-beat-group__status[data-status='needs_revision'] {
   background: color-mix(in srgb, var(--dq-danger) 10%, transparent);
   color: var(--dq-danger);

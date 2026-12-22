@@ -193,6 +193,7 @@ pub fn media_candidates(episode_id: &str) -> Result<Value, String> {
                             .unwrap_or(0.0)
                     });
                 takes.push(json!({
+                    "checks": take.pointer("/state/checks").cloned().unwrap_or(json!([])),
                     "take_id": take_id,
                     "asset_id": asset_id,
                     "asset_ref": asset_id,
@@ -375,6 +376,7 @@ pub fn accept_take(episode_id: &str, group_id: &str, take_id: &str) -> Result<Va
     group["status"] = json!("accepted");
     write_record(episode_id, &take)?;
     write_record(episode_id, &group)?;
+    crate::takes::relay_tail(episode_id, group_id, take_id)?;
     media_candidates(episode_id)
 }
 

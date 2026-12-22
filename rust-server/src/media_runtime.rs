@@ -249,6 +249,7 @@ fn ensure_groups(episode_id: &str) -> Result<(), String> {
         .and_then(Value::as_str)
         .unwrap_or("");
     let production_id = format!("prod_{episode_id}");
+    let mut previous = String::new();
     for shot in shots {
         let shot_id = shot.get("shot_id").and_then(Value::as_str).unwrap_or("");
         if shot_id.is_empty() {
@@ -260,7 +261,13 @@ fn ensure_groups(episode_id: &str) -> Result<(), String> {
             .get("duration_sec")
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
-        let record = json!({
+        let continues = matches!(
+            shot.pointer("/transition_in/continuity")
+                .and_then(Value::as_str),
+            Some("pixel_frame" | "pixel_video")
+        );
+        let upstream = std::mem::replace(&mut previous, group_id.clone());
+        let mut record = json!({
             "kind": "shot_group",
             "id": record_id,
             "series_id": series_id,
@@ -279,6 +286,17 @@ fn ensure_groups(episode_id: &str) -> Result<(), String> {
             "created_at": now_stamp(),
             "updated_at": now_stamp(),
         });
+        // A still survives recompiling; it needs a new review.
+        if let Some(superseded) = find_record("shot_group", &record_id)? {
+            for key in ["still_asset_ref", "still_input_hash"] {
+                if let Some(value) = superseded.pointer(&format!("/state/{key}")) {
+                    record["state"][key] = value.clone();
+                }
+            }
+        }
+        if continues && !upstream.is_empty() {
+            record["state"]["depends_on_group_id"] = json!(upstream);
+        }
         write_record(episode_id, &record)?;
     }
     Ok(())
@@ -319,10 +337,16 @@ fn preview_one(
     );
     let scene_prompt;
     let mut references = Vec::new();
+    let mut attempts = Value::Null;
+    let mut max_attempts = Value::Null;
+    let mut still_stale = false;
     let (generate_audio, needs_audio_track, pending_reason, output) = match planned {
         Ok((target, plan)) => {
             warnings.extend(plan.warnings.iter().map(|warning| json!(warning)));
             let request = plan.request;
+            attempts = json!(plan.attempts);
+            max_attempts = json!(plan.max_attempts);
+            still_stale = plan.still_stale;
             scene_prompt = request.prompt.clone();
             references = plan
                 .references
@@ -341,6 +365,7 @@ fn preview_one(
                     "resolution": request.resolution,
                     "aspect_ratio": request.aspect_ratio,
                     "reference_asset_ids": request.reference_image_urls,
+                    "first_frame_asset_id": request.first_frame_image,
                 }),
             )
         }
@@ -354,6 +379,7 @@ fn preview_one(
                 references: &[],
                 generate_audio: true,
                 portrait: false,
+                first_frame: false,
             })
             .prompt;
             (false, false, error, Value::Null)
@@ -374,6 +400,11 @@ fn preview_one(
         "needs_audio_track": needs_audio_track,
         "pending_reason": pending_reason,
         "request": output,
+        "still_asset_ref": record.pointer("/state/still_asset_ref").cloned(),
+        "still_approved": record.pointer("/state/still_approved").cloned().unwrap_or(json!(false)),
+        "still_stale": still_stale,
+        "attempts": attempts,
+        "max_attempts": max_attempts,
         "shot_specs": shot_specs,
         "shots": shots,
         "packages": packages,

@@ -222,6 +222,28 @@
             @update:model-value="$emit('update:speechCharsPerSec', String($event ?? ''))"
           />
         </DqPrefRow>
+        <DqPrefRow :label="$tt('video.longVideoPreviewFirst')">
+          <DqSelect
+            size="sm"
+            class="lv-settings-group__control"
+            :model-value="previewFirst || 'auto'"
+            @update:model-value="$emit('update:previewFirst', $event === 'auto' ? '' : String($event))"
+          >
+            <DqOption value="auto" :label="$tt('video.longVideoPreviewFirstAuto')" />
+            <DqOption value="on" :label="$tt('video.longVideoPreviewFirstOn')" />
+            <DqOption value="off" :label="$tt('video.longVideoPreviewFirstOff')" />
+          </DqSelect>
+        </DqPrefRow>
+        <DqPrefRow :label="$tt('video.longVideoMaxTakeAttempts')">
+          <DqInput
+            type="number"
+            size="sm"
+            class="lv-settings-group__control"
+            :model-value="String(maxTakeAttempts ?? '')"
+            placeholder="3"
+            @update:model-value="$emit('update:maxTakeAttempts', String($event ?? ''))"
+          />
+        </DqPrefRow>
         <DqPrefRow :label="$tt('video.longVideoOutputSize')">
           <DqSelect
             :id="ids.size"
@@ -311,6 +333,8 @@ const props = withDefaults(
     scriptParseLlmModel?: string;
     scriptParseLlmModelOptions?: Array<{ value: string; label: string }>;
     speechCharsPerSec?: string | number;
+  previewFirst?: string;
+  maxTakeAttempts?: string | number;
     /** Shared read-only previz world bound to the series. */
     worldId?: string;
     worldOptions?: Array<{ value: string; label: string }>;
@@ -345,6 +369,8 @@ defineEmits<{
   (e: 'update:audioModel', value: string): void;
   (e: 'update:scriptParseLlmModel', value: string): void;
   (e: 'update:speechCharsPerSec', value: string): void;
+  (e: 'update:previewFirst', value: string): void;
+  (e: 'update:maxTakeAttempts', value: string): void;
   (e: 'update:worldId', value: string): void;
   (e: 'open-episode-settings'): void;
 }>();

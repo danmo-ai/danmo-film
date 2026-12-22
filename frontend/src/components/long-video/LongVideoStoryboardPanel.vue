@@ -14,6 +14,11 @@
         @retry-failed="$emit('retry-failed')"
         @generate-all-segments="$emit('generate-all-segments')"
         @compile-groups="$emit('compile-groups')"
+        :group-previews="groupPreviews"
+        :still-busy="stillBusy"
+        @generate-stills="$emit('generate-stills')"
+        @approve-stills="$emit('approve-stills')"
+        @render-animatic="$emit('render-animatic')"
       />
     </div>
 
@@ -66,6 +71,9 @@
           @generate-group="$emit('generate-group', $event)"
           @update-audio-mode="$emit('update-audio-mode', $event)"
           @shot-saved="$emit('shot-saved')"
+          :still-busy="stillBusy"
+          @generate-still="$emit('generate-still', $event)"
+          @approve-still="(groupId: string, approved: boolean) => $emit('approve-still', groupId, approved)"
         />
         <div v-else class="lv-storyboard-workshop__empty">
           <p>{{ $tt('video.longVideoEmptyRailTitle') }}</p>
@@ -108,6 +116,7 @@ const props = defineProps<{
   /** Server-compiled ShotGroup request for the selected shot. */
   groupPreview?: MediaGroupPreview | null;
   groupPreviewError?: string;
+  stillBusy?: boolean;
   groupRunError?: string;
   mediaBoard?: GroupMediaBoard | null;
   acceptingTakeId?: string;
@@ -135,6 +144,11 @@ const emit = defineEmits<{
   (e: 'shot-saved'): void;
   (e: 'go-script'): void;
   (e: 'select-segment', index: number): void;
+  (e: 'generate-still', groupId: string): void;
+  (e: 'approve-still', groupId: string, approved: boolean): void;
+  (e: 'generate-stills'): void;
+  (e: 'approve-stills'): void;
+  (e: 'render-animatic'): void;
 }>();
 
 const { t: $tt } = useI18n();

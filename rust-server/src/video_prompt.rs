@@ -159,6 +159,8 @@ pub struct CompileInput<'a> {
     pub generate_audio: bool,
     /// Taller than wide: faces must stay clear of the subtitle band.
     pub portrait: bool,
+    /// The video starts from a supplied frame instead of reference images.
+    pub first_frame: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -186,26 +188,10 @@ pub fn compile(input: &CompileInput) -> CompiledPrompt {
         return CompiledPrompt::default();
     }
 
-    let mut sections = Vec::new();
-    let references = reference_lines(input.references, input.dialect);
-    if !references.is_empty() {
-        sections.push(format!("参考图说明：\n{}", references.join("\n")));
-    }
-    let mut locks = scene_locks(pipe, input.workbench, &shots, input.style);
-    locks.extend(character_locks(
-        pipe,
-        input.workbench,
-        &shots,
-        input.references,
-        input.dialect,
-    ));
-    locks.extend(prop_locks(pipe, input.workbench, &shots));
-    if !locks.is_empty() {
-        sections.push(locks.join("\n"));
-    }
-    if input.portrait {
+    let mut sections = shared_sections(input, &shots);
+    if input.first_frame {
         sections.push(
-            "竖屏构图：人脸和关键道具放在画面上部约七成，底部留给字幕，用前中后景分层。".into(),
+            "以给定首帧为起点，人物长相、服装、场景和构图保持一致，只按下面的描述运动。".into(),
         );
     }
     sections.push(body);
@@ -226,6 +212,94 @@ pub fn compile(input: &CompileInput) -> CompiledPrompt {
         }
         parts.join("，")
     } else {
+        String::new()
+    };
+    CompiledPrompt {
+        prompt: sections.join("\n\n"),
+        negative_prompt,
+    }
+}
+
+/// Reference declarations, locks and framing, shared by videos and stills.
+fn shared_sections(input: &CompileInput, shots: &[&Value]) -> Vec<String> {
+    let pipe = input.pipe;
+    let mut sections = Vec::new();
+    let references = reference_lines(input.references, input.dialect);
+    if !references.is_empty() {
+        sections.push(format!("参考图说明：\n{}", references.join("\n")));
+    }
+    let mut locks = scene_locks(pipe, input.workbench, shots, input.style);
+    locks.extend(character_locks(
+        pipe,
+        input.workbench,
+        shots,
+        input.references,
+        input.dialect,
+    ));
+    locks.extend(prop_locks(pipe, input.workbench, shots));
+    if !locks.is_empty() {
+        sections.push(locks.join("\n"));
+    }
+    if input.portrait {
+        sections.push(
+            "竖屏构图：人脸和关键道具放在画面上部约七成，底部留给字幕，用前中后景分层。".into(),
+        );
+    }
+    sections
+}
+
+/// The group's opening frame as a single image.
+pub fn compile_still(input: &CompileInput) -> CompiledPrompt {
+    let pipe = input.pipe;
+    let Some(shot) = input
+        .group
+        .pointer("/state/shot_ids/0")
+        .and_then(Value::as_str)
+        .and_then(|id| shot_by_id(pipe, id))
+    else {
+        return CompiledPrompt::default();
+    };
+    let package = Some(shot)
+        .filter(|row| shot_has_prompt(row))
+        .or_else(|| package_by_shot(pipe, &text_field(shot, "shot_id")));
+    let described = |key: &str| {
+        [Some(shot), package]
+            .into_iter()
+            .flatten()
+            .map(|row| text_field(row, key))
+            .find(|text| !text.is_empty())
+    };
+    let Some(picture) = [
+        "start_visual",
+        "keyframe_prompt",
+        "visual_action",
+        "video_prompt",
+    ]
+    .iter()
+    .find_map(|key| described(key)) else {
+        return CompiledPrompt::default();
+    };
+    let mut lines = Vec::new();
+    push_fact(&mut lines, "镜头", camera_language(shot, false));
+    push_fact(&mut lines, "构图", text_field(shot, "composition"));
+    push_fact(&mut lines, "出场人物", cast_summary(shot, pipe));
+    push_fact(&mut lines, "站位", blocking_language(shot, pipe, false));
+    push_fact(&mut lines, "表演", performance_language(shot, pipe));
+    push_fact(&mut lines, "道具", prop_names(shot, pipe));
+    push_fact(&mut lines, "画面", picture);
+
+    let mut sections = shared_sections(input, &[shot]);
+    sections.push(lines.join("\n"));
+    sections.push("单张静帧，作为本镜第一帧：只画动作开始的瞬间，画面上不要字幕和文字。".into());
+    let negative = package
+        .map(|row| text_field(row, "negative_prompt"))
+        .unwrap_or_default();
+    let negative_prompt = if input.dialect.has_negative_field() {
+        negative
+    } else {
+        if !negative.is_empty() {
+            sections.push(format!("避免：{negative}"));
+        }
         String::new()
     };
     CompiledPrompt {
@@ -504,10 +578,10 @@ fn shot_block(
         if let Some(duration) = shot.get("duration_sec").and_then(Value::as_f64) {
             lines.push(format!("时长：{duration} 秒，一个连续镜头，不切镜。"));
         }
-        push_fact(&mut lines, "镜头", camera_language(shot));
+        push_fact(&mut lines, "镜头", camera_language(shot, true));
         push_fact(&mut lines, "构图", text_field(shot, "composition"));
         push_fact(&mut lines, "出场人物", cast_summary(shot, pipe));
-        push_fact(&mut lines, "站位", blocking_language(shot, pipe));
+        push_fact(&mut lines, "站位", blocking_language(shot, pipe, true));
         push_fact(&mut lines, "表演", performance_language(shot, pipe));
         push_fact(&mut lines, "衔接", transition_language(shot));
         if let Some(rows) = shot.get("dialogue_lines").and_then(Value::as_array) {
@@ -597,7 +671,7 @@ fn camera_move_label(movement: &str) -> &'static str {
     }
 }
 
-fn camera_language(shot: &Value) -> String {
+fn camera_language(shot: &Value, moving: bool) -> String {
     let mut parts = Vec::new();
     let size = shot_size_label(&text_field(shot, "shot_size"));
     if !size.is_empty() {
@@ -628,7 +702,8 @@ fn camera_language(shot: &Value) -> String {
         );
     }
     let movement = camera_move_label(&text_field(shot, "camera_move"));
-    if !movement.is_empty() {
+    if !moving {
+    } else if !movement.is_empty() {
         parts.push(movement.to_string());
     } else if let (Some(start), Some(end)) = (start, end) {
         parts.push(derived_movement(start, end).to_string());
@@ -773,7 +848,8 @@ fn screen_side_label(side: &str) -> &'static str {
     }
 }
 
-fn blocking_language(shot: &Value, pipe: &Value) -> String {
+/// Screen positions; `moving` adds where each subject ends up and who leaves.
+pub(crate) fn blocking_language(shot: &Value, pipe: &Value, moving: bool) -> String {
     let Some(blocking) = shot.get("blocking") else {
         return String::new();
     };
@@ -790,15 +866,20 @@ fn blocking_language(shot: &Value, pipe: &Value) -> String {
             continue;
         }
         let end = screen_side_label(&text_field(&subject, "exit_screen_side"));
-        if end.is_empty() || end == start {
+        if !moving || end.is_empty() || end == start {
             parts.push(format!("{name}在{start}"));
         } else {
             parts.push(format!("{name}从{start}移到{end}"));
         }
     }
-    for (key, verb) in [("enters", "入画"), ("exits", "出画，本镜之后不再出现")] {
+    let changes: &[(&str, &str)] = if moving {
+        &[("enters", "入画"), ("exits", "出画，本镜之后不再出现")]
+    } else {
+        &[]
+    };
+    for (key, verb) in changes {
         for id in blocking
-            .get(key)
+            .get(*key)
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default()
@@ -926,7 +1007,10 @@ mod tests {
                 "locations": [{"location_id": "loc_hall", "name": "指挥大厅", "looks": [{"look_id": "llk_night", "body": "弧形大屏墙", "atmosphere": "压抑安静", "base_lighting": "冷白顶灯"}]}],
                 "props": [{"prop_id": "prp_box", "name": "工具箱", "body": "掉漆红色铁皮箱"}]
             },
-            "scene_artifacts": {"S001": {"breakdown": {"story_time": "深夜", "weather": "暴雨", "set_dressing": "散落案卷"}}},
+            "scene_artifacts": {"S001": {
+                "breakdown": {"story_time": "深夜", "weather": "暴雨", "set_dressing": "散落案卷"},
+                "staging": {"key_light": "大屏红光从右侧打来"}
+            }},
             "shot_list": [{
                 "shot_id": "S001_SH01", "scene_id": "S001", "location_id": "loc_hall", "location_look_id": "llk_night",
                 "duration_sec": 9, "shot_size": "medium", "camera_angle": "low", "camera_move": "push_in",
@@ -980,6 +1064,7 @@ mod tests {
             references: &refs,
             generate_audio,
             portrait: false,
+            first_frame: false,
         })
     }
 
@@ -1019,6 +1104,7 @@ mod tests {
                 "光线 冷白顶灯，压抑安静",
                 "环境 弧形大屏墙",
                 "陈设 散落案卷",
+                "主光 大屏红光从右侧打来",
                 "画风 写实刑侦",
                 "方脸左眉有痣",
                 "发型：寸头",
@@ -1103,12 +1189,50 @@ mod tests {
             references: &[],
             generate_audio: true,
             portrait: true,
+            first_frame: false,
         })
         .prompt;
         assert!(out.contains("角色锁定：刘明（值班制服）——圆脸；灰色便装夹克；妆容：淡妆"));
         assert!(!out.contains("藏蓝制服"));
         assert!(out.contains("竖屏构图"));
         assert!(out.contains("光线 红色应急灯，压抑安静"));
+    }
+
+    #[test]
+    fn a_still_shows_the_opening_moment_only() {
+        let pipe = pipe();
+        let still = compile_still(&CompileInput {
+            pipe: &pipe,
+            group: &json!({"state": {"shot_ids": ["S001_SH01"]}}),
+            workbench: &json!({}),
+            dialect: Dialect::Plain,
+            style: "写实刑侦",
+            references: &[],
+            generate_audio: false,
+            portrait: false,
+            first_frame: false,
+        });
+        for expected in [
+            "刘明举起案卷",
+            "刘明在画面左侧",
+            "角色锁定",
+            "场景锁定",
+            "避免：画面文字",
+        ] {
+            assert!(
+                still.prompt.contains(expected),
+                "lost {expected}: {}",
+                still.prompt
+            );
+        }
+        for motion in ["缓慢推近", "手指戳向大屏红点", "假基站", "时长", "出画"]
+        {
+            assert!(
+                !still.prompt.contains(motion),
+                "kept {motion}: {}",
+                still.prompt
+            );
+        }
     }
 
     #[test]

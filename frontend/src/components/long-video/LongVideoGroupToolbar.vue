@@ -19,6 +19,32 @@
     >
       {{ $tt('video.longVideoCompileGroups') }}
     </DqButton>
+    <template v-if="groupPreviews?.length">
+      <DqButton
+        v-if="missingStills"
+        size="sm"
+        :loading="stillBusy"
+        :disabled="generating || stillBusy"
+        @click="$emit('generate-stills')"
+      >
+        {{ $tt('video.longVideoGenerateStills', { n: missingStills }) }}
+      </DqButton>
+      <DqButton
+        size="sm"
+        :disabled="stillBusy || missingStills > 0"
+        @click="$emit('render-animatic')"
+      >
+        {{ $tt('video.longVideoAnimatic') }}
+      </DqButton>
+      <DqButton
+        v-if="unreviewedStills"
+        size="sm"
+        :disabled="stillBusy"
+        @click="$emit('approve-stills')"
+      >
+        {{ $tt('video.longVideoApproveStills', { n: unreviewedStills }) }}
+      </DqButton>
+    </template>
     <DqButton
       type="default"
       size="sm"
@@ -36,6 +62,7 @@ import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { allPendingSegmentIndices } from '@/utils/longVideoEpisode';
 import type { LongVideoShotState } from '@/types';
+import type { MediaGroupPreview } from '@/utils/omniRequestCompile';
 
 const props = defineProps<{
   shots: LongVideoShotState[];
@@ -44,15 +71,27 @@ const props = defineProps<{
   failedCount?: number;
   /** True when compiled group records lag behind the current cut. */
   needsCompile?: boolean;
+  groupPreviews?: MediaGroupPreview[];
+  stillBusy?: boolean;
 }>();
 
 defineEmits<{
   (e: 'generate-all-segments'): void;
   (e: 'retry-failed'): void;
   (e: 'compile-groups'): void;
+  (e: 'generate-stills'): void;
+  (e: 'approve-stills'): void;
+  (e: 'render-animatic'): void;
 }>();
 
 const { t: $tt } = useI18n();
+
+const missingStills = computed(
+  () => (props.groupPreviews ?? []).filter((group) => !group.still_asset_ref).length,
+);
+const unreviewedStills = computed(
+  () => (props.groupPreviews ?? []).filter((group) => group.still_asset_ref && !group.still_approved).length,
+);
 
 const pendingSegmentCount = computed(() =>
   allPendingSegmentIndices({

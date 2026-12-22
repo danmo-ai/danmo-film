@@ -204,18 +204,47 @@ pub fn bind_music_bed(episode_id: &str, body: &Value) -> Result<Value, String> {
     Ok(json!({ "status": "bound" }))
 }
 
-pub fn bind_preview_frame(episode_id: &str, body: &Value) -> Result<Value, String> {
-    let shot_id = body.get("shot_id").and_then(Value::as_str).unwrap_or("");
-    let asset_id = body.get("asset_id").and_then(Value::as_str).unwrap_or("");
-    if shot_id.is_empty() || asset_id.is_empty() {
-        return Err("shot_id and asset_id are required".into());
+/// A JPEG of one asset for a vision model; `at` picks a moment of a video.
+fn review_image(asset_id: &str, at: Option<f64>) -> Result<(String, String), String> {
+    let asset =
+        crate::assets::get(asset_id)?.ok_or_else(|| format!("asset {asset_id} not found"))?;
+    let frame =
+        std::env::temp_dir().join(format!("film_review_{}.jpg", uuid::Uuid::new_v4().simple()));
+    let mut command = std::process::Command::new("ffmpeg");
+    command.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    if let Some(at) = at {
+        command.args(["-ss", &format!("{at:.3}")]);
     }
-    let mut edit = json!({ "preview_frame_asset_id": asset_id });
-    if body.get("as_first_frame").and_then(Value::as_bool) == Some(true) {
-        edit["start_frame_asset_ref"] = json!(asset_id);
-        edit["control_mode"] = json!("keyframe");
+    let status = command
+        .arg("-i")
+        .arg(crate::assets::resolved_path(&asset))
+        .args(["-frames:v", "1", "-vf", "scale='min(768,iw)':-2"])
+        .arg(&frame)
+        .status()
+        .map_err(|error| format!("ffmpeg: {error}"))?;
+    let bytes = std::fs::read(&frame);
+    let _ = std::fs::remove_file(&frame);
+    if !status.success() {
+        return Err(format!("could not extract a review frame from {asset_id}"));
     }
-    edit_shot(episode_id, shot_id, &edit)
+    let bytes = bytes.map_err(|error| error.to_string())?;
+    Ok((
+        "image/jpeg".to_string(),
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+    ))
+}
+
+fn group_identity_references(
+    episode_id: &str,
+    group: &Value,
+    pipe: &Value,
+) -> Result<Vec<crate::video_prompt::Reference>, String> {
+    Ok(
+        crate::video_plan::reference_images(episode_id, group, pipe)?
+            .into_iter()
+            .filter(|row| row.kind == crate::video_prompt::RefKind::Character)
+            .collect(),
+    )
 }
 
 pub async fn review_group(
@@ -233,8 +262,20 @@ pub async fn review_group(
     if takes.is_empty() {
         return Err(format!("group {group_id} has no takes to review"));
     }
+    let pipe = load_latest_pipeline(episode_id)?;
+    let shots = crate::video_plan::group_shots(&pipe, &group);
+    let staging: Vec<String> = shots
+        .iter()
+        .map(|shot| crate::video_prompt::blocking_language(shot, &pipe, true))
+        .filter(|text| !text.is_empty())
+        .collect();
     let mut images = Vec::new();
     let mut labels = Vec::new();
+    for reference in group_identity_references(episode_id, &group, &pipe)? {
+        labels.push(format!("reference for {}", reference.label));
+        images.push(review_image(&reference.asset_id, None)?);
+    }
+    let identity_count = images.len();
     for take_ref in &takes {
         let take_id = take_ref
             .get("artifact_id")
@@ -247,39 +288,16 @@ pub async fn review_group(
             .pointer("/state/asset_id")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let Some(asset) = crate::assets::get(asset_id)? else {
-            continue;
-        };
-        let frame = std::env::temp_dir().join(format!("film_review_{take_id}.jpg"));
-        let status = std::process::Command::new("ffmpeg")
-            .args([
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                "0.4",
-                "-i",
-                &asset.file_path,
-                "-frames:v",
-                "1",
-                frame.to_str().unwrap_or(""),
-            ])
-            .status()
-            .map_err(|error| format!("ffmpeg: {error}"))?;
-        if !status.success() {
-            return Err(format!(
-                "could not extract a review frame for take {take_id}"
-            ));
+        let duration = take
+            .pointer("/state/duration_sec")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        for (label, at) in [("start", 0.4), ("end", (duration - 0.3).max(0.4))] {
+            images.push(review_image(asset_id, Some(at))?);
+            labels.push(format!("take {take_id} {label}"));
         }
-        let bytes = std::fs::read(&frame).map_err(|error| error.to_string())?;
-        images.push((
-            "image/jpeg".to_string(),
-            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
-        ));
-        labels.push(take_id.to_string());
     }
-    if images.is_empty() {
+    if images.len() == identity_count {
         return Err(format!("group {group_id} has no reviewable take frames"));
     }
     let model = if model_ref.trim().is_empty() {
@@ -289,8 +307,9 @@ pub async fn review_group(
         model_ref.trim().to_string()
     };
     let prompt = format!(
-        "Review these take frames for shot group {group_id}. Takes in order: {}. Return JSON {{\"takes\":[{{\"take_id\":\"\",\"content_status\":\"passed|failed\",\"findings\":[{{\"severity\":\"blocker|major|minor\",\"problem\":\"\"}}]}}]}}.",
-        labels.join(", ")
+        "Review these take frames for shot group {group_id}. Images in order: {}. Check that each character looks like their reference and stands where the blocking says (screen left/right). Blocking: {}. Return JSON {{\"takes\":[{{\"take_id\":\"\",\"content_status\":\"passed|failed\",\"findings\":[{{\"severity\":\"blocker|major|minor\",\"problem\":\"\"}}]}}]}}.",
+        labels.join(", "),
+        staging.join("; ")
     );
     let text = logs::scoped(
         logs::Scope::operation("media_review").episode(episode_id),

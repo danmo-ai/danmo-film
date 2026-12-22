@@ -15,6 +15,9 @@ use crate::{
 };
 
 pub const DEFAULT_OUTPUT_SIZE: &str = "720x1280";
+pub const DEFAULT_MAX_TAKE_ATTEMPTS: u32 = 3;
+/// Image protocols that take reference images, so a still keeps each look.
+const REFERENCE_IMAGE_PROTOCOLS: [&str; 3] = ["alibaba_image", "volcengine_image", "danmo_make"];
 
 const TIERS: [&str; 6] = ["480P", "720P", "768P", "1080P", "2K", "4K"];
 
@@ -37,6 +40,28 @@ pub struct VideoPlan {
     pub blockers: Vec<String>,
     /// The reference images in send order, as the prompt numbers them.
     pub references: Vec<Reference>,
+    /// Paid submissions of this group so far, and the cap.
+    pub attempts: u32,
+    pub max_attempts: u32,
+    /// The still was generated from a prompt or references that changed since.
+    pub still_stale: bool,
+}
+
+/// The image request for one group's opening still.
+#[derive(Debug, Clone)]
+pub struct StillRequest {
+    pub prompt: String,
+    pub negative_prompt: String,
+    pub reference_asset_ids: Vec<String>,
+    pub missing_cast: Vec<String>,
+}
+
+impl StillRequest {
+    pub fn input_hash(&self) -> String {
+        crate::library::sha256_hex(
+            format!("{}\n{}", self.prompt, self.reference_asset_ids.join(",")).as_bytes(),
+        )
+    }
 }
 
 pub struct PlanInput<'a> {
@@ -50,6 +75,29 @@ pub struct PlanInput<'a> {
     pub bindings: HashMap<(String, String), String>,
     pub workbench: Value,
     pub output_size: &'a str,
+    /// Videos wait for an approved still.
+    pub preview_first: bool,
+    pub max_attempts: u32,
+}
+
+/// What reference images are chosen from.
+struct Sources<'a> {
+    pipe: &'a Value,
+    group: &'a Value,
+    /// Workbench bindings; they win over the look fields in the pipeline.
+    bindings: &'a HashMap<(String, String), String>,
+    package_reference_ids: &'a [String],
+}
+
+impl PlanInput<'_> {
+    fn sources(&self) -> Sources<'_> {
+        Sources {
+            pipe: self.pipe,
+            group: self.group,
+            bindings: &self.bindings,
+            package_reference_ids: &self.package_reference_ids,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -92,7 +140,9 @@ pub fn plan_group(
     let spec = spec_for(&protocol, &target.model_id, user.as_ref())?;
     target.dialect = spec.dialect;
     let size = episode_output_size(episode_id, output_size);
-    let plan = build_plan(PlanInput {
+    let preview_setting = episode_setting(episode_id, "", "preview_first");
+    let stills_keep_looks = takes_references(&still_model(episode_id, ""));
+    let mut plan = build_plan(PlanInput {
         pipe,
         group,
         spec: &spec,
@@ -102,8 +152,98 @@ pub fn plan_group(
         bindings: reference_bindings(episode_id)?,
         workbench: workbench_entities(episode_id)?,
         output_size: &size,
+        preview_first: match preview_setting.as_deref() {
+            Some("on") => true,
+            Some("off") => false,
+            _ => stills_keep_looks,
+        },
+        max_attempts: episode_setting(episode_id, "", "max_take_attempts")
+            .and_then(|value| value.parse().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(DEFAULT_MAX_TAKE_ATTEMPTS),
     });
+    if preview_setting.is_none() && !stills_keep_looks {
+        plan.warnings
+            .push("图片模型不能带参考图生成静帧，本次不要求先审静帧".into());
+    }
     Ok((target, plan))
+}
+
+/// Every bound reference image of a group, before any model cap.
+pub fn reference_images(
+    episode_id: &str,
+    group: &Value,
+    pipe: &Value,
+) -> Result<Vec<Reference>, String> {
+    let bindings = reference_bindings(episode_id)?;
+    let package_reference_ids = crate::media_runtime::package_reference_ids(group);
+    let sources = Sources {
+        pipe,
+        group,
+        bindings: &bindings,
+        package_reference_ids: &package_reference_ids,
+    };
+    Ok(references(&sources, false).images)
+}
+
+/// The image model for stills: the requested one, else the series keyframe
+/// model, else the default.
+pub fn still_model(episode_id: &str, requested: &str) -> String {
+    episode_setting(episode_id, requested, "keyframe_model")
+        .filter(|model| model.contains('/'))
+        .unwrap_or_else(|| film_settings::default_media_model("image"))
+}
+
+fn takes_references(model: &str) -> bool {
+    model.split_once('/').is_some_and(|(profile_id, model_id)| {
+        film_settings::saved_media_protocol(profile_id, model_id, "image")
+            .is_ok_and(|protocol| REFERENCE_IMAGE_PROTOCOLS.contains(&protocol.as_str()))
+    })
+}
+
+/// The still request does not depend on the video model.
+pub fn plan_still(
+    episode_id: &str,
+    group: &Value,
+    pipe: &Value,
+    output_size: &str,
+    style_anchor: &str,
+) -> Result<StillRequest, String> {
+    let bindings = reference_bindings(episode_id)?;
+    let package_reference_ids = crate::media_runtime::package_reference_ids(group);
+    Ok(still_request(
+        &Sources {
+            pipe,
+            group,
+            bindings: &bindings,
+            package_reference_ids: &package_reference_ids,
+        },
+        &workbench_entities(episode_id)?,
+        &episode_style(episode_id, style_anchor, pipe),
+        &episode_output_size(episode_id, output_size),
+    ))
+}
+
+fn still_request(sources: &Sources, workbench: &Value, style: &str, size: &str) -> StillRequest {
+    let refs = references(sources, false);
+    let (images, _) = video_prompt::arrange(refs.images, Dialect::Plain, None);
+    let compiled = video_prompt::compile_still(&CompileInput {
+        pipe: sources.pipe,
+        group: sources.group,
+        workbench,
+        dialect: Dialect::Plain,
+        style,
+        references: &images,
+        generate_audio: false,
+        portrait: is_portrait(size),
+        first_frame: false,
+    });
+    StillRequest {
+        prompt: compiled.prompt,
+        negative_prompt: compiled.negative_prompt,
+        reference_asset_ids: images.into_iter().map(|row| row.asset_id).collect(),
+        missing_cast: refs.missing_cast,
+    }
 }
 
 /// The requested value, else the series setting, else the episode setting.
@@ -125,6 +265,10 @@ fn episode_setting(episode_id: &str, requested: &str, key: &str) -> Option<Strin
         .and_then(|file| file.value.get("series_id").and_then(Value::as_str))
         .and_then(|id| get_series(id).ok().flatten());
     stored(series.as_ref()).or_else(|| stored(episode.as_ref().map(|file| &file.value)))
+}
+
+fn is_portrait(size: &str) -> bool {
+    parse_size(size).is_some_and(|(width, height)| height > width)
 }
 
 pub fn episode_output_size(episode_id: &str, requested: &str) -> String {
@@ -238,7 +382,7 @@ fn look<'a>(entity: &'a Value, look_id: &str) -> Option<&'a Value> {
 }
 
 /// The bound asset for one entity look, else the look's own reference field.
-fn look_asset(input: &PlanInput, collection: &str, id: &str, look_id: &str) -> Option<String> {
+fn look_asset(input: &Sources, collection: &str, id: &str, look_id: &str) -> Option<String> {
     if let Some(asset) = bound(input, id, look_id) {
         return Some(asset.clone()).filter(|asset| asset.starts_with("fas_"));
     }
@@ -257,7 +401,7 @@ fn identity_front(character: &Value) -> Option<String> {
     film_asset(front, &["asset_id"])
 }
 
-fn bound<'a>(input: &'a PlanInput, id: &str, look_id: &str) -> Option<&'a String> {
+fn bound<'a>(input: &Sources<'a>, id: &str, look_id: &str) -> Option<&'a String> {
     let key = |look: &str| (id.to_string(), look.to_string());
     input
         .bindings
@@ -306,15 +450,20 @@ struct References {
     missing_cast: Vec<String>,
 }
 
-fn references(input: &PlanInput) -> References {
+fn state_text<'a>(group: &'a Value, key: &str) -> Option<&'a str> {
+    group
+        .pointer(&format!("/state/{key}"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+}
+
+fn references(input: &Sources, with_tail_frame: bool) -> References {
     let pipe = input.pipe;
     let mut images = Vec::new();
     let mut missing_cast = Vec::new();
     let mut has_cast = false;
-    if let Some(frame) = input
-        .group
-        .pointer("/state/continuation_frame_asset_ref")
-        .and_then(Value::as_str)
+    if let Some(frame) =
+        state_text(input.group, "continuation_frame_asset_ref").filter(|_| with_tail_frame)
     {
         push_reference(&mut images, frame.to_string(), RefKind::Frame, "", "");
     }
@@ -371,7 +520,7 @@ fn references(input: &PlanInput) -> References {
             }
         }
     }
-    for id in &input.package_reference_ids {
+    for id in input.package_reference_ids {
         push_reference(&mut images, id.clone(), RefKind::Extra, "", "");
     }
     References {
@@ -411,7 +560,74 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         }
     };
 
-    let refs = references(&input);
+    let guide = state_text(input.group, "guide_video_asset_ref").map(str::to_string);
+    let tail_video = state_text(input.group, "continuation_video_asset_ref");
+    let tail_frame = state_text(input.group, "continuation_frame_asset_ref");
+    let depends_on = state_text(input.group, "depends_on_group_id");
+    if let (Some(upstream), None) = (depends_on, tail_frame) {
+        match state_text(input.group, "continuation_error") {
+            Some(error) => blockers.push(format!("无法接续上一镜 {upstream}：{error}")),
+            None => blockers.push(format!("等待上一镜 {upstream} 选定镜头后接续")),
+        }
+    }
+    let still = state_text(input.group, "still_asset_ref");
+    let still_approved = input
+        .group
+        .pointer("/state/still_approved")
+        .and_then(Value::as_bool)
+        == Some(true);
+    let still_stale = still.is_some()
+        && state_text(input.group, "still_input_hash").is_some_and(|hash| {
+            let current = still_request(
+                &input.sources(),
+                &input.workbench,
+                &input.style,
+                input.output_size,
+            );
+            hash != current.input_hash()
+        });
+    if still_stale {
+        warnings.push("静帧是按修改前的描述或参考图生成的".into());
+    }
+
+    let extends_video = guide.is_none() && tail_video.is_some() && cap.reference_video;
+    if tail_video.is_some() && !extends_video {
+        warnings.push("未使用上一镜尾段视频，改为接续尾帧".into());
+    }
+    // Frame anchoring and reference media are separate vendor modes.
+    let first_frame = if guide.is_some() || extends_video || !cap.first_frame {
+        None
+    } else if depends_on.is_some() {
+        tail_frame
+    } else {
+        still.filter(|_| still_approved)
+    }
+    .map(str::to_string);
+    if input.preview_first
+        && cap.first_frame
+        && guide.is_none()
+        && depends_on.is_none()
+        && first_frame.is_none()
+    {
+        blockers.push("本镜还没有审过的静帧：先生成并通过静帧，或在剧设定里关闭静帧先行".into());
+    }
+
+    let attempts = input
+        .group
+        .pointer("/state/submit_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    if attempts >= input.max_attempts {
+        blockers.push(format!(
+            "本镜已提交 {attempts} 次，达到重试上限；改好提示词或参考图后在剧设定里提高上限"
+        ));
+    }
+
+    let mut refs = references(&input.sources(), first_frame.is_none());
+    if first_frame.is_some() {
+        refs.images.clear();
+        refs.missing_cast.clear();
+    }
     if !refs.missing_cast.is_empty() {
         blockers.push(format!(
             "出场角色缺少参考图：{}",
@@ -479,16 +695,10 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         warnings.push("该模型不出声，成片前需要先生成对白配音".into());
     }
 
-    if input.spec.requires_first_frame {
-        blockers.push("该模型只支持首帧生视频，请先为本镜生成并选定静帧".into());
+    if input.spec.requires_first_frame && first_frame.is_none() {
+        blockers.push("该模型只支持首帧生视频，请先为本镜生成并通过静帧".into());
     }
 
-    let guide = input
-        .group
-        .pointer("/state/guide_video_asset_ref")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .map(str::to_string);
     let compiled = video_prompt::compile(&CompileInput {
         pipe: input.pipe,
         group: input.group,
@@ -497,7 +707,8 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         style: &input.style,
         references: &images,
         generate_audio,
-        portrait: parse_size(input.output_size).is_some_and(|(width, height)| height > width),
+        portrait: is_portrait(input.output_size),
+        first_frame: first_frame.is_some(),
     });
     if compiled.prompt.is_empty() {
         blockers.push("镜头组没有可用的提示词".into());
@@ -507,13 +718,21 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
     } else {
         input.spec.reference_adapters.clone()
     };
+    if first_frame.is_some() && cap.first_frame_sets_aspect {
+        aspect_ratio = None;
+    }
+    let reference_video_url = match tail_video {
+        Some(video) if extends_video => Some(video.to_string()),
+        _ => guide,
+    };
     let request = VideoRequest {
         model: input.model_id.to_string(),
         prompt: compiled.prompt,
         negative_prompt: compiled.negative_prompt,
         duration_sec: duration,
         reference_image_urls: images.iter().map(|row| row.asset_id.clone()).collect(),
-        reference_video_url: guide,
+        reference_video_url,
+        first_frame_image: first_frame,
         resolution,
         aspect_ratio,
         fps: cap.fps.first().copied(),
@@ -533,6 +752,9 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         warnings,
         blockers,
         references: images,
+        attempts,
+        max_attempts: input.max_attempts,
+        still_stale,
     }
 }
 
@@ -572,6 +794,8 @@ mod tests {
             bindings: HashMap::new(),
             workbench: Value::Null,
             output_size: size,
+            preview_first: false,
+            max_attempts: 3,
         })
     }
 
@@ -610,6 +834,8 @@ mod tests {
             ]),
             workbench: Value::Null,
             output_size: "720x1280",
+            preview_first: false,
+            max_attempts: 3,
         });
         assert_eq!(plan.blockers, Vec::<String>::new());
         assert_eq!(plan.request.reference_image_urls, ["fas_front"]);
@@ -663,6 +889,65 @@ mod tests {
         assert_eq!(plan.request.aspect_ratio.as_deref(), Some("16:9"));
         assert_eq!(plan.request.adapters, ["ltx25-msr-lora"]);
         assert!(!plan.request.generate_audio);
+    }
+
+    fn plan_group_state(state: Value) -> VideoPlan {
+        let pipe = pipe("fas_cast", "");
+        let spec = spec_for("minimax_hailuo_video", "MiniMax-H3", None).unwrap();
+        let mut group = json!({"state": {"shot_ids": ["S1"], "duration_sec": 2.5}});
+        for (key, value) in state.as_object().unwrap() {
+            group["state"][key] = value.clone();
+        }
+        build_plan(PlanInput {
+            pipe: &pipe,
+            group: &group,
+            spec: &spec,
+            model_id: "MiniMax-H3",
+            style: String::new(),
+            package_reference_ids: Vec::new(),
+            bindings: HashMap::new(),
+            workbench: Value::Null,
+            output_size: "720x1280",
+            preview_first: true,
+            max_attempts: 3,
+        })
+    }
+
+    #[test]
+    fn an_approved_still_becomes_the_first_frame() {
+        let waiting = plan_group_state(json!({"still_asset_ref": "fas_still"}));
+        assert!(waiting.blockers[0].contains("审过的静帧"));
+
+        let plan =
+            plan_group_state(json!({"still_asset_ref": "fas_still", "still_approved": true}));
+        assert_eq!(plan.blockers, Vec::<String>::new());
+        assert_eq!(plan.request.first_frame_image.as_deref(), Some("fas_still"));
+        assert!(plan.request.reference_image_urls.is_empty());
+        assert_eq!(plan.request.aspect_ratio, None);
+        assert!(plan.request.prompt.contains("以给定首帧为起点"));
+    }
+
+    #[test]
+    fn a_dependent_shot_waits_for_the_tail_frame() {
+        let waiting = plan_group_state(json!({"depends_on_group_id": "SG_S0"}));
+        assert_eq!(waiting.blockers, ["等待上一镜 SG_S0 选定镜头后接续"]);
+
+        let relayed = plan_group_state(
+            json!({"depends_on_group_id": "SG_S0", "continuation_frame_asset_ref": "fas_tail"}),
+        );
+        assert_eq!(relayed.blockers, Vec::<String>::new());
+        assert_eq!(
+            relayed.request.first_frame_image.as_deref(),
+            Some("fas_tail")
+        );
+    }
+
+    #[test]
+    fn paid_attempts_are_capped() {
+        let plan = plan_group_state(
+            json!({"still_asset_ref": "fas_still", "still_approved": true, "submit_count": 3}),
+        );
+        assert!(plan.blockers[0].contains("重试上限"));
     }
 
     #[test]

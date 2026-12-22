@@ -34,8 +34,7 @@ pub async fn submit_group(
         return Err("guide video is stale; render or bind the current group guide again".into());
     }
     let pipe = load_latest_pipeline(episode_id)?;
-    let (target, plan) =
-        video_plan::plan_group(
+    let (target, plan) = video_plan::plan_group(
         episode_id,
         &group,
         &pipe,
@@ -67,6 +66,18 @@ pub async fn submit_group(
         );
     }
     request.reference_image_urls = reference_image_urls;
+    let first_frame_id = request.first_frame_image.take();
+    if let Some(frame_id) = &first_frame_id {
+        request.first_frame_image = Some(
+            stage_asset(
+                frame_id,
+                &vendor,
+                client.endpoint().base_url.as_str(),
+                client.endpoint().api_key.as_str(),
+            )
+            .await?,
+        );
+    }
     if let Some(video_id) = request.reference_video_url.take() {
         request.reference_video_url = Some(
             stage_asset(
@@ -90,6 +101,7 @@ pub async fn submit_group(
         "prompt": logs::clip_text(&request.prompt, 4000),
         "group_id": group_id,
         "reference_asset_ids": image_ids,
+        "first_frame_asset_id": first_frame_id,
         "output": facts,
         "warnings": plan.warnings,
     });
@@ -125,6 +137,9 @@ pub async fn submit_group(
         .unwrap_or("")
         .to_string();
     jobs.set_provider_task(&job_id, &task.id);
+    let mut submitted = crate::media_runtime::require_live_group(episode_id, group_id)?;
+    submitted["state"]["submit_count"] = json!(plan.attempts + 1);
+    write_record(episode_id, &submitted)?;
     let call = logs::append(json!({
         "kind": "video",
         "operation": "segment",
@@ -316,133 +331,6 @@ pub async fn generate_dialogue_audio(jobs: &JobStore, episode_id: &str) -> Resul
         save_pipeline(episode_id, &pipe)?;
     }
     Ok(json!({ "generated": generated, "pending": pending.saturating_sub(generated) }))
-}
-
-pub async fn generate_preview_frame(
-    jobs: &JobStore,
-    episode_id: &str,
-    body: &Value,
-) -> Result<Value, String> {
-    let shot_id = body.get("shot_id").and_then(Value::as_str).unwrap_or("");
-    if shot_id.is_empty() {
-        return Err("shot_id required".into());
-    }
-    let pipe = load_latest_pipeline(episode_id)?;
-    let shot = pipe
-        .get("shot_list")
-        .and_then(Value::as_array)
-        .and_then(|rows| {
-            rows.iter()
-                .find(|row| row.get("shot_id").and_then(Value::as_str) == Some(shot_id))
-        })
-        .ok_or_else(|| format!("shot {shot_id} not found"))?;
-    let prompt = shot
-        .get("keyframe_prompt")
-        .or_else(|| shot.get("start_visual"))
-        .or_else(|| shot.get("visual_action"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if prompt.trim().is_empty() {
-        return Err(format!("shot {shot_id} has no preview prompt"));
-    }
-    let mut payload = json!({
-        "model": body.get("model_profile").cloned().unwrap_or(json!("")),
-        "prompt": prompt,
-        "size": body.get("size").cloned().unwrap_or(json!("")),
-        "mode": "t2i",
-        "metadata": {"long_video_episode_id": episode_id, "long_video_shot_id": shot_id},
-    });
-    if let Some(refs) = body.get("reference_asset_ids").cloned() {
-        payload["reference_asset_ids"] = refs;
-        payload["mode"] = json!("i2i");
-    }
-    submit_image(jobs, &payload).await
-}
-
-pub fn render_animatic(episode_id: &str) -> Result<Value, String> {
-    let pipe = load_latest_pipeline(episode_id)?;
-    let shots = pipe
-        .get("shot_list")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let dir = crate::paths::workspace_dir()
-        .join("renders")
-        .join(episode_id)
-        .join(format!("animatic_{}", now_stamp()));
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let mut list = String::new();
-    let mut used = 0;
-    for (index, shot) in shots.iter().enumerate() {
-        let asset_id = shot
-            .get("preview_frame_asset_id")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if asset_id.is_empty() {
-            continue;
-        }
-        let asset =
-            assets::get(asset_id)?.ok_or_else(|| format!("preview asset {asset_id} not found"))?;
-        let duration = shot
-            .get("duration_sec")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        if duration <= 0.0 {
-            return Err(format!(
-                "shot {} has no positive duration",
-                shot.get("shot_id").and_then(Value::as_str).unwrap_or("")
-            ));
-        }
-        let clip = dir.join(format!("clip_{index:03}.mp4"));
-        let status = std::process::Command::new("ffmpeg")
-            .args([
-                "-y", "-loop", "1", "-i", &asset.file_path, "-t", &format!("{duration:.3}"),
-                "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
-                "-pix_fmt", "yuv420p", clip.to_str().unwrap_or(""),
-            ])
-            .status()
-            .map_err(|error| format!("ffmpeg: {error}"))?;
-        if !status.success() {
-            return Err("ffmpeg could not render an animatic clip".into());
-        }
-        list.push_str(&format!(
-            "file '{}'\n",
-            clip.to_string_lossy().replace('\'', "'\\''")
-        ));
-        used += 1;
-    }
-    if used == 0 {
-        return Err("animatic requires at least one bound preview frame".into());
-    }
-    let list_path = dir.join("concat.txt");
-    std::fs::write(&list_path, list).map_err(|error| error.to_string())?;
-    let output = dir.join("animatic.mp4");
-    let status = std::process::Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            list_path.to_str().unwrap_or(""),
-            "-c",
-            "copy",
-            output.to_str().unwrap_or(""),
-        ])
-        .status()
-        .map_err(|error| format!("ffmpeg: {error}"))?;
-    if !status.success() {
-        return Err("ffmpeg could not concat the animatic".into());
-    }
-    let bytes = std::fs::read(&output).map_err(|error| error.to_string())?;
-    let asset_id = assets::create_from_bytes("video", "video/mp4", "film-animatic", &bytes)?;
-    Ok(json!({
-        "asset_id": asset_id,
-        "file_url": format!("/api/assets/{asset_id}/file"),
-        "timeline_hash": crate::library::sha256_hex(&bytes),
-        "status": "ready",
-    }))
 }
 
 async fn stage_asset(
@@ -856,6 +744,19 @@ async fn finish_video_job(
     let asset_id = ingest_url(&url, "video", base_url, api_key).await?;
     let duration = probe_duration(&asset_id).unwrap_or(0.0);
     let finished_asset = asset_id.clone();
+    let planned = facts
+        .get("planned_duration_sec")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let checks = match assets::get(&asset_id)? {
+        Some(asset) => {
+            let path = assets::resolved_path(&asset);
+            tokio::task::spawn_blocking(move || crate::takes::defects(&path, planned, duration))
+                .await
+                .map_err(|error| error.to_string())?
+        }
+        None => Vec::new(),
+    };
     let take_id = format!("take_{}", uuid::Uuid::new_v4().simple());
     let episode =
         find_episode(episode_id)?.ok_or_else(|| "long video episode not found".to_string())?;
@@ -876,6 +777,7 @@ async fn finish_video_job(
             "asset_id": asset_id,
             "group_id": group_id,
             "duration_sec": duration,
+            "checks": checks,
             "source_task_id": task_id,
         },
         "created_at": now_stamp(),

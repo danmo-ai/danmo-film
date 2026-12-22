@@ -31,7 +31,9 @@ mod repair;
 mod review_rules;
 mod script_scan;
 mod speech;
+mod stills;
 mod story_context;
+mod takes;
 mod templates;
 mod timeline_build;
 mod timeline_render;
@@ -233,12 +235,12 @@ async fn main() {
             post(api::bind_music_bed),
         )
         .route(
-            "/api/productions/episode/{episode_id}/preview-frames/bind",
-            post(api::bind_preview_frame),
+            "/api/productions/episode/{episode_id}/media/groups/{group_id}/still",
+            post(api::create_still),
         )
         .route(
-            "/api/productions/episode/{episode_id}/preview-frames/generate",
-            post(api::generate_preview_frame),
+            "/api/productions/episode/{episode_id}/media/stills/approve",
+            post(api::approve_stills),
         )
         .route(
             "/api/productions/episode/{episode_id}/animatic/render",

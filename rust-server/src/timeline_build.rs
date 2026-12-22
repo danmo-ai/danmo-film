@@ -25,6 +25,8 @@ pub struct GroupFacts {
     pub measured_sec: f64,
     /// The take was generated with the model's own sound.
     pub native_audio: bool,
+    /// A still can be held for as long as its lines need.
+    pub still: bool,
     pub lines: Vec<LineFacts>,
 }
 
@@ -99,7 +101,19 @@ fn cut_group(group: &GroupFacts, warnings: &mut Vec<String>) -> Result<Cut, Stri
     let mut placed = place(&lines);
     let mut dubbed = Vec::new();
     let speech_end;
-    if group.native_audio {
+    if group.still {
+        dubbed = placed
+            .iter()
+            .filter(|row| lines[row.line].audio.is_some())
+            .cloned()
+            .collect();
+        speech_end = placed.last().map(|row| row.end).unwrap_or(0.0);
+        if speech_end > planned + SLACK_SEC {
+            warnings.push(format!(
+                "{group_id}: 台词需要 {speech_end:.2} 秒，超过镜头计划 {planned:.2} 秒，请加长镜头或缩短台词"
+            ));
+        }
+    } else if group.native_audio {
         speech_end = placed.last().map(|row| row.end).unwrap_or(0.0);
         if speech_end > measured {
             warnings.push(format!(
@@ -132,7 +146,8 @@ fn cut_group(group: &GroupFacts, warnings: &mut Vec<String>) -> Result<Cut, Stri
             ));
         }
     }
-    let out = measured.min(planned.max(speech_end));
+    let out = planned.max(speech_end);
+    let out = if group.still { out } else { out.min(measured) };
     for row in placed.iter_mut().chain(dubbed.iter_mut()) {
         row.end = row.end.min(out);
     }
@@ -250,6 +265,7 @@ mod tests {
             planned_sec: planned,
             measured_sec: measured,
             native_audio: native,
+            still: false,
             lines,
         }
     }
@@ -299,6 +315,24 @@ mod tests {
             .is_empty());
         assert_eq!(timeline["duration_sec"], 2.2);
         assert_eq!(timeline["tracks"][5]["cues"][0]["end_sec"], 2.2);
+    }
+
+    #[test]
+    fn a_still_is_held_for_an_undubbed_line_and_says_so() {
+        let mut still = group(
+            2.0,
+            2.0,
+            false,
+            vec![line("一二三四五六七八九十一二", None)],
+        );
+        still.still = true;
+        let timeline = build_timeline("ep", 24, 720, 1280, &[still]).unwrap();
+        assert!(timeline["duration_sec"].as_f64().unwrap() > 2.0);
+        assert_eq!(timeline["tracks"][5]["cues"].as_array().unwrap().len(), 1);
+        assert!(timeline["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("超过镜头计划"));
     }
 
     #[test]

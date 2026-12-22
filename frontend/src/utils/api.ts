@@ -2217,19 +2217,24 @@ export const api = {
       return response.data as ProductionSnapshot;
     },
 
-    async generatePreviewFrame(episodeId: string, body: { shot_id: string; model_profile: string; size?: string; count?: number; reference_asset_ids?: string[] }): Promise<{ id?: string; status?: string }> {
-      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/preview-frames/generate`, body);
-      return response.data as { id?: string; status?: string };
+    /** Generates the group's still; `asset_id` binds an existing image instead. */
+    async createStill(episodeId: string, groupId: string, body: { asset_id?: string; output_size?: string; style_anchor?: string }): Promise<{ group_id: string; asset_id: string; approved: boolean }> {
+      const response = await client.post(
+        `/api/productions/episode/${encodeURIComponent(episodeId)}/media/groups/${encodeURIComponent(groupId)}/still`,
+        body,
+        { timeout: LONG_REQUEST_TIMEOUT_MS },
+      );
+      return response.data as { group_id: string; asset_id: string; approved: boolean };
     },
 
-    async bindPreviewFrame(episodeId: string, body: { shot_id: string; asset_id: string; as_first_frame?: boolean }): Promise<ProductionSnapshot> {
-      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/preview-frames/bind`, body);
-      return response.data as ProductionSnapshot;
+    async approveStills(episodeId: string, body: { group_ids?: string[]; approved?: boolean }): Promise<{ group_ids: string[]; approved: boolean }> {
+      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/media/stills/approve`, body);
+      return response.data as { group_ids: string[]; approved: boolean };
     },
 
-    async renderAnimatic(episodeId: string): Promise<{ asset_id: string; file_url: string; timeline_hash: string; status: string }> {
-      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/animatic/render`, {});
-      return response.data as { asset_id: string; file_url: string; timeline_hash: string; status: string };
+    async renderAnimatic(episodeId: string): Promise<{ asset_id: string; file_url: string; timeline_hash: string; status: string; warnings: string[] }> {
+      const response = await client.post(`/api/productions/episode/${encodeURIComponent(episodeId)}/animatic/render`, {}, { timeout: LONG_REQUEST_TIMEOUT_MS });
+      return response.data as { asset_id: string; file_url: string; timeline_hash: string; status: string; warnings: string[] };
     },
 
     async editShot(episodeId: string, shotId: string, edit: ShotProductionEditPayload): Promise<ProductionSnapshot> {

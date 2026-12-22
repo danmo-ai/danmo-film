@@ -88,6 +88,9 @@
         @accept-take="emit('accept-take', $event)"
         @reviewed="emit('group-reviewed')"
         @saved="emit('shot-saved')"
+        :still-busy="stillBusy"
+        @generate-still="emit('generate-still', $event)"
+        @approve-still="(groupId: string, approved: boolean) => emit('approve-still', groupId, approved)"
       />
     </div>
 
@@ -115,6 +118,7 @@ const props = defineProps<{
   selection: LongVideoSelection;
   groupPreview?: MediaGroupPreview | null;
   groupPreviewError?: string;
+  stillBusy?: boolean;
   groupRunError?: string;
   mediaBoard?: GroupMediaBoard | null;
   acceptingTakeId?: string;
@@ -136,6 +140,8 @@ const emit = defineEmits<{
   (e: 'generate-group', groupId: string): void;
   (e: 'update-audio-mode', mode: string): void;
   (e: 'shot-saved'): void;
+  (e: 'generate-still', groupId: string): void;
+  (e: 'approve-still', groupId: string, approved: boolean): void;
 }>();
 
 const { t: $tt, locale } = useI18n();

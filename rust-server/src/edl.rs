@@ -225,6 +225,23 @@ fn group_facts(pipe: &Value, group: &Value) -> Result<GroupFacts, String> {
         None => assets::get(&asset_id)?
             .is_some_and(|asset| timeline_render::has_audio_stream(&assets::resolved_path(&asset))),
     };
+    let lines = group_lines(pipe, group)?;
+    Ok(GroupFacts {
+        planned_sec: group
+            .pointer("/state/duration_sec")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
+        group_id,
+        take_id,
+        asset_id,
+        measured_sec,
+        native_audio,
+        still: false,
+        lines,
+    })
+}
+
+pub(crate) fn group_lines(pipe: &Value, group: &Value) -> Result<Vec<LineFacts>, String> {
     let mut lines = Vec::new();
     for shot in video_plan::group_shots(pipe, group) {
         for line in speech::spoken_lines(shot) {
@@ -251,18 +268,7 @@ fn group_facts(pipe: &Value, group: &Value) -> Result<GroupFacts, String> {
             });
         }
     }
-    Ok(GroupFacts {
-        planned_sec: group
-            .pointer("/state/duration_sec")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0),
-        group_id,
-        take_id,
-        asset_id,
-        measured_sec,
-        native_audio,
-        lines,
-    })
+    Ok(lines)
 }
 
 fn accepted_take_id(group: &Value) -> String {

@@ -368,6 +368,8 @@ export interface GroupMediaTake {
   accepted: boolean;
   take_ref?: Record<string, unknown>;
   qa_card?: import('../types').MediaQACard;
+  /** Defects found on ingest: short, black or frozen footage. */
+  checks?: string[];
 }
 export interface GroupMediaBoard {
   group_id: string;
@@ -401,6 +403,12 @@ export interface MediaGroupPreview {
   continuation_frame_asset_ref?: string;
   continuation_video_asset_ref?: string;
   depends_on_group_id?: string;
+  still_asset_ref?: string | null;
+  still_approved?: boolean;
+  still_stale?: boolean;
+  attempts?: number | null;
+  max_attempts?: number | null;
+  request?: { requested_duration_sec?: number | null; first_frame_asset_id?: string | null } | null;
   guide_video_asset_ref?: string;
   spatial_control_level?: 'L0' | 'L1' | 'L2' | 'L3';
   warnings?: string[];

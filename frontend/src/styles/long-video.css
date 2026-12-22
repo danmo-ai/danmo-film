@@ -308,3 +308,16 @@
   .lv-episode-header { align-items: flex-start; padding-inline: 16px; }
   .lv-workbench__episode-title { display: none; }
 }
+
+.lv-animatic {
+  display: block;
+  width: 100%;
+  max-height: 70vh;
+  background: #000;
+}
+
+.lv-animatic__warning {
+  margin: 8px 0 0;
+  color: var(--dq-warning);
+  font: var(--film-text-xs) var(--font-ui);
+}

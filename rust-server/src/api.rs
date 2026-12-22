@@ -1193,9 +1193,9 @@ pub async fn media_submit(
         output_size,
         style_anchor,
     )
-        .await
-        .map(Json)
-        .map_err(|error| fail(StatusCode::BAD_GATEWAY, error))
+    .await
+    .map(Json)
+    .map_err(|error| fail(StatusCode::BAD_GATEWAY, error))
 }
 
 pub async fn media_ingest(
@@ -1457,15 +1457,6 @@ pub async fn bind_music_bed(
         .map_err(|error| fail(StatusCode::BAD_REQUEST, error))
 }
 
-pub async fn bind_preview_frame(
-    Path(episode_id): Path<String>,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    edits::bind_preview_frame(&episode_id, &body)
-        .map(Json)
-        .map_err(|error| fail(StatusCode::CONFLICT, error))
-}
-
 pub async fn media_review(
     Path((episode_id, group_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -1632,21 +1623,32 @@ pub async fn apply_patches(
         .map_err(|error| fail(StatusCode::CONFLICT, error))
 }
 
-pub async fn generate_preview_frame(
+pub async fn create_still(
     State(state): State<Arc<AppState>>,
+    Path((episode_id, group_id)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::stills::create(&state.jobs, &episode_id, &group_id, &body)
+        .await
+        .map(Json)
+        .map_err(|error| fail(StatusCode::CONFLICT, error))
+}
+
+pub async fn approve_stills(
     Path(episode_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    generation::generate_preview_frame(&state.jobs, &episode_id, &body)
-        .await
+    crate::stills::approve(&episode_id, &body)
         .map(Json)
-        .map_err(|error| fail(StatusCode::BAD_REQUEST, error))
+        .map_err(|error| fail(StatusCode::CONFLICT, error))
 }
 
 pub async fn render_animatic(
     Path(episode_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    generation::render_animatic(&episode_id)
+    tokio::task::spawn_blocking(move || crate::stills::animatic(&episode_id))
+        .await
+        .map_err(|error| fail(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
         .map(Json)
         .map_err(|error| fail(StatusCode::CONFLICT, error))
 }

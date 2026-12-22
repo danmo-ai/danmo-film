@@ -90,6 +90,30 @@
 
       <section class="lv-shot-group-preview__section">
         <header class="lv-shot-group-preview__section-head">
+          <h4>{{ zh ? '静帧' : 'Still' }}</h4>
+          <span>{{ stillState }}</span>
+        </header>
+        <div class="lv-shot-group-preview__still">
+          <img v-if="preview.still_asset_ref" :src="thumbURL(preview.still_asset_ref)" :alt="zh ? '本镜静帧' : 'Shot still'" />
+          <div class="lv-shot-group-preview__still-actions">
+            <DqButton size="sm" :type="preview.still_asset_ref ? 'default' : 'primary'" :loading="stillBusy" @click="$emit('generate-still', preview.group_id)">
+              {{ preview.still_asset_ref ? (zh ? '重新生成静帧' : 'Regenerate still') : (zh ? '生成静帧' : 'Generate still') }}
+            </DqButton>
+            <DqButton
+              v-if="preview.still_asset_ref"
+              size="sm"
+              :type="preview.still_approved ? 'default' : 'primary'"
+              :disabled="stillBusy"
+              @click="$emit('approve-still', preview.group_id, !preview.still_approved)"
+            >
+              {{ preview.still_approved ? (zh ? '撤销通过' : 'Undo approval') : (zh ? '通过静帧' : 'Approve still') }}
+            </DqButton>
+          </div>
+        </div>
+      </section>
+
+      <section class="lv-shot-group-preview__section">
+        <header class="lv-shot-group-preview__section-head">
           <h4>{{ zh ? '白模参考' : 'Blockout reference' }}</h4>
           <span>{{ guideAssetId ? (zh ? '已绑定 1 条' : '1 clip bound') : (zh ? '未绑定' : 'Not bound') }}</span>
         </header>
@@ -241,6 +265,7 @@
       <article v-for="(take, index) in mediaBoard.takes" :key="take.take_id" class="lv-take-card" :class="{ 'is-selected': take.accepted }">
         <video :src="previewURL(take.asset_id || take.asset_ref)" controls playsinline preload="metadata" :aria-label="`${zh ? 'Take' : 'Take'} ${index + 1}`" />
         <div class="lv-take-card__meta"><span>Take {{ index + 1 }}</span><span>{{ take.duration_sec.toFixed(2) }}s</span><span v-if="take.accepted">{{ zh ? '当前成片' : 'Accepted' }}</span></div>
+        <p v-for="check in take.checks ?? []" :key="check" class="lv-shot-group-preview__error">{{ check }}</p>
         <details v-if="take.qa_card" class="lv-take-card__qa">
           <summary>{{ zh ? '质检卡片' : 'QA card' }} · {{ take.qa_card.technical_status }}<template v-if="take.qa_card.quality_tier"> · {{ take.qa_card.quality_tier }}</template></summary>
           <p>{{ zh ? '内容确认' : 'Content check' }}: {{ take.qa_card.content_status || 'pending' }}</p>
@@ -341,12 +366,15 @@ const props = defineProps<{
   sceneBindings?: Record<string, { locationId: string; lookId?: string }>;
   propsAssets?: LongVideoProp[];
   focusedShotId?: string;
+  stillBusy?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'accept-take', takeId: string): void;
   (e: 'reviewed'): void;
   (e: 'saved'): void;
+  (e: 'generate-still', groupId: string): void;
+  (e: 'approve-still', groupId: string, approved: boolean): void;
 }>();
 const { locale } = useI18n();
 const zh = computed(() => locale.value.startsWith('zh'));
@@ -354,6 +382,25 @@ const zh = computed(() => locale.value.startsWith('zh'));
 const { t: $tt } = useI18n();
 
 const editingShotId = ref('');
+
+const stillState = computed(() => {
+  const preview = props.preview;
+  if (!preview) return '';
+  const parts = [
+    !preview.still_asset_ref
+      ? (zh.value ? '未生成' : 'None')
+      : preview.still_approved
+        ? (zh.value ? '已通过' : 'Approved')
+        : (zh.value ? '待审' : 'Needs review'),
+  ];
+  if (preview.still_stale) parts.push(zh.value ? '描述已变' : 'Out of date');
+  if (preview.attempts != null && preview.max_attempts != null) {
+    parts.push(zh.value
+      ? `视频已提交 ${preview.attempts}/${preview.max_attempts} 次`
+      : `${preview.attempts}/${preview.max_attempts} video attempts`);
+  }
+  return parts.join(' · ');
+});
 
 const guideInput = ref<HTMLInputElement | null>(null);
 const guideAssetId = ref(props.preview?.guide_video_asset_ref ?? '');
@@ -991,6 +1038,9 @@ async function runSemanticReview() {
 .lv-take-card__qa-flags span { padding: 1px 7px; border-radius: var(--film-radius-pill); border: 0.5px solid var(--line); font-size: var(--film-text-2xs); }
 .lv-take-card__qa-flags .is-human { color: var(--dq-warning, var(--dq-warning)); border-color: color-mix(in srgb, var(--dq-warning, var(--dq-warning)) 45%, transparent); }
 .lv-take-card__qa-flags .is-auto { color: var(--dq-green, var(--dq-success)); border-color: color-mix(in srgb, var(--dq-green, var(--dq-success)) 45%, transparent); }
+.lv-shot-group-preview__still { display: flex; align-items: flex-start; gap: 10px; }
+.lv-shot-group-preview__still img { max-width: 120px; max-height: 213px; object-fit: contain; border-radius: var(--film-radius-sm); }
+.lv-shot-group-preview__still-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .lv-shot-group-preview__animatic video { display: block; width: 100%; max-height: 260px; background: #000; border-radius: var(--film-radius-sm); }
 .lv-review-result { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--dq-green, var(--dq-success)) 40%, transparent); border-radius: var(--film-radius-sm); font-size: var(--film-text-xs); }
 .lv-review-result.is-human { border-color: color-mix(in srgb, var(--dq-warning, var(--dq-warning)) 45%, transparent); }

@@ -1517,6 +1517,9 @@ export interface LongVideoSeriesState {
   script_parse_llm_model?: string;
   /** Delivery speed used to time dialogue; empty means 4.5 characters a second. */
   speech_chars_per_sec?: string;
+  /** "on" or "off"; unset requires a reviewed still when the image model takes references. */
+  preview_first?: string;
+  max_take_attempts?: string;
   /** Lightweight asset pointer list for reference reuse (no embedded bodies). */
   reference_asset_ids?: string[];
   /** @deprecated legacy roster — removed with the old production UI. */

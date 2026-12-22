@@ -252,6 +252,12 @@
             @update-audio-mode="onUpdateGroupAudioMode"
             @retry-failed="onRetryFailedGeneration"
             @generate-all-segments="onBatchGenerateAllSegments"
+            :still-busy="stillBusy"
+            @generate-still="(groupId: string) => onGenerateStills([groupId])"
+            @approve-still="(groupId: string, approved: boolean) => onApproveStills([groupId], approved)"
+            @generate-stills="onGenerateStills()"
+            @approve-stills="onApproveStills()"
+            @render-animatic="onRenderAnimatic"
             @select-group="onSelectBeatGroup"
             @go-script="onEditorTabChange('script')"
             @select-segment="onSelectSegment"
@@ -328,6 +334,16 @@
       @confirm="onRunConfirm"
       @cancel="runConfirmation.close"
     />
+
+    <DqDialog
+      :open="Boolean(animaticAssetId)"
+      :title="$tt('video.longVideoAnimatic')"
+      width="min(720px, 92vw)"
+      @update:open="animaticAssetId = ''"
+    >
+      <video v-if="animaticAssetId" class="lv-animatic" :src="`/api/assets/${encodeURIComponent(animaticAssetId)}/file`" controls autoplay playsinline />
+      <p v-for="warning in animaticWarnings" :key="warning" class="lv-animatic__warning">{{ warning }}</p>
+    </DqDialog>
 
     <DqDialog v-model:open="showAssetPicker" :title="$tt('assetPicker.dialogTitle')" width="70%">
       <AssetPicker media="image" @pick="onAssetPickerPick" />
@@ -4419,13 +4435,75 @@ async function onAcceptGroupTake(takeId: string) {
   acceptingTakeId.value = takeId;
   try {
     await api.production.mediaAcceptGroup(episodeId, board.group_id, { take_id: takeId, approved_by: 'workbench' });
-    await refreshMediaCandidates();
+    // Accepting can unblock or stale the shot that continues from this one.
+    await refreshOmniGroupPreviews();
     toast.success(uiLocale.value.startsWith('zh') ? '已选择用于成片的 Take' : 'Take accepted for the final cut');
   } catch (e: unknown) { toast.error(e instanceof Error ? e.message : String(e)); }
   finally { acceptingTakeId.value = ''; }
 }
 let omniPreviewToken = 0;
 const compilingGroups = ref(false);
+const stillBusy = ref(false);
+const animaticAssetId = ref('');
+const animaticWarnings = ref<string[]>([]);
+
+async function onGenerateStills(groupIds?: string[]) {
+  const episodeId = episode.value?.episode_id;
+  if (!episodeId || stillBusy.value) return;
+  const targets = groupIds
+    ?? omniGroupPreviews.value.filter((group) => !group.still_asset_ref).map((group) => group.group_id);
+  stillBusy.value = true;
+  const failed: string[] = [];
+  try {
+    await api.production.mediaCompile(episodeId, {
+      model_profile: String(omniVideoModelRef.value || '').trim(),
+      style_anchor: effectiveStyleAnchor.value,
+      output_size: episodeOutputSize.value,
+    });
+    for (const groupId of targets) {
+      try {
+        await api.production.createStill(episodeId, groupId, {
+          style_anchor: effectiveStyleAnchor.value,
+          output_size: episodeOutputSize.value,
+        });
+        await refreshOmniGroupPreviews();
+      } catch (e: unknown) {
+        failed.push(`${groupId}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    if (failed.length) toast.error(failed.join('\n'));
+  } catch (e: unknown) {
+    toast.error(e instanceof Error ? e.message : String(e));
+  } finally {
+    stillBusy.value = false;
+  }
+}
+
+async function onApproveStills(groupIds?: string[], approved = true) {
+  const episodeId = episode.value?.episode_id;
+  if (!episodeId) return;
+  try {
+    await api.production.approveStills(episodeId, { group_ids: groupIds, approved });
+    await refreshOmniGroupPreviews();
+  } catch (e: unknown) {
+    toast.error(e instanceof Error ? e.message : String(e));
+  }
+}
+
+async function onRenderAnimatic() {
+  const episodeId = episode.value?.episode_id;
+  if (!episodeId || stillBusy.value) return;
+  stillBusy.value = true;
+  try {
+    const animatic = await api.production.renderAnimatic(episodeId);
+    animaticWarnings.value = animatic.warnings;
+    animaticAssetId.value = animatic.asset_id;
+  } catch (e: unknown) {
+    toast.error(e instanceof Error ? e.message : String(e));
+  } finally {
+    stillBusy.value = false;
+  }
+}
 
 // Compiled group records lag behind a changed cut (for example after a new
 // parse). Surface that as an explicit action instead of silently recompiling.
@@ -4741,19 +4819,44 @@ async function runOmniGroupGeneration(scopeShotIds?: string[], opts?: { retry?: 
       style_anchor: effectiveStyleAnchor.value,
       output_size: episodeOutputSize.value,
     });
-    const scoped = scopeShotIds?.length
+    const { groups: planned } = await api.production.mediaPreview(lv.episode_id, {
+      model_profile: modelRef,
+      style_anchor: effectiveStyleAnchor.value,
+      output_size: episodeOutputSize.value,
+    });
+    const plannedById = new Map(planned.map((group) => [group.group_id, group]));
+    const requested = scopeShotIds?.length
       ? groups.filter((g) => g.shot_ids.some((id) => scopeShotIds.includes(id)))
       : groups;
+    const blocked = requested.filter((g) => plannedById.get(g.group_id)?.pending_reason);
+    const scoped = requested.filter((g) => !plannedById.get(g.group_id)?.pending_reason);
+    if (!scoped.length && blocked.length) {
+      toast.warning(`${blocked[0].group_id}: ${plannedById.get(blocked[0].group_id)?.pending_reason}`);
+      return;
+    }
     if (!scoped.length) {
       toast.info($tt('video.longVideoBatchNothingToDo'));
       return;
     }
     const totalSec = scoped.reduce((sum, g) => sum + g.duration_sec, 0);
+    const billedSec = scoped.reduce(
+      (sum, g) => sum + (plannedById.get(g.group_id)?.request?.requested_duration_sec ?? g.duration_sec),
+      0,
+    );
     const zh = uiLocale.value.startsWith('zh');
+    const estimate = [
+      `${scoped.length} ${zh ? '个镜头组' : 'shot groups'}`,
+      `${zh ? '成片' : 'final'} ${totalSec.toFixed(1)}s`,
+      `${zh ? '计费' : 'billed'} ${billedSec.toFixed(1)}s`,
+      modelRef,
+      ...(blocked.length
+        ? [zh ? `另有 ${blocked.length} 组未就绪，不提交` : `${blocked.length} not ready, skipped`]
+        : []),
+    ].join(' · ');
     const retry = Boolean(opts?.retry);
     try {
       await confirm(
-        `${scoped.length} ${zh ? '个镜头组' : 'shot groups'} · ${totalSec.toFixed(1)}s · ${modelRef}`,
+        estimate,
         retry ? (zh ? '重试生成镜头组' : 'Retry shot groups') : (zh ? '确认生成镜头组' : 'Generate shot groups'),
         {
           type: 'warning',
@@ -4807,6 +4910,7 @@ async function runOmniGroupGeneration(scopeShotIds?: string[], opts?: { retry?: 
       }
     }
     syncFailedGenerationRuns();
+    void refreshOmniGroupPreviews();
     const queued = runs.filter((r) => r.taskId && !r.done).length;
     if (queued) {
       ensureOmniPoll();
