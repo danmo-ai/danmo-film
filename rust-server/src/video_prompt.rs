@@ -659,7 +659,7 @@ fn camera_angle_label(angle: &str) -> &'static str {
     }
 }
 
-fn camera_move_label(movement: &str) -> &'static str {
+pub(crate) fn camera_move_label(movement: &str) -> &'static str {
     match movement {
         "static" => "固定机位",
         "push_in" => "缓慢推近",
@@ -671,7 +671,7 @@ fn camera_move_label(movement: &str) -> &'static str {
     }
 }
 
-fn camera_language(shot: &Value, moving: bool) -> String {
+pub(crate) fn camera_language(shot: &Value, moving: bool) -> String {
     let mut parts = Vec::new();
     let size = shot_size_label(&text_field(shot, "shot_size"));
     if !size.is_empty() {
@@ -730,7 +730,7 @@ fn derived_angle(pose: &Value) -> &'static str {
     }
 }
 
-fn derived_movement(start: &Value, end: &Value) -> &'static str {
+pub(crate) fn derived_movement(start: &Value, end: &Value) -> &'static str {
     let from = start.get("position").cloned().unwrap_or(Value::Null);
     let to = end.get("position").cloned().unwrap_or(Value::Null);
     let target = start.get("target").cloned().unwrap_or(Value::Null);
@@ -759,7 +759,7 @@ fn num(value: &Value, key: &str) -> f64 {
     value.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
 
-fn registry_row<'a>(
+pub(crate) fn registry_row<'a>(
     pipe: &'a Value,
     collection: &str,
     id_key: &str,
@@ -779,7 +779,7 @@ fn registry_row<'a>(
         })
 }
 
-fn character_name(pipe: &Value, id: &str) -> String {
+pub(crate) fn character_name(pipe: &Value, id: &str) -> String {
     registry_row(pipe, "characters", "character_id", id)
         .map(|row| text_field(row, "name"))
         .filter(|name| !name.is_empty())
@@ -917,7 +917,7 @@ fn performance_language(shot: &Value, pipe: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn transition_language(shot: &Value) -> String {
+pub(crate) fn transition_language(shot: &Value) -> String {
     let Some(seam) = shot.get("transition_in") else {
         return String::new();
     };

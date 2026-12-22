@@ -25,6 +25,7 @@ mod novel;
 mod paths;
 mod previz_handoff;
 mod previz_job;
+mod previz_prompt;
 mod previz_render;
 mod production;
 mod repair;
