@@ -1112,7 +1112,7 @@ fn check_shot_seams(shots: &[Value], findings: &mut Vec<GateFinding>) {
                     changes.join(", ")
                 ),
                 &format!(
-                    "either write transition_in.motivation on this shot saying why, or make this shot's spatial_intent.entry_marks match the exit of {from}"
+                    "write transition_in.motivation on this shot saying why. Only if the change was a mistake, match {from}: anchor and posture come from spatial_intent.entry_marks, but screen_side is computed from the camera station and target, so marks alone cannot change it"
                 ),
                 "needs_llm",
             ));
@@ -1385,7 +1385,26 @@ fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<Ga
         .filter_map(|shot| shot.get("duration_sec").and_then(Value::as_f64))
         .sum::<f64>();
     if total < target * 0.8 || total > target * 1.1 {
-        findings.push(finding("GATE_direction_episode_duration", "budget.episode_duration", "shot_list.duration_sec", &format!("episode duration {total:.2}s is outside the 80%-110% budget for target {target:.2}s"), "merge or split shots until the episode fits its declared duration budget", "needs_llm"));
+        findings.push(finding(
+            "GATE_direction_episode_duration",
+            "budget.episode_duration",
+            "shot_list.duration_sec",
+            &format!(
+                "episode duration {total:.2}s is outside the 80%-110% budget for target {target:.2}s"
+            ),
+            &format!(
+                "shot durations summing to {:.1}-{:.1}s: {} {:.1}s or more",
+                target * 0.8,
+                target * 1.1,
+                if total > target { "cut" } else { "add" },
+                if total > target {
+                    total - target * 1.1
+                } else {
+                    target * 0.8 - total
+                }
+            ),
+            "needs_llm",
+        ));
     }
     let max_shots = (target / 2.0).ceil().max(1.0) as usize;
     if shots.len() > max_shots {

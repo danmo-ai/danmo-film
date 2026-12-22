@@ -517,4 +517,29 @@ mod tests {
             .system(&templates)
             .contains("  video_prompt:"));
     }
+
+    #[test]
+    fn several_patches_to_one_file_in_a_reply_all_apply() {
+        let temp = tempfile::tempdir().expect("temp");
+        let path = "artifacts/scenes/S001/beats/B/shots/SH1/shot.json";
+        let allowed = |path: &str| is_direction_path(path, &[]);
+        for existing in [false, true] {
+            if existing {
+                library::write_json(&temp.path().join(path), &json!({"shot_size": "wide"}))
+                    .expect("seed");
+            } else {
+                std::fs::remove_file(temp.path().join(path)).ok();
+            }
+            let reply = json!({"files": [
+                {"path": path, "content": {"transition_in": {"motivation": "她转身"}}},
+                {"path": path, "content": {"duration_sec": 4, "transition_in": {"kind": "hard_cut"}}}
+            ]});
+            apply_files(temp.path(), &reply, allowed).expect("apply");
+            let shot = library::read_json(&temp.path().join(path)).expect("read");
+            assert_eq!(shot["transition_in"]["motivation"], "她转身");
+            assert_eq!(shot["transition_in"]["kind"], "hard_cut");
+            assert_eq!(shot["duration_sec"], 4);
+            assert_eq!(shot.get("shot_size").is_some(), existing);
+        }
+    }
 }

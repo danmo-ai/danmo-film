@@ -16,7 +16,7 @@ pub fn write_many(workspace: &Path, arguments: &Value) -> Result<Value, String> 
         .and_then(Value::as_array)
         .filter(|rows| !rows.is_empty())
         .ok_or_else(|| "files must be a non-empty array of {path, content}".to_string())?;
-    let mut planned = Vec::with_capacity(files.len());
+    let mut planned: Vec<(String, Value)> = Vec::with_capacity(files.len());
     for (index, file) in files.iter().enumerate() {
         let path = file
             .get("path")
@@ -29,10 +29,17 @@ pub fn write_many(workspace: &Path, arguments: &Value) -> Result<Value, String> 
             .filter(|value| value.is_object())
             .ok_or_else(|| format!("files[{index}].content must be a JSON object"))?;
         let mut content = content.clone();
-        if file.get("merge").and_then(Value::as_bool) == Some(true) {
-            let target = workspace.join(path);
-            let mut current = crate::library::read_json(&target)
-                .map_err(|error| format!("files[{index}] merge target {path}: {error}"))?;
+        // A reply may name one file several times, one patch per finding.
+        let earlier = planned
+            .iter()
+            .position(|(planned_path, _)| planned_path == path)
+            .map(|at| planned.remove(at).1);
+        if earlier.is_some() || file.get("merge").and_then(Value::as_bool) == Some(true) {
+            let mut current = match earlier {
+                Some(current) => current,
+                None => crate::library::read_json(&workspace.join(path))
+                    .map_err(|error| format!("files[{index}] merge target {path}: {error}"))?,
+            };
             let (Some(base), Some(patch)) = (current.as_object_mut(), content.as_object()) else {
                 return Err(format!(
                     "files[{index}] merge target {path} is not an object"
