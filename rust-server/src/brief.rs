@@ -1,6 +1,5 @@
-//! Compact views and batch writes for the authoring agent. Every agent step
-//! resends the whole conversation, so one call that writes many template files
-//! or returns the locked story as one table replaces dozens of read/write steps.
+//! Compact views and batch writes for blueprint authoring: the locked story as
+//! one table going into a stage call, and many template files coming out of it.
 
 use std::path::{Component, Path};
 
@@ -60,7 +59,7 @@ pub fn write_many(workspace: &Path, arguments: &Value) -> Result<Value, String> 
     Ok(json!({"written": written, "count": written.len(), "load": load}))
 }
 
-fn validate_artifact_path(path: &str) -> Result<(), String> {
+pub(crate) fn validate_artifact_path(path: &str) -> Result<(), String> {
     if !(path.starts_with("artifacts/") || path.starts_with("entities/")) {
         return Err("must be under artifacts/ or entities/".into());
     }
@@ -141,7 +140,10 @@ pub fn story_brief(pipeline: &Value) -> Value {
                 ["dialogue_occurrences", "action_occurrences"]
                     .iter()
                     .flat_map(|key| rows(&breakdown, key))
-                    .filter(|row| ids.iter().any(|id| id.as_str() == Some(&text(row, "occurrence_id"))))
+                    .filter(|row| {
+                        ids.iter()
+                            .any(|id| id.as_str() == Some(&text(row, "occurrence_id")))
+                    })
                     .map(|row| text(row, "text"))
                     .collect::<String>()
             };
@@ -286,7 +288,9 @@ fn coverage_hint(beat_type: &str, props: &[String]) -> String {
         "setup" => "wide or empty view that places everyone before any close-up",
         "hook" => "open close or on an insert and push_in",
         "turn" => "establish the two sides, then shot/reverse and hold on the listener's reaction",
-        "reveal" => "show the reaction before the information, or reverse that order only with a reason",
+        "reveal" => {
+            "show the reaction before the information, or reverse that order only with a reason"
+        }
         "reaction" => "medium_close or close on the listener, static or a slow push_in",
         "action" => "wide or track that keeps geography, cut on the action",
         "resolution" => "step back with a wider size or pull_out",

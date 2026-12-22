@@ -1,29 +1,33 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
 use crate::{
-    agent_host::{
-        build_story_agent, direction_execution_submit, direction_review_submit, direction_submit,
-        story_review_submit, story_submit, FilmToolContext, ProviderRouting, StoryAgent,
-        StoryLlmConfig,
-    },
     edits::mark_awaiting_blueprint,
     film_settings,
     gate::{run_story_gate, GateFinding, StoryCatalog, StoryGateRequest},
     gate_stages::{compile_spatial, run_direction_gate, run_direction_intent_gate},
     jobs::JobStore,
-    library::{find_episode, load_latest_pipeline, save_pipeline, sha256_hex, write_json},
+    library::{
+        find_episode, load_latest_pipeline, read_json, save_pipeline, sha256_hex, write_json,
+    },
+    llm, logs,
     paths::authoring_dir,
     production::run_stage_gates,
     review_rules::{direction_review_goal, story_review_goal},
-    story_context::{self, PrepareOptions},
+    stage_calls::{self, block, Caller, Kind},
+    story_context::{self, PrepareOptions, PreparedPipeline},
 };
 
 #[derive(Clone, Debug, Default)]
 pub struct AuthoringOptions {
     pub instruction: String,
     pub model: String,
+    /// Run the review calls; unset follows `defaults.blueprint_review`.
+    pub review: Option<bool>,
+    /// Let the model think before answering; unset follows
+    /// `defaults.blueprint_thinking`.
+    pub thinking: Option<bool>,
     pub prepare: PrepareOptions,
 }
 
@@ -51,6 +55,8 @@ impl AuthoringOptions {
                 .unwrap_or("")
                 .trim()
                 .to_string(),
+            review: body.get("review").and_then(Value::as_bool),
+            thinking: body.get("thinking").and_then(Value::as_bool),
             prepare: PrepareOptions {
                 scene_hints: body
                     .get("scene_hints")
@@ -77,6 +83,11 @@ impl AuthoringOptions {
                     .unwrap_or(true),
             },
         }
+    }
+
+    pub fn reviews(&self) -> bool {
+        self.review
+            .unwrap_or_else(|| film_settings::blueprint_flag("blueprint_review"))
     }
 }
 
@@ -149,48 +160,464 @@ async fn run_blueprint(
 }
 
 pub(crate) fn story_goal_scoped(
-    episode_id: &str,
     instruction: &str,
     scene_ids: &[String],
     target: f64,
     profile: &str,
 ) -> String {
     let mut goal = format!(
-        "Author story for episode {episode_id}. script.txt is the locked episode script. Read scene_index from pipeline.json and never rewrite pipeline.json. An assigned scene's breakdown.json may already hold dialogue_occurrences and action_occurrences parsed verbatim from the script: keep them, reference their ids from beats, and add the other breakdown fields with artifacts_write_many merge: true. The server sets speaker_id where speaker_name equals a character name or alias. Read catalog.json: it is the authoritative series plus retained episode entity catalog. Reuse a unique name/alias match with its exact catalog id and inherited scope; every genuinely new entity is scope=episode. Use template_list and write each story artifact to its template path. Write artifacts/story.json and only the assigned scenes' breakdown.json, analysis.json, beats/*/beat.json and space.json, plus required entity files. Beat ids are episode-wide unique: prefix every beat directory and beat_id with its scene id (for example S001_B001), never reuse B001 across scenes. Ground performance: analysis.json carries pov_character_id and dramatic_question, and every beat carries objective, obstacle, tactic, subtext and value_shift (from->to; required in spirit for hook/turn/reveal), inferred only from the script's actions and lines and left empty without evidence. Set director_profile_id={profile}. The episode target is {target} seconds. The opening story beat must use beat_type=hook, and hook/turn beats must support the short-drama pacing contract at least every 30 seconds; direction pacing is computed from story beat_type, never shot_function. Run gate_story and repair until no blocking findings remain. Do not write shot files. Do not approve.{}",
+        "Author the story artifacts for this episode in one reply: artifacts/story.json; for every writable scene breakdown.json, analysis.json, space.json and beats/*/beat.json; and every entity, look, location and prop file it needs. Set director_profile_id={profile}. The episode target is {target} seconds. The opening story beat must use beat_type=hook, and hook/turn beats must support the short-drama pacing contract at least every 30 seconds; direction pacing is computed from story beat_type, never shot_function. Do not write shot files.{}",
         scope_rule(scene_ids, "story")
     );
     let instruction = instruction.trim();
     if !instruction.is_empty() {
-        goal.push_str("\n\nAdditional instruction for this story turn only. It cannot override script facts, templates, catalog ownership, or gate rules:\n");
+        goal.push_str("\n\nAdditional instruction for this story call only. It cannot override script facts, templates, catalog ownership, or gate rules:\n");
         goal.push_str(instruction);
     }
     goal
 }
 
 pub(crate) fn direction_intent_goal_scoped(
-    episode_id: &str,
     scene_ids: &[String],
     target: f64,
     profile: &str,
 ) -> String {
     format!(
-        "Author direction shot intent for episode {episode_id}. The story gate has passed. Read script.txt and call story_brief for the locked story, registry names/looks and SceneSpace anchors; read individual story files only when the brief lacks a detail. Use template_list. Write one shot file per shot at artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.json. Cover every assigned beat exactly through source_beat_ids; one shot is one continuous camera take and cannot cross a scene. Own shot structure, shot_size, camera_angle and camera_move chosen from each beat's objective/subtext/value_shift, positive duration, verbatim dialogue_lines, cast_bindings, prop_ids, spatial_intent and transition_in. Every story dialogue occurrence is spoken in exactly one shot. These fields lock after this turn, so the duration budget, pacing and dialogue coverage must pass here. Before writing shots, write artifacts/scenes/{{scene_id}}/staging.json for each assigned scene ({{axis, blocking, key_light, emotional_arc, size_rhythm}}: the line of action, who stands and moves where, the main light's direction, how the feeling turns, and how shot sizes build) and shoot to it; story_brief suggests coverage per beat. Give each shot enough seconds to speak its lines. Shoot every close-up, camera move, angle and flashback the script itself asks for. Select existing SceneSpace anchors and write entry/exit marks for every visible cast member. Do not write start_visual, end_visual, video_prompt, audio_prompt or negative_prompt in this pass. Director profile: {}. Target duration: {target}s; fit the episode within 80%-110% and at most ceil(target/2) shots, with a hook within 3s and hook/turn at least every 30s. Pacing is computed from the source story beats' beat_type, not shot_function; the opening shot must bind a hook/turn story beat. Run compile_spatial, then gate_direction with phase=intent and repair all blockers. Do not rewrite story canon. Do not approve.{}",
+        "Author the direction shot intent for this episode in one reply: a staging.json and the shot.json files of every writable scene. The story gate has passed. Cover every beat exactly through source_beat_ids. Shot ids are unique across the episode: prefix each with its scene id (e.g. S001_SH01). Director profile: {}. Target duration: {target}s; fit the episode within 80%-110% and at most ceil(target/2) shots, with a hook within 3s and hook/turn at least every 30s. Pacing is computed from the source story beats' beat_type, not shot_function; the opening shot must bind a hook/turn story beat. Do not rewrite story canon.{}",
         crate::catalogs::director_profile_prompt(profile),
         scope_rule(scene_ids, "direction")
     )
 }
 
-pub(crate) fn direction_execution_goal_scoped(
-    episode_id: &str,
-    scene_ids: &[String],
-    profile: &str,
-) -> String {
+pub(crate) fn direction_execution_goal_scoped(profile: &str) -> String {
     format!(
-        "Author direction execution for episode {episode_id}. Shot structure and spatial intent are locked. Read locked-direction.json and call compile_spatial to read the locked per-shot camera, axis, entry/exit and blocking table. Do not change shot ids, beat/source coverage, dialogue, cast/props, shot_size, camera_angle, camera_move, duration, spatial_intent or transition_in. Write coherent start_visual, end_visual, video_prompt, audio_prompt, optional negative_prompt, composition and performance on each assigned shot. performance is [{{character_id, action, emotion, subtext}}] for bound cast only, turning the beat's objective and subtext into a visible, playable action. Name cast_bindings characters and looks in the visual prose; stable appearance remains in entity files. Performance, lighting and sound must agree with the locked spatial table. Director profile: {}. Run gate_direction with phase=execution and repair execution-field blockers only. Do not approve.{}",
+        "Write the execution fields of the listed shots. Their structure, camera, blocking and timing are locked and compiled. Director profile: {}.",
         crate::catalogs::director_profile_prompt(profile),
-        scope_rule(scene_ids, "direction execution")
     )
 }
+
+/// Shots per execution call; the calls run side by side.
+const SHOTS_PER_CALL: usize = 6;
+/// Repair calls a blocked stage gets before the run fails.
+const MAX_REPAIRS: usize = 2;
+
+const SHOT_STRUCTURE: &[&str] = &[
+    "shot_id",
+    "scene_id",
+    "source_beat_ids",
+    "shot_size",
+    "shot_function",
+    "camera_angle",
+    "camera_move",
+    "duration_sec",
+    "transition_in",
+    "source_start_line",
+    "source_end_line",
+    "excerpt",
+    "dialogue_lines",
+    "cast_bindings",
+    "prop_ids",
+    "spatial",
+    "blocking",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Story,
+    StoryReview,
+    Intent,
+    Execution,
+    DirectionReview,
+}
+
+impl Stage {
+    fn key(self) -> &'static str {
+        match self {
+            Stage::Story => "story",
+            Stage::StoryReview => "story_review",
+            Stage::Intent => "direction_intent",
+            Stage::Execution => "direction_execution",
+            Stage::DirectionReview => "direction_review",
+        }
+    }
+}
+
+/// One authoring run: the locked inputs and the workspace the stages fill.
+struct Blueprint {
+    episode_id: String,
+    script: String,
+    workspace: PathBuf,
+    prepared: PreparedPipeline,
+    target: f64,
+    profile: String,
+    templates: String,
+    models: StageModels,
+    caller: Caller,
+}
+
+impl Blueprint {
+    /// Scenes whose shots this run writes.
+    fn direction_scenes(&self) -> Vec<String> {
+        if !self.prepared.changed_scene_ids.is_empty() {
+            return self.prepared.changed_scene_ids.clone();
+        }
+        self.scene_ids()
+    }
+
+    fn scene_ids(&self) -> Vec<String> {
+        self.prepared
+            .pipeline
+            .get("scene_index")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|scene| scene.get("scene_id")?.as_str().map(str::to_string))
+            .collect()
+    }
+
+    fn load(&self) -> Result<Value, String> {
+        let mut pipeline = crate::artifacts::load_workspace(&self.workspace)?;
+        apply_source_lock(&mut pipeline, &self.prepared.pipeline);
+        Ok(pipeline)
+    }
+
+    async fn ask(&self, stage: Stage, kind: Kind, user: &str) -> Result<Value, String> {
+        let model = self.models.of(stage);
+        self.caller
+            .ask(stage.key(), model, &kind.system(&self.templates), user)
+            .await
+    }
+
+    fn script_block(&self) -> String {
+        block("Script (line numbers)", stage_calls::numbered(&self.script))
+    }
+
+    fn story_context(&self) -> String {
+        let scene_index = self
+            .prepared
+            .pipeline
+            .get("scene_index")
+            .cloned()
+            .unwrap_or_default();
+        format!(
+            "{}{}{}{}",
+            self.script_block(),
+            block("Scene index (locked)", scene_index),
+            block("Catalog", &self.prepared.catalog),
+            block(
+                "Current story files",
+                stage_calls::files_listing(&self.workspace, |path| {
+                    stage_calls::is_story_path(path, &[])
+                })
+            )
+        )
+    }
+
+    async fn write_story(&self, stage: Stage, kind: Kind, task: &str) -> Result<(), String> {
+        let user = format!("{}{}", block("Task", task), self.story_context());
+        let reply = self.ask(stage, kind, &user).await?;
+        let scope = &self.prepared.story_scene_ids;
+        let applied = stage_calls::apply_files(&self.workspace, &reply, |path| {
+            stage_calls::is_story_path(path, scope)
+        })?;
+        self.note_rejected(stage, &applied.rejected);
+        crate::artifacts::normalize_duplicate_beat_ids(&self.workspace)?;
+        Ok(())
+    }
+
+    /// The story table without the shots this run is about to replace.
+    fn brief(&self, scene_ids: &[String]) -> Result<Value, String> {
+        let mut brief = crate::brief::story_brief(&self.load()?);
+        if let Some(map) = brief.as_object_mut() {
+            map.remove("shots");
+        }
+        if let Some(scenes) = brief.get_mut("scenes").and_then(Value::as_array_mut) {
+            scenes.retain(|scene| {
+                let id = scene.get("scene_id").and_then(Value::as_str).unwrap_or("");
+                scene_ids.iter().any(|item| item == id)
+            });
+        }
+        Ok(brief)
+    }
+
+    fn spaces(&self, scene_ids: &[String]) -> String {
+        stage_calls::files_listing(&self.workspace, |path| {
+            scene_ids
+                .iter()
+                .any(|id| path == format!("artifacts/scenes/{id}/space.json"))
+        })
+    }
+
+    async fn write_intent(&self, task: &str, repairing: bool) -> Result<(), String> {
+        let scenes = self.direction_scenes();
+        let mut user = format!(
+            "{}{}{}{}",
+            block("Task", task),
+            self.script_block(),
+            block("Story brief", self.brief(&scenes)?),
+            block("SceneSpace", self.spaces(&scenes)),
+        );
+        if repairing {
+            user.push_str(&block(
+                "Current direction files",
+                stage_calls::files_listing(&self.workspace, |path| {
+                    stage_calls::is_direction_path(path, &scenes)
+                }),
+            ));
+        }
+        let reply = self.ask(Stage::Intent, Kind::Intent, &user).await?;
+        if !repairing {
+            remove_shots(&self.workspace, &scenes)?;
+        }
+        let applied = stage_calls::apply_files(&self.workspace, &reply, |path| {
+            // A blocked repair may need a camera station the scene lacks.
+            stage_calls::is_direction_path(path, &scenes)
+                || (repairing
+                    && path.ends_with("/space.json")
+                    && stage_calls::is_story_path(path, &scenes))
+        })?;
+        self.note_rejected(Stage::Intent, &applied.rejected);
+        self.order_shots(&applied.written)
+    }
+
+    /// Editorial order is scene, then source line, then the order the model
+    /// wrote the shots in.
+    fn order_shots(&self, written: &[String]) -> Result<(), String> {
+        let written = written
+            .iter()
+            .filter_map(|path| path.strip_suffix("/shot.json")?.rsplit('/').next())
+            .collect::<Vec<_>>();
+        let scenes = self.scene_ids();
+        let mut shots = self
+            .load()?
+            .get("shot_list")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        shots.sort_by_key(|shot| {
+            let text = |key: &str| shot.get(key).and_then(Value::as_str).unwrap_or("");
+            (
+                scenes.iter().position(|id| id == text("scene_id")),
+                shot.get("source_start_line").and_then(Value::as_i64),
+                written.iter().position(|id| *id == text("shot_id")),
+            )
+        });
+        let order = shots
+            .iter()
+            .filter_map(|shot| shot.get("shot_id").cloned())
+            .collect::<Vec<_>>();
+        let index_path = self.workspace.join("pipeline.json");
+        let mut index = read_json(&index_path)?;
+        index["shot_order"] = json!(order);
+        write_json(&index_path, &index)
+    }
+
+    /// Ids of the shots this run writes, in editorial order.
+    fn target_shots(&self, pipeline: &Value) -> Vec<String> {
+        let scenes = self.direction_scenes();
+        pipeline
+            .get("shot_list")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|shot| {
+                let id = shot.get("scene_id").and_then(Value::as_str).unwrap_or("");
+                scenes.iter().any(|item| item == id)
+            })
+            .filter_map(|shot| shot.get("shot_id")?.as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// The message for a call that writes the execution fields of `ids`.
+    fn shot_message(&self, task: &str, pipeline: &Value, ids: &[String]) -> Result<String, String> {
+        let shots = pipeline
+            .get("shot_list")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let text = |shot: &Value, key: &str| {
+            shot.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+        let wanted = shots
+            .iter()
+            .filter(|shot| ids.contains(&text(shot, "shot_id")))
+            .collect::<Vec<_>>();
+        let scenes = wanted
+            .iter()
+            .map(|shot| text(shot, "scene_id"))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let fields = [SHOT_STRUCTURE, stage_calls::EXECUTION_FIELDS].concat();
+        let table = wanted
+            .iter()
+            .map(|shot| stage_calls::pick(shot, &fields).to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let sequence = shots
+            .iter()
+            .map(|shot| {
+                format!(
+                    "{} {} {} {}",
+                    text(shot, "shot_id"),
+                    text(shot, "shot_size"),
+                    text(shot, "camera_move"),
+                    text(shot, "excerpt")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(format!(
+            "{}{}{}{}{}",
+            block("Task", task),
+            self.script_block(),
+            block("Story brief", self.brief(&scenes)?),
+            block("Whole cut, for continuity", sequence),
+            block(
+                format!("Shots to write ({})", ids.join(", ")).as_str(),
+                table
+            ),
+        ))
+    }
+
+    /// Writes execution fields for `ids`, several calls at once.
+    async fn write_execution(&self, task: &str, ids: &[String]) -> Result<(), String> {
+        let mut pipeline = self.load()?;
+        let system = Kind::Execution.system(&self.templates);
+        let mut calls = tokio::task::JoinSet::new();
+        for batch in ids.chunks(SHOTS_PER_CALL) {
+            let batch = batch.to_vec();
+            let user = self.shot_message(task, &pipeline, &batch)?;
+            let (caller, system) = (self.caller.clone(), system.clone());
+            let model = self.models.of(Stage::Execution).to_string();
+            calls.spawn(async move {
+                let stage = Stage::Execution.key();
+                let reply = caller.ask(stage, &model, &system, &user).await?;
+                Ok::<_, String>((batch, reply))
+            });
+        }
+        while let Some(done) = calls.join_next().await {
+            let (batch, reply) = done.map_err(|error| error.to_string())??;
+            stage_calls::apply_shots(&mut pipeline, &reply, &batch);
+        }
+        crate::artifacts::write_workspace(&self.workspace, &pipeline)
+    }
+
+    fn blockers(&self, stage: Stage) -> Result<Vec<String>, String> {
+        let source = &self.prepared.pipeline;
+        match stage {
+            Stage::Story | Stage::StoryReview => story_gate_blockers(
+                &self.workspace,
+                &self.script,
+                &self.episode_id,
+                &self.prepared.catalog,
+                source,
+            ),
+            Stage::Intent => direction_gate_blockers(&self.workspace, &self.script, false, source),
+            Stage::Execution | Stage::DirectionReview => {
+                direction_gate_blockers(&self.workspace, &self.script, true, source)
+            }
+        }
+    }
+
+    /// Runs the stage gate and, while it blocks, asks for a fix of only what the
+    /// findings name. Returns whether a repair ran.
+    async fn close_gate(&self, stage: Stage) -> Result<bool, String> {
+        let mut repairs = 0;
+        loop {
+            let open = self.blockers(stage)?;
+            self.log_gate(stage, open.len());
+            if open.is_empty() {
+                return Ok(repairs > 0);
+            }
+            if repairs == MAX_REPAIRS {
+                return Err(format!(
+                    "{} gate is blocking: {}",
+                    stage.key().replace('_', " "),
+                    open.iter().take(5).cloned().collect::<Vec<_>>().join(" | ")
+                ));
+            }
+            repairs += 1;
+            let task = format!(
+                "The gate still blocks. Fix only what these findings name and return only what you change. Do not rewrite, add or delete anything else.\n\n- {}",
+                open.join("\n- ")
+            );
+            match stage {
+                Stage::Story | Stage::StoryReview => {
+                    let kind = if stage == Stage::Story {
+                        Kind::Story
+                    } else {
+                        Kind::StoryReview
+                    };
+                    self.write_story(stage, kind, &task).await?;
+                }
+                Stage::Intent => self.write_intent(&task, true).await?,
+                Stage::Execution | Stage::DirectionReview => {
+                    let pipeline = self.load()?;
+                    let targets = self.target_shots(&pipeline);
+                    let named = targets
+                        .iter()
+                        .filter(|id| {
+                            open.iter()
+                                .any(|line| line.split(['.', ' ', ':']).any(|word| word == *id))
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    let ids = if named.is_empty() { targets } else { named };
+                    self.write_execution(&task, &ids).await?;
+                }
+            }
+        }
+    }
+
+    fn log_gate(&self, stage: Stage, blocking: usize) {
+        let gate = match stage {
+            Stage::Story | Stage::StoryReview => "gate_story",
+            _ => "gate_direction",
+        };
+        let _ = logs::append(json!({
+            "kind": "gate",
+            "operation": "blueprint",
+            "episode_id": self.episode_id,
+            "run_id": self.caller.run_id,
+            "step": stage.key(),
+            "gate": gate,
+            "status": "completed",
+            "blocking": blocking > 0,
+            "blocking_findings": blocking,
+        }));
+    }
+
+    fn note_rejected(&self, stage: Stage, rejected: &[String]) {
+        if !rejected.is_empty() {
+            tracing::warn!(
+                stage = stage.key(),
+                ?rejected,
+                "stage reply touched files outside its scope; ignored"
+            );
+        }
+    }
+}
+
+fn remove_shots(workspace: &Path, scene_ids: &[String]) -> Result<(), String> {
+    for scene_id in scene_ids {
+        let beats = workspace
+            .join("artifacts/scenes")
+            .join(scene_id)
+            .join("beats");
+        for beat in std::fs::read_dir(beats).into_iter().flatten().flatten() {
+            let shots = beat.path().join("shots");
+            if shots.exists() {
+                std::fs::remove_dir_all(&shots).map_err(|error| error.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn author_episode(
     episode_id: &str,
     options: &AuthoringOptions,
@@ -213,7 +640,6 @@ async fn author_episode(
     std::fs::write(workspace.join("script.txt"), &script).map_err(|error| error.to_string())?;
     let existing = load_latest_pipeline(episode_id).unwrap_or(json!({}));
     let prepared = story_context::prepare(episode_id, &script, &existing, &options.prepare)?;
-    let changed_scene_ids = prepared.changed_scene_ids.clone();
     let target = prepared
         .pipeline
         .get("target_duration_sec")
@@ -254,244 +680,122 @@ async fn author_episode(
         return Ok(json!({}));
     }
 
-    let skills = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("skills");
-    let store = authoring_dir().join("agent.db");
-    let film = FilmToolContext {
+    let run = Blueprint {
         episode_id: episode_id.to_string(),
-        catalog: prepared.catalog.clone(),
-        source_lock: prepared.pipeline.clone(),
-        ..Default::default()
+        script,
+        workspace,
+        prepared,
+        target,
+        profile,
+        templates: crate::templates::read_template_source(&crate::templates::template_source())?,
+        models,
+        caller: Caller {
+            episode_id: episode_id.to_string(),
+            run_id: format!("blueprint_{}", uuid::Uuid::new_v4().simple()),
+            job_id: progress
+                .map(|(_, job_id)| job_id.to_string())
+                .unwrap_or_default(),
+            thinking: options
+                .thinking
+                .unwrap_or_else(|| film_settings::blueprint_flag("blueprint_thinking")),
+        },
     };
-    let mut routing = ProviderRouting::single(models.story.clone(), "blueprint", episode_id);
-    routing.stages = models.by_stage();
-    let agent = build_story_agent(&store, workspace.clone(), skills, routing, film)?;
-    let workspace_text = workspace.to_string_lossy().to_string();
-
+    let review = options.reviews();
     let mut repairs = Vec::new();
     let mut reviews = serde_json::Map::new();
-    let story_blockers = || {
-        story_gate_blockers(
-            &workspace,
-            &script,
-            episode_id,
-            &prepared.catalog,
-            &prepared.pipeline,
-        )
-    };
-    let story_scene_ids = prepared.story_scene_ids.clone();
-    if !story_scene_ids.is_empty() || !options.instruction.is_empty() {
-        let goal = story_goal_scoped(
-            episode_id,
-            &options.instruction,
-            &story_scene_ids,
-            target,
-            &profile,
-        );
+
+    if !run.prepared.story_scene_ids.is_empty() || !options.instruction.is_empty() {
         report_progress(progress, "story_scenes", 0.1);
-        let story = agent
-            .agent
-            .submit_and_wait(story_submit(
-                &workspace_text,
-                episode_id,
-                &goal,
-                &models.story,
-            ))
-            .await
-            .map_err(|error| error.to_string())?;
-        require_completed("story", &story.status, &story.summary)?;
-        crate::artifacts::normalize_duplicate_beat_ids(&workspace)?;
-        let repaired = close_gate(&agent, "story", "gate_story", &story_blockers, |goal| {
-            let goal = with_scope(goal, &story_scene_ids, "story");
-            story_submit(&workspace_text, episode_id, &goal, &models.story)
-        })
-        .await?;
-        if repaired {
+        let task = story_goal_scoped(
+            &options.instruction,
+            &run.prepared.story_scene_ids,
+            run.target,
+            &run.profile,
+        );
+        run.write_story(Stage::Story, Kind::Story, &task).await?;
+        if run.close_gate(Stage::Story).await? {
             repairs.push("story");
         }
-
-        let before = crate::artifacts::load_workspace(&workspace)?;
-        let review_goal = with_scope(
-            story_review_goal(episode_id),
-            &story_scene_ids,
-            "story review",
-        );
-        report_progress(progress, "story_review", 0.28);
-        let story_review = agent
-            .agent
-            .submit_and_wait(story_review_submit(
-                &workspace_text,
-                episode_id,
-                &review_goal,
-                &models.story_review,
-            ))
-            .await
-            .map_err(|error| error.to_string())?;
-        require_completed("story review", &story_review.status, &story_review.summary)?;
-        let after = crate::artifacts::load_workspace(&workspace)?;
-        reviews.insert(
-            "story".into(),
-            json!({"changed": changed_artifacts(&before, &after)}),
-        );
+        if review {
+            report_progress(progress, "story_review", 0.28);
+            let before = run.load()?;
+            let task = with_scope(
+                story_review_goal(),
+                &run.prepared.story_scene_ids,
+                "story review",
+            );
+            run.write_story(Stage::StoryReview, Kind::StoryReview, &task)
+                .await?;
+            if run.close_gate(Stage::StoryReview).await? {
+                repairs.push("story_review");
+            }
+            reviews.insert(
+                "story".into(),
+                json!({"changed": changed_artifacts(&before, &run.load()?)}),
+            );
+        }
     }
-    crate::artifacts::normalize_duplicate_beat_ids(&workspace)?;
-    let repaired = close_gate(
-        &agent,
-        "story review",
-        "gate_story",
-        &story_blockers,
-        |goal| {
-            let goal = with_scope(goal, &story_scene_ids, "story review");
-            story_review_submit(&workspace_text, episode_id, &goal, &models.story_review)
-        },
-    )
-    .await?;
-    if repaired {
-        repairs.push("story_review");
-    }
-
-    let intent_goal =
-        direction_intent_goal_scoped(episode_id, &changed_scene_ids, target, &profile);
-    report_progress(progress, "direction_scenes", 0.46);
-    let intent = agent
-        .agent
-        .submit_and_wait(direction_submit(
-            &workspace_text,
-            episode_id,
-            &intent_goal,
-            &models.direction_intent,
-        ))
-        .await
-        .map_err(|error| error.to_string())?;
-    require_completed("direction intent", &intent.status, &intent.summary)?;
-    let repaired = close_gate(
-        &agent,
-        "direction intent",
-        "compile_spatial, then gate_direction with phase=intent",
-        &|| direction_gate_blockers(&workspace, &script, false, &prepared.pipeline),
-        |goal| {
-            let goal = with_scope(goal, &changed_scene_ids, "direction");
-            direction_submit(&workspace_text, episode_id, &goal, &models.direction_intent)
-        },
-    )
-    .await?;
-    if repaired {
-        repairs.push("direction_intent");
-    }
-    let locked_direction = crate::artifacts::load_workspace(&workspace)?;
-    write_json(
-        &workspace.join("locked-direction.json"),
-        &direction_lock_document(&locked_direction),
-    )?;
-
-    let execution_goal = direction_execution_goal_scoped(episode_id, &changed_scene_ids, &profile);
-    report_progress(progress, "direction_execution", 0.64);
-    let execution = agent
-        .agent
-        .submit_and_wait(direction_execution_submit(
-            &workspace_text,
-            episode_id,
-            &execution_goal,
-            &models.direction_execution,
-        ))
-        .await
-        .map_err(|error| error.to_string())?;
-    require_completed("direction execution", &execution.status, &execution.summary)?;
-
-    let locked_shots_kept = |stage: &str| -> Result<Value, String> {
-        let current = crate::artifacts::load_workspace(&workspace)
-            .map_err(|error| format!("{stage} finished without artifact files: {error}"))?;
-        enforce_direction_lock(&locked_direction, &current)
-            .map_err(|error| format!("{stage} violated its lock: {error}"))?;
-        Ok(current)
-    };
-    let execution_blockers =
-        || direction_gate_blockers(&workspace, &script, true, &prepared.pipeline);
-    locked_shots_kept("direction execution")?;
-    let repaired = close_gate(
-        &agent,
-        "direction execution",
-        "gate_direction with phase=execution",
-        &execution_blockers,
-        |goal| {
-            let goal = with_scope(goal, &changed_scene_ids, "direction execution");
-            direction_execution_submit(
-                &workspace_text,
-                episode_id,
-                &goal,
-                &models.direction_execution,
-            )
-        },
-    )
-    .await?;
-    if repaired {
-        repairs.push("direction_execution");
-    }
-    let executed = locked_shots_kept("direction execution")?;
-    let craft = crate::craft_lint::lint_craft(&executed, true);
-    let review_goal = with_scope(
-        format!(
-            "{}\n\n{}",
-            direction_review_goal(episode_id),
-            crate::craft_lint::craft_summary(&craft, 12)
-        ),
-        &changed_scene_ids,
-        "direction review",
-    );
-    report_progress(progress, "direction_review", 0.82);
-    let direction_review = agent
-        .agent
-        .submit_and_wait(direction_review_submit(
-            &workspace_text,
-            episode_id,
-            &review_goal,
-            &models.direction_review,
-        ))
-        .await
-        .map_err(|error| error.to_string())?;
-    require_completed(
-        "direction review",
-        &direction_review.status,
-        &direction_review.summary,
-    )?;
-    let reviewed = locked_shots_kept("direction review")?;
-    reviews.insert(
-        "direction".into(),
-        json!({
-            "changed": changed_artifacts(&executed, &reviewed),
-            "craft_before": craft.score(),
-            "craft_after": crate::craft_lint::lint_craft(&reviewed, true).score(),
-        }),
-    );
-    let repaired = close_gate(
-        &agent,
-        "direction review",
-        "gate_direction with phase=execution",
-        &execution_blockers,
-        |goal| {
-            let goal = with_scope(goal, &changed_scene_ids, "direction review");
-            direction_review_submit(&workspace_text, episode_id, &goal, &models.direction_review)
-        },
-    )
-    .await?;
-    if repaired {
-        repairs.push("direction_review");
-    }
-
-    let mut pipeline = locked_shots_kept("direction review")?;
-    report_progress(progress, "blueprint", 0.95);
-    apply_source_lock(&mut pipeline, &prepared.pipeline);
-    normalize_entity_ownership(&mut pipeline, episode_id, &prepared.catalog);
-    if pipeline
-        .get("shot_list")
-        .and_then(Value::as_array)
-        .map(|rows| rows.is_empty())
-        .unwrap_or(true)
-    {
+    // Catches a story that was reused but no longer passes.
+    let open = run.blockers(Stage::Story)?;
+    if !open.is_empty() {
         return Err(format!(
-            "direction produced no shots: {}",
-            execution.summary
+            "story gate is blocking: {}",
+            open.iter().take(5).cloned().collect::<Vec<_>>().join(" | ")
         ));
     }
+
+    report_progress(progress, "direction_scenes", 0.46);
+    let task =
+        direction_intent_goal_scoped(&run.prepared.changed_scene_ids, run.target, &run.profile);
+    run.write_intent(&task, false).await?;
+    if run.close_gate(Stage::Intent).await? {
+        repairs.push("direction_intent");
+    }
+
+    report_progress(progress, "direction_execution", 0.64);
+    let targets = run.target_shots(&run.load()?);
+    if targets.is_empty() {
+        return Err("direction produced no shots".into());
+    }
+    run.write_execution(&direction_execution_goal_scoped(&run.profile), &targets)
+        .await?;
+    if run.close_gate(Stage::Execution).await? {
+        repairs.push("direction_execution");
+    }
+
+    if review {
+        report_progress(progress, "direction_review", 0.82);
+        let before = run.load()?;
+        let craft = crate::craft_lint::lint_craft(&before, true);
+        let task = format!(
+            "{}\n\n{}",
+            direction_review_goal(),
+            crate::craft_lint::craft_summary(&craft, 12)
+        );
+        let user = run.shot_message(&task, &before, &targets)?;
+        let reply = run
+            .ask(Stage::DirectionReview, Kind::DirectionReview, &user)
+            .await?;
+        let mut pipeline = run.load()?;
+        stage_calls::apply_shots(&mut pipeline, &reply, &targets);
+        crate::artifacts::write_workspace(&run.workspace, &pipeline)?;
+        if run.close_gate(Stage::DirectionReview).await? {
+            repairs.push("direction_review");
+        }
+        let after = run.load()?;
+        reviews.insert(
+            "direction".into(),
+            json!({
+                "changed": changed_artifacts(&before, &after),
+                "craft_before": craft.score(),
+                "craft_after": crate::craft_lint::lint_craft(&after, true).score(),
+            }),
+        );
+    }
+
+    let mut pipeline = run.load()?;
+    report_progress(progress, "blueprint", 0.95);
+    normalize_entity_ownership(&mut pipeline, episode_id, &run.prepared.catalog);
     compile_spatial(&mut pipeline)?;
     require_same_script(episode_id, &pipeline)?;
     save_pipeline(episode_id, &pipeline)?;
@@ -524,85 +828,6 @@ async fn author_episode(
     Ok(json!({"repair_turns": repairs, "reviews": reviews}))
 }
 
-const LOCKED_SHOT_FIELDS: &[&str] = &[
-    "shot_id",
-    "scene_id",
-    "source_beat_ids",
-    "shot_size",
-    "shot_function",
-    "camera_angle",
-    "camera_move",
-    "duration_sec",
-    "spatial_intent",
-    "transition_in",
-    "control_mode",
-    "source_start_line",
-    "source_end_line",
-    "excerpt",
-    "dialogue_lines",
-    "cast_bindings",
-    "prop_ids",
-];
-
-fn direction_lock_document(pipeline: &Value) -> Value {
-    let shots = pipeline
-        .get("shot_list")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|shot| {
-            let mut locked = serde_json::Map::new();
-            for field in LOCKED_SHOT_FIELDS {
-                if let Some(value) = shot.get(*field) {
-                    locked.insert((*field).into(), value.clone());
-                }
-            }
-            Value::Object(locked)
-        })
-        .collect::<Vec<_>>();
-    json!({"contract":"film.direction.lock.t1","shots":shots})
-}
-
-fn locked_shot_map(pipeline: &Value) -> std::collections::BTreeMap<String, Value> {
-    pipeline
-        .get("shot_list")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|shot| {
-            let id = shot.get("shot_id")?.as_str()?.to_string();
-            let mut locked = serde_json::Map::new();
-            for field in LOCKED_SHOT_FIELDS {
-                if let Some(value) = shot.get(*field) {
-                    locked.insert((*field).into(), value.clone());
-                }
-            }
-            Some((id, Value::Object(locked)))
-        })
-        .collect()
-}
-
-fn enforce_direction_lock(locked: &Value, current: &Value) -> Result<(), String> {
-    let expected = locked_shot_map(locked);
-    let actual = locked_shot_map(current);
-    if expected.keys().collect::<Vec<_>>() != actual.keys().collect::<Vec<_>>() {
-        return Err("direction execution/review added, removed or renamed locked shots".into());
-    }
-    for (id, before) in expected {
-        let after = &actual[&id];
-        for field in LOCKED_SHOT_FIELDS {
-            if before.get(*field) != after.get(*field) {
-                return Err(format!(
-                    "direction execution/review changed locked field {id}.{field}"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 fn apply_source_lock(pipeline: &mut Value, lock: &Value) {
     for key in [
         "schema_version",
@@ -619,11 +844,11 @@ fn apply_source_lock(pipeline: &mut Value, lock: &Value) {
     }
 }
 pub fn model_label(model_ref: &str) -> Result<String, String> {
-    let llm = story_llm(model_ref)?;
-    Ok(format!("{}/{}", llm.provider_id, llm.model_id))
+    let (provider_id, model_id) = llm::model_identity(model_ref)?;
+    Ok(format!("{provider_id}/{model_id}"))
 }
 
-/// Settings key that pins the model for one blueprint turn.
+/// Settings key that pins the model for one blueprint stage.
 pub fn stage_model_key(stage: &str) -> &'static str {
     match stage {
         "story" => "story_llm",
@@ -632,8 +857,8 @@ pub fn stage_model_key(stage: &str) -> &'static str {
     }
 }
 
-/// Model ref for one blueprint turn: the stage setting when pinned, otherwise
-/// the run (series) model, otherwise the default create model.
+/// Model ref for one blueprint stage: the stage setting when pinned, otherwise
+/// the run (series) model; empty means the default create model.
 pub fn stage_model_ref(stage: &str, run_model: &str) -> String {
     let pinned = film_settings::blueprint_stage_model(stage_model_key(stage));
     if pinned.is_empty() {
@@ -647,57 +872,31 @@ pub fn stage_model_label(stage: &str, run_model: &str) -> Result<String, String>
     model_label(&stage_model_ref(stage, run_model))
 }
 
-pub(crate) struct StageModels {
-    pub story: StoryLlmConfig,
-    pub story_review: StoryLlmConfig,
-    pub direction_intent: StoryLlmConfig,
-    pub direction_execution: StoryLlmConfig,
-    pub direction_review: StoryLlmConfig,
-}
+struct StageModels([(Stage, String); 5]);
 
 impl StageModels {
     fn resolve(run_model: &str) -> Result<Self, String> {
-        let pick = |stage: &str| {
-            story_llm(&stage_model_ref(stage, run_model))
-                .map_err(|error| format!("{stage} model: {error}"))
+        let pick = |stage: Stage| {
+            stage_model_label(stage.key(), run_model)
+                .map(|model| (stage, model))
+                .map_err(|error| format!("{} model: {error}", stage.key()))
         };
-        Ok(Self {
-            story: pick("story")?,
-            story_review: pick("story_review")?,
-            direction_intent: pick("direction_intent")?,
-            direction_execution: pick("direction_execution")?,
-            direction_review: pick("direction_review")?,
-        })
+        Ok(Self([
+            pick(Stage::Story)?,
+            pick(Stage::StoryReview)?,
+            pick(Stage::Intent)?,
+            pick(Stage::Execution)?,
+            pick(Stage::DirectionReview)?,
+        ]))
     }
 
-    fn by_stage(&self) -> std::collections::BTreeMap<String, StoryLlmConfig> {
-        [
-            ("story", &self.story),
-            ("story_review", &self.story_review),
-            ("direction_intent", &self.direction_intent),
-            ("direction_execution", &self.direction_execution),
-            ("direction_review", &self.direction_review),
-        ]
-        .into_iter()
-        .map(|(stage, config)| (stage.to_string(), config.clone()))
-        .collect()
+    fn of(&self, stage: Stage) -> &str {
+        self.0
+            .iter()
+            .find(|(key, _)| *key == stage)
+            .map(|(_, model)| model.as_str())
+            .unwrap_or("")
     }
-}
-
-fn story_llm(model_ref: &str) -> Result<StoryLlmConfig, String> {
-    let (provider_id, model_id, base_url, api_key) =
-        if let Some((provider, model)) = model_ref.split_once('/') {
-            let (_, base, key) = film_settings::profile_credentials(provider, "chat")?;
-            (provider.to_string(), model.to_string(), base, key)
-        } else {
-            film_settings::default_llm()?
-        };
-    Ok(StoryLlmConfig {
-        provider_id,
-        model_id,
-        base_url,
-        api_key,
-    })
 }
 
 /// The blocking findings of the story gate; empty when the stage may move on.
@@ -776,39 +975,6 @@ fn blocker_lines(findings: &[GateFinding], shots: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// Gives a blocked stage one turn that may only touch what the findings name,
-/// so a few missing fields do not cost a full rerun. Returns whether it ran.
-async fn close_gate(
-    agent: &StoryAgent,
-    stage: &str,
-    gate_tool: &str,
-    blockers: &impl Fn() -> Result<Vec<String>, String>,
-    submit: impl FnOnce(String) -> agent_core::SubmitRun,
-) -> Result<bool, String> {
-    let open = blockers()?;
-    if open.is_empty() {
-        return Ok(false);
-    }
-    let goal = format!(
-        "The {stage} gate still blocks. Fix only what the findings below name. Do not rewrite, add or delete anything else. Then run {gate_tool} and stop when it reports no blockers. Do not approve.\n\n- {}",
-        open.join("\n- ")
-    );
-    let run = agent
-        .agent
-        .submit_and_wait(submit(goal))
-        .await
-        .map_err(|error| error.to_string())?;
-    require_completed(&format!("{stage} repair"), &run.status, &run.summary)?;
-    let open = blockers()?;
-    if open.is_empty() {
-        return Ok(true);
-    }
-    Err(format!(
-        "{stage} gate is blocking: {}",
-        open.iter().take(5).cloned().collect::<Vec<_>>().join(" | ")
-    ))
-}
-
 /// How many story, scene, entity and shot records a turn added, removed or edited.
 fn changed_artifacts(before: &Value, after: &Value) -> usize {
     fn records(pipeline: &Value) -> std::collections::BTreeMap<String, Value> {
@@ -870,14 +1036,6 @@ fn require_same_script(episode_id: &str, pipeline: &Value) -> Result<(), String>
         return Err("剧本在解析过程中被修改，本次结果未保存，请重新解析".into());
     }
     Ok(())
-}
-
-fn require_completed(stage: &str, status: &str, summary: &str) -> Result<(), String> {
-    if status == "completed" {
-        Ok(())
-    } else {
-        Err(format!("{stage} turn {status}: {summary}"))
-    }
 }
 
 fn scope_rule(scene_ids: &[String], stage: &str) -> String {
@@ -1057,19 +1215,5 @@ mod tests {
         after["shot_list"][0]["video_prompt"] = json!("b");
         after["shot_list"].as_array_mut().unwrap().pop();
         assert_eq!(changed_artifacts(&before, &after), 2);
-    }
-
-    #[test]
-    fn direction_lock_allows_prompts_but_rejects_structural_drift() {
-        let locked = json!({"shot_list":[{
-            "shot_id":"S001_SH01","scene_id":"S001","source_beat_ids":["S001_B01"],
-            "shot_size":"wide","duration_sec":4.0,"dialogue_lines":[],
-            "cast_bindings":[],"prop_ids":[],"spatial_intent":{"space_id":"sp_1"}
-        }]});
-        let mut execution = locked.clone();
-        execution["shot_list"][0]["video_prompt"] = json!("固定镜头");
-        enforce_direction_lock(&locked, &execution).expect("prompt edit");
-        execution["shot_list"][0]["duration_sec"] = json!(8.0);
-        assert!(enforce_direction_lock(&locked, &execution).is_err());
     }
 }
