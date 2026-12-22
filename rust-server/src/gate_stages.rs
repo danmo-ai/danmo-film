@@ -300,7 +300,6 @@ fn run_direction_gate_phase(
                 }
             }
             check_shot_performance(shot, index, &path, &mut findings);
-            check_shot_atomicity(shot, index, &path, &mut findings);
             if !shot.get("audio_prompt").is_some_and(Value::is_string) {
                 findings.push(finding(
                     &format!("GATE_direction_execution_{index}_audio"),
@@ -794,6 +793,9 @@ fn compile_marks(
         return Ok(out);
     };
     let spread = stacking_offsets(space, marks)?;
+    let kept = (field == "exit_marks")
+        .then(|| intent.get("entry_marks").and_then(Value::as_array))
+        .flatten();
     for (mark, offset) in marks.iter().zip(spread) {
         let character_id = mark
             .get("character_id")
@@ -821,7 +823,18 @@ fn compile_marks(
             "screen_side": side, "facing": "toward", "gaze_ref": mark.get("gaze_ref").cloned().unwrap_or(Value::Null),
             "hand_props": mark.get("hand_props").cloned().unwrap_or(serde_json::json!([])),
         });
-        crate::mark_pose::pose_mark(&mut compiled, mark, space, marks, camera)?;
+        // Someone who stays on their mark is still sitting or lying there.
+        let mut mark = mark.clone();
+        if mark.get("posture").is_none() {
+            let held = kept.into_iter().flatten().find(|entry| {
+                entry.get("character_id").and_then(Value::as_str) == Some(character_id)
+                    && entry.get("anchor_id").and_then(Value::as_str) == Some(anchor_id)
+            });
+            if let Some(posture) = held.and_then(|entry| entry.get("posture")) {
+                mark["posture"] = posture.clone();
+            }
+        }
+        crate::mark_pose::pose_mark(&mut compiled, &mark, space, marks, camera)?;
         out.push(compiled);
     }
     Ok(out)
@@ -1322,13 +1335,12 @@ fn check_shot_seams(shots: &[Value], findings: &mut Vec<GateFinding>) {
                 if key == "screen_side" && !swaps_sides(&before, after) {
                     continue;
                 }
-                // Props are written where they show, so a shot that names none says nothing.
-                let unsaid = |mark: &Value| {
-                    mark.get(key)
-                        .and_then(Value::as_array)
-                        .is_none_or(Vec::is_empty)
+                // A shot that does not state props or posture says nothing about them.
+                let unsaid = |mark: &Value| match mark.get(key) {
+                    Some(Value::Array(rows)) => rows.is_empty(),
+                    value => value.is_none_or(Value::is_null),
                 };
-                if key == "hand_props" && (unsaid(&before) || unsaid(after)) {
+                if (key == "hand_props" || key == "posture") && (unsaid(&before) || unsaid(after)) {
                     continue;
                 }
                 if before.get(key) != after.get(key) {
@@ -2012,39 +2024,8 @@ fn check_speech_fit(
     }
 }
 
-/// Wording that puts a second camera setup inside one take.
-const INTERNAL_CUTS: &[&str] = &[
-    "随后切",
-    "镜头切",
-    "画面切",
-    "切换至",
-    "切换到",
-    "切至",
-    "交替近景",
-    "近景交替",
-    "正反打交替",
-    "镜头交替",
-    "交替切换",
-];
-
-fn check_shot_atomicity(shot: &Value, index: usize, path: &str, findings: &mut Vec<GateFinding>) {
-    for field in ["video_prompt", "start_visual", "end_visual", "composition"] {
-        let text = shot.get(field).and_then(Value::as_str).unwrap_or("");
-        if let Some(word) = INTERNAL_CUTS.iter().find(|word| text.contains(*word)) {
-            findings.push(finding(
-                &format!("GATE_direction_internal_cut_{index}_{field}"),
-                "continuity.internal_cut",
-                &format!("{path}.{field}"),
-                &format!("one shot describes a cut inside it ({word})"),
-                "describe one continuous camera take; a cut belongs to the next shot",
-                "needs_llm",
-            ));
-        }
-    }
-}
-
-/// A close-up, push-in or flashback the author wrote must be shot that way by a
-/// shot covering that line.
+/// Notes a close-up, push-in or flashback the author seems to have written that no
+/// covering shot shows. Words cannot tell intent for sure, so it never blocks.
 fn check_camera_directives(shots: &[Value], lines: &[&str], findings: &mut Vec<GateFinding>) {
     use crate::script_scan::Directive;
     for (offset, line) in lines.iter().enumerate() {
@@ -2084,7 +2065,7 @@ fn check_camera_directives(shots: &[Value], lines: &[&str], findings: &mut Vec<G
                 }
             });
             if !honored {
-                findings.push(finding(
+                let mut note = finding(
                     &format!(
                         "GATE_direction_author_camera_{number}_{}",
                         directive.label()
@@ -2100,7 +2081,10 @@ fn check_camera_directives(shots: &[Value], lines: &[&str], findings: &mut Vec<G
                         expected.join(" or ")
                     ),
                     "needs_llm",
-                ));
+                );
+                note.severity = "minor".into();
+                note.blocking = false;
+                findings.push(note);
             }
         }
     }
@@ -2581,6 +2565,7 @@ mod tests {
             &mut findings,
         );
         assert_eq!(findings.len(), 3);
+        assert!(findings.iter().all(|finding| !finding.blocking));
         findings.clear();
         check_camera_directives(
             &[
@@ -2592,15 +2577,6 @@ mod tests {
             &mut findings,
         );
         assert!(findings.is_empty(), "{findings:?}");
-    }
-
-    #[test]
-    fn a_cut_inside_one_take_is_blocked_but_cutting_food_is_not() {
-        let mut findings = Vec::new();
-        let shot = json!({"video_prompt": "他切到手指后抬头", "end_visual": "随后切至她的脸"});
-        check_shot_atomicity(&shot, 0, "shot_list[0]", &mut findings);
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].field_path, "shot_list[0].end_visual");
     }
 
     #[test]
