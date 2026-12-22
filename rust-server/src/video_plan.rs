@@ -975,7 +975,10 @@ mod tests {
         no_cast["shot_list"][0]["location_id"] = json!("");
         let states = [
             json!({}),
-            json!({"continuation_frame_asset_ref": "fas_tail"}),
+            json!({"still_asset_ref": "fas_still", "still_approved": true}),
+            json!({"depends_on_group_id": "SG_S0", "continuation_frame_asset_ref": "fas_tail"}),
+            json!({"depends_on_group_id": "SG_S0", "continuation_frame_asset_ref": "fas_tail",
+                "continuation_video_asset_ref": "fas_clip"}),
             json!({"guide_video_asset_ref": "fas_guide"}),
         ];
 
@@ -1005,13 +1008,7 @@ mod tests {
                     }
                     sent += 1;
                 }
-                let needs_first_frame = spec_for(protocol, model, None)
-                    .unwrap()
-                    .requires_first_frame;
-                assert!(
-                    sent > 0 || needs_first_frame,
-                    "{protocol}/{model} was never sent"
-                );
+                assert!(sent > 0, "{protocol}/{model} was never sent");
             }
         }
     }
