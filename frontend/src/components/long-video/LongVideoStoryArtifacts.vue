@@ -2,7 +2,7 @@
   <section class="lv-story-artifacts lv-section" :aria-label="$tt('video.longVideoArtifactsTitle')">
     <header class="lv-story-artifacts__header">
       <div class="lv-story-artifacts__heading">
-        <p>{{ copy('流程：故事 → 故事审校 → 导演镜头意图 → 空间编译 → 导演执行 → 导演审校 → 确认制作方案；镜头组不属于故事层级。', 'Flow: story → story review → direction intent → spatial compile → direction execution → direction review → blueprint approval; ShotGroups are not story hierarchy.') }}</p>
+        <p>{{ copy('流程：故事 → 导演镜头意图 → 空间编译 → 导演执行 → 确认制作方案（评审可在设置中开启）；镜头组不属于故事层级。', 'Flow: story → direction intent → spatial compile → direction execution → blueprint approval (review passes are a setting); ShotGroups are not story hierarchy.') }}</p>
       </div>
       <dl v-if="pipeline" class="lv-story-artifacts__totals" aria-label="Story artifact totals">
         <div><dt>{{ copy('场', 'Scenes') }}</dt><dd>{{ story.scenes.length }}</dd></div>

@@ -203,6 +203,8 @@ export type FilmSettingsPayload = {
     story_llm?: string;
     direction_llm?: string;
     review_llm?: string;
+    blueprint_review?: boolean;
+    blueprint_thinking?: boolean;
   };
   providers: Record<string, FilmProviderSettings>;
   model_params?: {

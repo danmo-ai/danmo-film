@@ -1344,10 +1344,8 @@ export interface ScriptRunPreviewTurn {
   id: string;
   stage: string;
   label: string;
-  skill: string;
-  tools: string[];
   goal: string;
-  maxSteps: number;
+  model: string;
 }
 
 export interface ScriptRunPreview {
@@ -1377,7 +1375,6 @@ export interface ScriptRunPreview {
     maxRepairs: number;
     noAutoCommit: boolean;
     turns?: number;
-    maxStepsPerTurn?: number;
     repairInLoop?: boolean;
   };
   lastError?: string;
