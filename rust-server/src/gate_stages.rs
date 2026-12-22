@@ -593,11 +593,15 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
         movement = "pan";
     }
     let mut subject = String::new();
+    let mut framed_ids = Vec::new();
+    let mut cut_ids = Vec::new();
     if let Some(framed) =
         crate::shot_framing::reframe(shot, space, &start_pose, &end_pose, &entry, &exit)
     {
         (start_pose, end_pose) = (framed.start, framed.end);
         subject = framed.subject_id;
+        framed_ids = framed.framed_ids;
+        cut_ids = framed.cut_ids;
         entry = compile_marks(
             space,
             &intent,
@@ -646,6 +650,8 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
             "follows_character_id": follows,
             "authored_lens_mm": lens,
             "subject_character_id": subject,
+            "framed_character_ids": framed_ids,
+            "cut_character_ids": cut_ids,
             "frame_aspect": aspect,
         },
         "axis": axis, "entry": entry, "exit": exit,
