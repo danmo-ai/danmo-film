@@ -166,8 +166,33 @@ pub fn delete(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS film_assets (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    thumbnail_path TEXT,
+    source_provider TEXT,
+    provider_ref TEXT,
+    source_task_id TEXT,
+    metadata TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_film_assets_kind ON film_assets(kind);
+CREATE INDEX IF NOT EXISTS idx_film_assets_created ON film_assets(created_at);
+CREATE INDEX IF NOT EXISTS idx_film_assets_provider_ref ON film_assets(source_provider, provider_ref);
+";
+
 fn open() -> Result<Connection, String> {
-    Connection::open(film_db()).map_err(|error| error.to_string())
+    let path = film_db();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
+    let conn = Connection::open(path).map_err(|error| error.to_string())?;
+    conn.execute_batch(SCHEMA)
+        .map_err(|error| error.to_string())?;
+    Ok(conn)
 }
 
 fn read_row(row: &rusqlite::Row<'_>) -> Result<FilmAsset, String> {
