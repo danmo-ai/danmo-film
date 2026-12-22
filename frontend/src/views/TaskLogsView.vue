@@ -8,6 +8,7 @@ import { $tt } from '@/utils/i18n';
 import { useJobsStore } from '@/stores/jobs';
 import { buildFilmTaskItems, type FilmTaskItem, type FilmTaskKind } from '@/utils/longVideoTaskCenter';
 import FilmPageHeader from '@/components/shell/FilmPageHeader.vue';
+import { serverDate } from '@/utils/serverDate';
 
 const ALL = '__all__';
 const { t } = useI18n();
@@ -33,14 +34,14 @@ function statusLabel(value: string) {
 }
 function formatDate(value?: string) {
   if (!value) return '—';
-  const date = new Date(value);
+  const date = serverDate(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 function durationMs(item: FilmTaskItem): number {
   const job = item.job;
   if (!job) return 0;
-  const start = Date.parse(job.started_at || job.created_at);
-  const end = Date.parse(job.finished_at || job.updated_at || '');
+  const start = serverDate(job.started_at || job.created_at).getTime();
+  const end = serverDate(job.finished_at || job.updated_at).getTime();
   return Number.isFinite(start) && Number.isFinite(end) && end > start ? end - start : 0;
 }
 function formatDuration(value: number) {

@@ -35,6 +35,7 @@ import { useI18n } from 'vue-i18n';
 import { api } from '@/utils/api';
 import { toast } from '@/utils/feedback';
 import type { AssetHistoryPick, Job } from '@/types';
+import { serverDate } from '@/utils/serverDate';
 
 const props = withDefaults(
   defineProps<{
@@ -159,7 +160,7 @@ function onThumbError(assetId: string) {
 function formatDate(iso: string): string {
   if (!iso) return '';
   try {
-    return new Date(iso).toLocaleString(locale.value.startsWith('zh') ? 'zh-CN' : 'en-US', {
+    return serverDate(iso).toLocaleString(locale.value.startsWith('zh') ? 'zh-CN' : 'en-US', {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',

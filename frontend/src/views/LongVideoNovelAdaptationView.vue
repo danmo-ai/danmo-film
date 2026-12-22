@@ -221,6 +221,7 @@ import {
   stateText,
   type NovelWorkspaceStage,
 } from '@/utils/longVideoNovelWorkspace';
+import { serverDate } from '@/utils/serverDate';
 
 interface ArtifactView {
   state: 'loading' | 'loaded' | 'empty' | 'unsupported' | 'error';
@@ -346,7 +347,7 @@ function shortHash(value?: string): string {
 }
 function formatUpdated(value?: string): string {
   if (!value) return missing.value;
-  const date = new Date(value);
+  const date = serverDate(value);
   if (Number.isNaN(date.getTime())) return value;
   return new Intl.DateTimeFormat(locale.value.startsWith('zh') ? 'zh-CN' : 'en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(date);
 }
