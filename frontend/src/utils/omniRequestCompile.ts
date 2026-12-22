@@ -412,6 +412,8 @@ export interface MediaGroupPreview {
   request?: { requested_duration_sec?: number | null; first_frame_asset_id?: string | null } | null;
   guide_video_asset_ref?: string;
   guide_video_stale?: boolean;
+  /** Findings from the white-model render that produced the bound guide clip. */
+  guide_video_warnings?: string[];
   spatial_control_level?: 'L0' | 'L1' | 'L2' | 'L3';
   warnings?: string[];
 }
@@ -451,6 +453,8 @@ export interface PrevizHandoff {
     compatibility: string;
   };
   groups: PrevizHandoffGroup[];
+  /** Groups that cannot be handed off yet, with the reason. */
+  skipped?: { group_id: string; error: string }[];
 }
 
 /** Reference role buckets — frame conditions are never plain references. */

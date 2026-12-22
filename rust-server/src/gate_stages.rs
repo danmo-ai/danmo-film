@@ -497,18 +497,59 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
         .get("shot_id")
         .and_then(Value::as_str)
         .unwrap_or("shot");
+    let authored_move = shot
+        .get("camera_move")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let end_target_id = intent
+        .get("camera_end_target_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    let mut end_target = match end_target_id {
+        Some(_) if authored_move == "static" => {
+            return Err("camera_move=static keeps one aim; clear camera_end_target_id".into())
+        }
+        Some(id) => {
+            let row = anchor(space, id)?;
+            if row.2.as_deref() != Some("camera_target") {
+                return Err(format!("anchor {id} is not a camera_target"));
+            }
+            row.1
+        }
+        None => target.1.clone(),
+    };
     let start_pose = serde_json::json!({"position": station.1, "target": target.1, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
-    let end_pose = serde_json::json!({"position": end_station.1, "target": target.1, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
     let entry = compile_marks(space, &intent, "entry_marks", &station.1, &target.1)?;
-    let exit = if intent
+    let exit_field = if intent
         .get("exit_marks")
         .and_then(Value::as_array)
         .is_some_and(|marks| !marks.is_empty())
     {
-        compile_marks(space, &intent, "exit_marks", &end_station.1, &target.1)?
+        "exit_marks"
     } else {
-        compile_marks(space, &intent, "entry_marks", &end_station.1, &target.1)?
+        "entry_marks"
     };
+    let mut exit = compile_marks(space, &intent, exit_field, &end_station.1, &end_target)?;
+    // A pan or track without an authored end aim follows whoever walks furthest,
+    // as long as the end frame still satisfies the shot size.
+    let mut follows = String::new();
+    if end_target_id.is_none() && matches!(authored_move, "pan" | "track") {
+        if let Some((character_id, arrival)) = longest_walk(&entry, &exit) {
+            let aim = serde_json::json!({
+                "x": arrival[0],
+                "y": arrival[1],
+                "z": num(&target.1, "z"),
+            });
+            let followed = compile_marks(space, &intent, exit_field, &end_station.1, &aim)?;
+            let pose = serde_json::json!({"position": end_station.1, "target": aim, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
+            if validate_framing(shot, &pose, &followed, "end").is_ok() {
+                end_target = aim;
+                exit = followed;
+                follows = character_id;
+            }
+        }
+    }
+    let end_pose = serde_json::json!({"position": end_station.1, "target": end_target, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
     let axis = axis_from_intent(&intent, space, &station.1);
     let end_axis = axis_from_intent(&intent, space, &end_station.1);
     if !axis
@@ -521,14 +562,18 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
         return Err("camera start/end cross the declared relationship axis".into());
     }
     validate_cast_marks(shot, &entry, &exit)?;
-    let movement = validate_camera_move(
+    let mut movement = validate_camera_move(
         shot,
         station_id,
         end_station_id,
         &station.1,
         &end_station.1,
         &target.1,
+        &end_target,
     )?;
+    if movement == "static" && end_target != target.1 {
+        movement = "pan";
+    }
     validate_framing(shot, &start_pose, &entry, "start")?;
     validate_framing(shot, &end_pose, &exit, "end")?;
     let subjects = entry.iter().map(|subject| {
@@ -553,6 +598,8 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
             "station_name": station.0, "target_name": target.0,
             "start": start_pose, "end": end_pose,
             "movement": movement,
+            "end_target_anchor_id": end_target_id.unwrap_or(""),
+            "follows_character_id": follows,
             "frame_aspect": aspect,
         },
         "axis": axis, "entry": entry, "exit": exit,
@@ -563,6 +610,24 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
         "exits": intent.get("exits").cloned().unwrap_or(serde_json::json!([])),
     });
     Ok(())
+}
+
+/// The character who covers the most ground, with the point they arrive at.
+fn longest_walk(entry: &[Value], exit: &[Value]) -> Option<(String, [f64; 2])> {
+    entry
+        .iter()
+        .filter_map(|from| {
+            let id = from.get("character_id")?.as_str()?;
+            let to = exit
+                .iter()
+                .find(|row| row.get("character_id").and_then(Value::as_str) == Some(id))?;
+            let arrival = [num(&to["position"], "x"), num(&to["position"], "y")];
+            let length = (arrival[0] - num(&from["position"], "x"))
+                .hypot(arrival[1] - num(&from["position"], "y"));
+            (length > 0.3).then(|| (length, id.to_string(), arrival))
+        })
+        .max_by(|left, right| left.0.total_cmp(&right.0))
+        .map(|(_, id, arrival)| (id, arrival))
 }
 
 fn compile_marks(
@@ -645,17 +710,18 @@ fn validate_camera_move(
     start: &Value,
     end: &Value,
     target: &Value,
+    end_target: &Value,
 ) -> Result<&'static str, String> {
     let moves = station_id != end_station_id;
     let authored = shot
         .get("camera_move")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let distance = |from: &Value| {
+    let distance = |from: &Value, to: &Value| {
         let delta = [
-            num(target, "x") - num(from, "x"),
-            num(target, "y") - num(from, "y"),
-            num(target, "z") - num(from, "z"),
+            num(to, "x") - num(from, "x"),
+            num(to, "y") - num(from, "y"),
+            num(to, "z") - num(from, "z"),
         ];
         dot(delta, delta).sqrt()
     };
@@ -668,10 +734,10 @@ fn validate_camera_move(
         "push_in" | "pull_out" | "track" if !moves => Err(format!(
             "camera_move={authored} needs a camera_end_station_id different from camera_station_id"
         )),
-        "push_in" if distance(end) >= distance(start) - 0.05 => {
+        "push_in" if distance(end, end_target) >= distance(start, target) - 0.05 => {
             Err("camera_move=push_in must end closer to the camera target".into())
         }
-        "pull_out" if distance(end) <= distance(start) + 0.05 => {
+        "pull_out" if distance(end, end_target) <= distance(start, target) + 0.05 => {
             Err("camera_move=pull_out must end farther from the camera target".into())
         }
         "push_in" => Ok("push_in"),
@@ -1846,6 +1912,56 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("missing"));
+    }
+
+    #[test]
+    fn pan_aims_at_the_authored_end_or_follows_the_walker() {
+        let space = json!([{
+            "space_id": "sp_room", "units": "m", "up_axis": "z",
+            "anchors": [
+                {"anchor_id":"cam","kind":"camera_station","position":{"x":0.0,"y":-6.0,"z":1.5}},
+                {"anchor_id":"left","kind":"camera_target","position":{"x":-1.0,"y":0.0,"z":1.3}},
+                {"anchor_id":"right","kind":"camera_target","position":{"x":1.0,"y":0.0,"z":1.3}},
+                {"anchor_id":"mark_a","kind":"character_mark","position":{"x":-1.0,"y":0.0,"z":0.0}},
+                {"anchor_id":"mark_b","kind":"character_mark","position":{"x":1.0,"y":0.5,"z":0.0}}
+            ]
+        }]);
+        let compile = |camera_move: &str, end_target: &str, exit: &str| {
+            let mut pipeline = json!({
+                "scene_spaces": space.clone(),
+                "shot_list": [{
+                    "shot_id": "S001_SH01", "shot_size": "medium", "camera_move": camera_move,
+                    "spatial_intent": {
+                        "space_id":"sp_room","camera_station_id":"cam","camera_target_id":"left",
+                        "camera_end_target_id": end_target,
+                        "entry_marks":[{"character_id":"chr_a","anchor_id":"mark_a"}],
+                        "exit_marks":[{"character_id":"chr_a","anchor_id":exit}]
+                    }
+                }]
+            });
+            compile_spatial(&mut pipeline).expect("compile result");
+            pipeline["shot_list"][0].clone()
+        };
+        let follow = compile("pan", "", "mark_b");
+        let camera = &follow["spatial"]["camera"];
+        assert_eq!(camera["follows_character_id"], "chr_a");
+        assert_eq!(
+            camera["end"]["target"],
+            json!({"x": 1.0, "y": 0.5, "z": 1.3})
+        );
+        assert_eq!(camera["start"]["target"]["x"], -1.0);
+
+        let authored = compile("pan", "right", "mark_a");
+        assert_eq!(authored["spatial"]["camera"]["end"]["target"]["x"], 1.0);
+        assert_eq!(authored["spatial"]["camera"]["follows_character_id"], "");
+
+        let implied = compile("", "right", "mark_a");
+        assert_eq!(implied["spatial"]["camera"]["movement"], "pan");
+
+        let still = compile("static", "right", "mark_a");
+        assert!(still["spatial_compile_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("camera_end_target_id")));
     }
 
     #[test]

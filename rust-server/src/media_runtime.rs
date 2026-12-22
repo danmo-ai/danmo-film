@@ -181,6 +181,7 @@ pub fn bind_guide(episode_id: &str, group_id: &str, asset_id: &str) -> Result<Va
     group["state"]["guide_video_asset_ref"] = json!(asset_id);
     group["state"]["guide_video_stale"] = json!(false);
     group["state"]["guide_video_duration_sec"] = json!(duration);
+    group["state"]["guide_video_warnings"] = json!([]);
     group["updated_at"] = json!(now_stamp());
     write_record(episode_id, &group)?;
     Ok(json!({
@@ -196,11 +197,23 @@ pub fn unbind_guide(episode_id: &str, group_id: &str) -> Result<Value, String> {
     let mut group = require_live_group(episode_id, group_id)?;
     if let Some(state) = group.get_mut("state").and_then(Value::as_object_mut) {
         state.remove("guide_video_asset_ref");
+        state.remove("guide_video_warnings");
         state.insert("guide_video_stale".into(), json!(false));
     }
     group["updated_at"] = json!(now_stamp());
     write_record(episode_id, &group)?;
     Ok(json!({ "group_id": group_id, "guide_video_asset_ref": "" }))
+}
+
+/// Findings from the render that produced the bound clip.
+pub fn set_guide_warnings(
+    episode_id: &str,
+    group_id: &str,
+    warnings: &Value,
+) -> Result<(), String> {
+    let mut group = require_live_group(episode_id, group_id)?;
+    group["state"]["guide_video_warnings"] = warnings.clone();
+    write_record(episode_id, &group)
 }
 
 fn blocking_summary(blocking: &Value) -> String {
@@ -418,6 +431,7 @@ fn preview_one(
         "warnings": warnings,
         "guide_video_asset_ref": guide,
         "guide_video_stale": record.pointer("/state/guide_video_stale").cloned().unwrap_or(json!(false)),
+        "guide_video_warnings": record.pointer("/state/guide_video_warnings").cloned().unwrap_or(json!([])),
         "spatial_control_level": if guide.is_empty() { "L0" } else { "L2" },
         "depends_on_group_id": record.pointer("/state/depends_on_group_id").cloned().unwrap_or(json!("")),
         "continuation_frame_asset_ref": record.pointer("/state/continuation_frame_asset_ref").cloned(),

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Mutex};
 
 use serde_json::{json, Value};
 
@@ -6,11 +6,14 @@ use crate::{
     assets,
     jobs::JobStore,
     library::{find_episode, write_json},
-    media_runtime::{bind_guide, compile_groups},
-    previz_handoff::{live, prepare},
+    media_runtime::{bind_guide, compile_groups, set_guide_warnings},
+    previz_handoff::{live_group, prepare_group},
     previz_render::{render_group, validate_clip},
     production::production_snapshot,
 };
+
+/// Blender saturates the machine, so renders take turns.
+static RENDER_QUEUE: Mutex<()> = Mutex::new(());
 
 /// Renders one group's white model straight from its compiled spatial data. No model is involved.
 pub async fn run_previz_job(
@@ -26,10 +29,18 @@ pub async fn run_previz_job(
     })
     .await
     .unwrap_or_else(|error| Err(error.to_string()));
+    if is_cancelled(&jobs, &job_id) {
+        return;
+    }
     match result {
-        Ok(()) => jobs.finish(&job_id, "completed", ""),
+        Ok(warnings) => jobs.finish_with_result(&job_id, json!({ "warnings": warnings })),
         Err(error) => jobs.finish(&job_id, "failed", &error),
     }
+}
+
+fn is_cancelled(jobs: &JobStore, job_id: &str) -> bool {
+    jobs.get(job_id)
+        .is_some_and(|job| job["status"] == "cancelled")
 }
 
 fn require_approval(episode_id: &str, message: &str) -> Result<(), String> {
@@ -40,12 +51,11 @@ fn require_approval(episode_id: &str, message: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn group_of<'a>(packet: &'a Value, group_id: &str) -> Option<&'a Value> {
-    packet
-        .get("groups")
-        .and_then(Value::as_array)?
-        .iter()
-        .find(|row| row.get("group_id").and_then(Value::as_str) == Some(group_id))
+fn require_wanted(jobs: &JobStore, job_id: &str) -> Result<(), String> {
+    if is_cancelled(jobs, job_id) {
+        return Err("白模渲染已取消".into());
+    }
+    Ok(())
 }
 
 fn render_and_bind(
@@ -54,33 +64,47 @@ fn render_and_bind(
     episode_id: &str,
     group_id: &str,
     output_size: &str,
-) -> Result<(), String> {
+) -> Result<Value, String> {
+    jobs.advance(job_id, "queued", 0.05);
+    let _turn = RENDER_QUEUE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    require_wanted(jobs, job_id)?;
     require_approval(episode_id, "previz requires blueprint approval")?;
-    let prepared = prepare(episode_id, output_size)?;
-    if group_of(&prepared, group_id).is_none() {
-        return Err(format!("group {group_id} missing from prepared handoff"));
-    }
-    let previz_dir = PathBuf::from(
-        prepared
-            .get("previz_dir")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-    );
-    jobs.advance(job_id, "render", 0.2);
-    let rendered = render_group(&previz_dir, group_id)?;
+    let prepared = prepare_group(episode_id, output_size, group_id)?;
+    jobs.advance(job_id, "render", 0.1);
+    let watcher = (jobs.clone(), job_id.to_string());
+    let reported = std::cell::Cell::new(0.0);
+    let rendered = render_group(
+        &prepared,
+        group_id,
+        |share| {
+            // Each advance appends to the job log, so report in tenths.
+            if share - reported.get() >= 0.1 {
+                reported.set(share);
+                jobs.advance(job_id, "render", 0.1 + 0.75 * share);
+            }
+        },
+        move || is_cancelled(&watcher.0, &watcher.1),
+    )?;
 
-    jobs.advance(job_id, "bind", 0.85);
+    require_wanted(jobs, job_id)?;
+    jobs.advance(job_id, "bind", 0.9);
     require_approval(
         episode_id,
         &format!("blueprint changed during render; group {group_id} clip was not bound"),
     )?;
-    let live_packet = live(episode_id, output_size)?;
-    let Some(live_group) = group_of(&live_packet, group_id) else {
-        return Err(format!(
-            "group {group_id} disappeared from the live handoff; clip was not bound"
-        ));
+    let live_packet = live_group(episode_id, output_size, group_id).map_err(|error| {
+        format!("group {group_id} changed during render; clip was not bound: {error}")
+    })?;
+    let path = |key: &str| {
+        PathBuf::from(
+            live_packet["groups"][0]
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
     };
-    let path = |key: &str| PathBuf::from(live_group.get(key).and_then(Value::as_str).unwrap_or(""));
     validate_clip(&live_packet, group_id)?;
     write_json(&path("validation"), &rendered)?;
     let bytes = std::fs::read(path("output_video")).map_err(|error| error.to_string())?;
@@ -97,8 +121,15 @@ fn render_and_bind(
         metadata,
     )?;
     bind_guide(episode_id, group_id, &asset_id)?;
+    let mut warnings = live_packet["groups"][0]["warnings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    warnings.extend(rendered["warnings"].as_array().cloned().unwrap_or_default());
+    let warnings = Value::Array(warnings);
+    set_guide_warnings(episode_id, group_id, &warnings)?;
     compile_groups(episode_id, output_size)?;
-    Ok(())
+    Ok(warnings)
 }
 
 pub fn episode_series_id(episode_id: &str) -> Result<String, String> {

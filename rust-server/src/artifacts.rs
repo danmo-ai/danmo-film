@@ -1881,6 +1881,7 @@ fn shot_document(
                 "camera_station_id",
                 "camera_target_id",
                 "camera_end_station_id",
+                "camera_end_target_id",
                 "lens_mm",
                 "aspect_ratio",
                 "axis_from_ref",

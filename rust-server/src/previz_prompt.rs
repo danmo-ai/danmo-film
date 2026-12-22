@@ -124,13 +124,18 @@ fn scene_lines(space: &Value) -> Vec<String> {
             label.push_str("（剖切墙，不挡机位）");
         }
         let dims = &entity["dimensions"];
-        lines.push(format!(
+        let mut line = format!(
             "- {label} {}  {}×{}×{}",
             point(&entity["position"]),
             number(axis(dims, "x")),
             number(axis(dims, "y")),
             number(axis(dims, "z"))
-        ));
+        );
+        let yaw = axis(entity, "yaw_deg");
+        if yaw != 0.0 {
+            line.push_str(&format!("，绕 Z 轴转 {}°", number(yaw)));
+        }
+        lines.push(line);
     }
     lines
 }
@@ -146,12 +151,19 @@ fn shot_lines(pipe: &Value, space: &Value, shot: &Value, shot_id: &str) -> Vec<S
         .and_then(Value::as_f64)
         .unwrap_or(36.0);
     let field_of_view = 2.0 * (sensor / (2.0 * lens)).atan().to_degrees();
-    let optics = format!(
+    let mut optics = format!(
         "{}mm（{}mm 传感器按水平方向适配，水平视角 {:.0}°）",
         number(lens),
         number(sensor),
         field_of_view
     );
+    let followed = text_field(camera, "follows_character_id");
+    if !followed.is_empty() {
+        optics.push_str(&format!("，镜头跟着{}走", name_of(pipe, &followed)));
+    }
+    if text_field(camera, "movement") == "handheld" {
+        optics.push_str("，带轻微手持晃动");
+    }
     let authored = camera_move_label(&text_field(shot, "camera_move"));
     let movement = if authored.is_empty() {
         derived_movement(start, end)
@@ -196,21 +208,36 @@ fn shot_lines(pipe: &Value, space: &Value, shot: &Value, shot_id: &str) -> Vec<S
         };
         let last = find("exit").unwrap_or(first);
         let (from, to) = (place(first), place(last));
+        let walking = walks(first, last);
         let mut facts = vec![if from == to {
             from
-        } else if point(&first["position"]) == point(&last["position"]) {
+        } else if !walking {
             format!("从{from} 变为{to}")
-        } else if text_field(last, "posture") == "stand" {
-            format!("{from}，走到 {}", point(&last["position"]))
         } else {
-            format!("{from}，移动后{to}")
+            let rise = if stands(first) { "" } else { "起身" };
+            let arrive = if stands(last) {
+                format!("走到 {}", point(&last["position"]))
+            } else {
+                format!("走过去{to}")
+            };
+            format!("{from}，{rise}面朝行进方向{arrive}")
         }];
-        let gaze = text_field(first, "gaze_ref");
-        facts.push(if gaze.is_empty() {
-            "面向镜头".to_string()
+        let look = |mark: &Value| {
+            let gaze = text_field(mark, "gaze_ref");
+            if gaze.is_empty() {
+                "面向镜头".to_string()
+            } else {
+                format!("看向{}", gaze_target(pipe, space, &gaze))
+            }
+        };
+        let (before, after) = (look(first), look(last));
+        if walking {
+            facts.push(format!("停下后{after}"));
+        } else if before == after {
+            facts.push(before);
         } else {
-            format!("看向{}", gaze_target(pipe, space, &gaze))
-        });
+            facts.push(format!("先{before}，再{after}"));
+        }
         facts.extend(rows(first, "hand_props").iter().filter_map(|prop| {
             let text = hand_prop(pipe, prop.as_str()?);
             (!text.is_empty()).then_some(text)
@@ -250,6 +277,17 @@ fn shot_lines(pipe: &Value, space: &Value, shot: &Value, shot_id: &str) -> Vec<S
     push(&mut lines, "台词节拍", speech_beats(pipe, shot));
     push(&mut lines, "衔接", transition_language(shot));
     lines
+}
+
+fn stands(mark: &Value) -> bool {
+    matches!(text_field(mark, "posture").as_str(), "" | "stand")
+}
+
+/// Same threshold as the renderer: a shorter move is a shift of weight.
+fn walks(from: &Value, to: &Value) -> bool {
+    (axis(&to["position"], "x") - axis(&from["position"], "x"))
+        .hypot(axis(&to["position"], "y") - axis(&from["position"], "y"))
+        > 0.15
 }
 
 /// Posture, support and position of one mark, e.g. `坐在病床上 (0, 0, 0.55)`.

@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::{
     assets,
     library::{find_episode, get_series, load_latest_pipeline, read_json, write_json},
-    media_runtime::{live_groups, preview_groups},
+    media_runtime::preview_groups,
     paths::workspace_dir,
     production::production_snapshot,
 };
@@ -18,14 +18,36 @@ const FPS: i64 = 24;
 const ID_OK: &str = "previz id must be 1-64 letters, digits, dot, underscore or dash";
 
 pub fn live(episode_id: &str, output_size: &str) -> Result<Value, String> {
-    handoff(episode_id, output_size, false)
+    handoff(episode_id, output_size, false, None)
 }
 
 pub fn prepare(episode_id: &str, output_size: &str) -> Result<Value, String> {
-    handoff(episode_id, output_size, true)
+    handoff(episode_id, output_size, true, None)
 }
 
-fn handoff(episode_id: &str, output_size: &str, prepare: bool) -> Result<Value, String> {
+/// The live handoff narrowed to one group.
+pub fn live_group(episode_id: &str, output_size: &str, group_id: &str) -> Result<Value, String> {
+    handoff(episode_id, output_size, false, Some(group_id))
+}
+
+/// Writes one group's shot_config and nothing else, so a render neither depends
+/// on other groups nor rewrites the shared package.
+pub fn prepare_group(episode_id: &str, output_size: &str, group_id: &str) -> Result<Value, String> {
+    let packet = live_group(episode_id, output_size, group_id)?;
+    check_world(&packet)?;
+    let group = &packet["groups"][0];
+    archive_stale_outputs(group);
+    let shot_config = PathBuf::from(group["shot_config"].as_str().unwrap_or(""));
+    write_json(&shot_config, &shot_config_of(&packet, group))?;
+    Ok(packet)
+}
+
+fn handoff(
+    episode_id: &str,
+    output_size: &str,
+    prepare: bool,
+    only: Option<&str>,
+) -> Result<Value, String> {
     let snap = production_snapshot(episode_id)?;
     if snap.get("status").and_then(Value::as_str) != Some("blueprint_approved") {
         return Err("previz handoff requires blueprint approval".into());
@@ -59,16 +81,33 @@ fn handoff(episode_id: &str, output_size: &str, prepare: bool) -> Result<Value, 
     let previz_dir = episode_previz_dir(series_id, season, episode_id)?;
     let hints = space_hints(spaces.as_array().map(Vec::as_slice).unwrap_or(&[]));
     let mut groups = Vec::new();
+    let mut skipped = Vec::new();
     for row in preview
         .get("groups")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
     {
-        groups.push(handoff_group(episode_id, &previz_dir, &pipe, &row)?);
+        let group_id = row.get("group_id").and_then(Value::as_str).unwrap_or("");
+        if only.is_some_and(|wanted| wanted != group_id) {
+            continue;
+        }
+        match handoff_group(episode_id, &previz_dir, &pipe, &row) {
+            Ok(group) => groups.push(group),
+            Err(error) if only.is_some() => return Err(error),
+            Err(error) => skipped.push(json!({"group_id": group_id, "error": error})),
+        }
     }
-    if live_groups(episode_id)?.is_empty() && groups.is_empty() {
-        return Err("previz handoff has no compiled shot groups".into());
+    if let Some(group_id) = only {
+        if groups.is_empty() {
+            return Err(format!("group {group_id} is not a live shot group"));
+        }
+    } else if groups.is_empty() {
+        return Err(skipped
+            .first()
+            .and_then(|row| row["error"].as_str())
+            .unwrap_or("previz handoff has no compiled shot groups")
+            .to_string());
     }
     let mut packet = json!({
         "contract_version": "previz_handoff.v1",
@@ -79,6 +118,7 @@ fn handoff(episode_id: &str, output_size: &str, prepare: bool) -> Result<Value, 
         "world": world.clone().unwrap_or(Value::Null),
         "prepared": prepare,
         "groups": groups,
+        "skipped": skipped,
         "scene_spaces": spaces,
         "space_hints": hints,
     });
@@ -118,8 +158,13 @@ fn handoff_group(
         .or_else(|| shot.get("space_id").and_then(Value::as_str))
         .unwrap_or("");
     if space_id.is_empty() || shot.get("spatial").and_then(Value::as_object).is_none() {
+        let reason = shot
+            .get("spatial_compile_error")
+            .and_then(Value::as_str)
+            .map(|error| format!(": {error}"))
+            .unwrap_or_default();
         return Err(format!(
-            "group {group_id} shot {first_id} has no compiled SceneSpace"
+            "group {group_id} shot {first_id} has no compiled SceneSpace{reason}"
         ));
     }
     let duration = preview
@@ -139,6 +184,7 @@ fn handoff_group(
         .unwrap_or("");
     let mut warnings = framing_warnings(shot);
     warnings.extend(unregistered_props(pipe, shot));
+    warnings.extend(still_pan(shot));
     let mut stale = preview.get("guide_video_stale").and_then(Value::as_bool) == Some(true);
     if !guide.is_empty() && assets::get(guide)?.is_none() {
         stale = true;
@@ -157,7 +203,7 @@ fn handoff_group(
         "space_id": space_id,
         "spatial": shot.get("spatial").cloned().unwrap_or(Value::Null),
         "spatial_intent": shot.get("spatial_intent").cloned().unwrap_or(Value::Null),
-        "cast": crate::previz_prompt::cast_shades(&shot["spatial"]),
+        "cast": named_cast(pipe, &shot["spatial"]),
         "spatial_control_level": preview.get("spatial_control_level").cloned().unwrap_or(json!("L0")),
         "editorial_cut_count": 1,
         "duration_sec": duration,
@@ -178,7 +224,26 @@ fn handoff_group(
     }))
 }
 
-fn prepare_package(packet: &Value) -> Result<(), String> {
+/// Shades plus the names the renderer uses in its findings.
+fn named_cast(pipe: &Value, spatial: &Value) -> Vec<Value> {
+    let mut cast = crate::previz_prompt::cast_shades(spatial);
+    for row in &mut cast {
+        let id = row["character_id"].as_str().unwrap_or("").to_string();
+        let name = crate::video_prompt::character_name(pipe, &id);
+        row["name"] = json!(if name.is_empty() { id } else { name });
+    }
+    cast
+}
+
+fn still_pan(shot: &Value) -> Option<String> {
+    let camera = shot.pointer("/spatial/camera")?;
+    (camera["movement"] == "pan" && camera["start"] == camera["end"]).then(|| {
+        "摇镜没有终点目标，也没有可跟随的走位，白模机位是静止的；请在镜头里选择摇镜终点锚点"
+            .to_string()
+    })
+}
+
+fn check_world(packet: &Value) -> Result<(), String> {
     if let Some(world) = packet.get("world").filter(|value| value.is_object()) {
         let compatibility = world
             .get("compatibility")
@@ -191,6 +256,26 @@ fn prepare_package(packet: &Value) -> Result<(), String> {
             ));
         }
     }
+    Ok(())
+}
+
+fn shot_config_of(packet: &Value, group: &Value) -> Value {
+    json!({
+        "contract_version": packet.get("contract_version").cloned().unwrap_or(json!("")),
+        "episode_id": packet.get("episode_id").cloned().unwrap_or(json!("")),
+        "fps": packet.get("fps").cloned().unwrap_or(json!(FPS)),
+        "output_size": packet.get("output_size").cloned().unwrap_or(json!("")),
+        "render_conventions": render_conventions(),
+        "space_hints": packet.get("space_hints").cloned().unwrap_or(json!([])),
+        "previz_dir": packet.get("previz_dir").cloned().unwrap_or(json!("")),
+        "world": packet.get("world").cloned().unwrap_or(Value::Null),
+        "group": group,
+        "scene_spaces": packet.get("scene_spaces").cloned().unwrap_or(json!([])),
+    })
+}
+
+fn prepare_package(packet: &Value) -> Result<(), String> {
+    check_world(packet)?;
     let previz_dir = PathBuf::from(
         packet
             .get("previz_dir")
@@ -198,7 +283,7 @@ fn prepare_package(packet: &Value) -> Result<(), String> {
             .unwrap_or(""),
     );
     fs::create_dir_all(&previz_dir).map_err(|error| error.to_string())?;
-    let staging = previz_dir.join(format!(".prepare-{}", std::process::id()));
+    let staging = previz_dir.join(format!(".prepare-{}", uuid::Uuid::new_v4().simple()));
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
     let result = (|| {
@@ -218,24 +303,12 @@ fn prepare_package(packet: &Value) -> Result<(), String> {
             {
                 return Err(format!("group {group_id} has no space_id"));
             }
-            let shot_config = json!({
-                "contract_version": packet.get("contract_version").cloned().unwrap_or(json!("")),
-                "episode_id": packet.get("episode_id").cloned().unwrap_or(json!("")),
-                "fps": packet.get("fps").cloned().unwrap_or(json!(FPS)),
-                "output_size": packet.get("output_size").cloned().unwrap_or(json!("")),
-                "render_conventions": render_conventions(),
-                "space_hints": packet.get("space_hints").cloned().unwrap_or(json!([])),
-                "previz_dir": packet.get("previz_dir").cloned().unwrap_or(json!("")),
-                "world": packet.get("world").cloned().unwrap_or(Value::Null),
-                "group": group,
-                "scene_spaces": packet.get("scene_spaces").cloned().unwrap_or(json!([])),
-            });
             write_json(
                 &staging
                     .join("shots")
                     .join(group_id)
                     .join("shot_config.json"),
-                &shot_config,
+                &shot_config_of(packet, group),
             )?;
         }
         for group in &groups {
@@ -529,11 +602,7 @@ fn framing_warnings(shot: &Value) -> Vec<String> {
         .into_iter()
         .flatten()
     {
-        let head = [
-            num(mark.pointer("/position/x")),
-            num(mark.pointer("/position/y")),
-            num(mark.pointer("/position/z")) + 1.55,
-        ];
+        let head = crate::mark_pose::head_point(mark);
         let depth = (head[0] - cam[0]) * forward[0]
             + (head[1] - cam[1]) * forward[1]
             + (head[2] - cam[2]) * forward[2];
