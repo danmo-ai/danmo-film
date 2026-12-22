@@ -193,8 +193,14 @@ fn fit_durations(pipeline: &mut Value) {
     }
 }
 
+/// Lenses tried below the authored one, longest first.
+const LENSES: [f64; 9] = [85.0, 70.0, 60.0, 50.0, 40.0, 35.0, 32.0, 28.0, 24.0];
+/// A shorter lens than this is a last resort: it changes the look of the shot.
+const NORMAL_LENS: f64 = 35.0;
+
 /// Camera setups to try in place of a shot's own, nearest to what was authored
-/// first: a wider lens, then other stations, then another target.
+/// first: its lens or a slightly wider one, other stations, another target, and
+/// only then a wide lens.
 fn setups(shot: &Value, space: &Value) -> Vec<Value> {
     let intent = shot.get("spatial_intent").cloned().unwrap_or_default();
     let move_name = text(shot, "camera_move");
@@ -210,11 +216,10 @@ fn setups(shot: &Value, space: &Value) -> Vec<Value> {
         .and_then(Value::as_f64)
         .unwrap_or(35.0);
     let mut lenses = vec![authored_lens];
-    lenses.extend(
-        [28.0, 24.0]
-            .into_iter()
-            .filter(|lens| *lens < authored_lens),
-    );
+    lenses.extend(LENSES.into_iter().filter(|lens| *lens < authored_lens));
+    let (normal, wide): (Vec<f64>, Vec<f64>) = lenses
+        .into_iter()
+        .partition(|lens| *lens >= NORMAL_LENS.min(authored_lens));
     let mut pairs = vec![(
         text(&intent, "camera_station_id").to_string(),
         text(&intent, "camera_end_station_id").to_string(),
@@ -235,9 +240,12 @@ fn setups(shot: &Value, space: &Value) -> Vec<Value> {
     targets.extend(ids("camera_target"));
     targets.dedup();
     let mut out = Vec::new();
-    for target in &targets {
+    for (lenses, target) in [&normal, &wide]
+        .into_iter()
+        .flat_map(|lenses| targets.iter().map(move |target| (lenses, target)))
+    {
         for (from, to) in &pairs {
-            for lens in &lenses {
+            for lens in lenses {
                 let mut candidate = shot.clone();
                 let row = &mut candidate["spatial_intent"];
                 row["camera_station_id"] = json!(from);
@@ -382,6 +390,17 @@ mod tests {
             meant["shot_list"][1]["spatial_intent"]["camera_station_id"],
             "back"
         );
+    }
+
+    #[test]
+    fn a_long_lens_is_only_widened_as_far_as_it_must_be() {
+        let mut shot = two_shot("A", "front");
+        shot["spatial_intent"]["lens_mm"] = json!(135);
+        let mut work = pipeline(json!([shot]));
+        solve_cameras(&mut work);
+        let intent = &work["shot_list"][0]["spatial_intent"];
+        assert_eq!(intent["camera_station_id"], "front");
+        assert!(intent["lens_mm"].as_f64().unwrap() >= 50.0, "{intent}");
     }
 
     #[test]

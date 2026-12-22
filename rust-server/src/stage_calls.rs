@@ -22,7 +22,7 @@ pub const EXECUTION_FIELDS: &[&str] = &[
     "performance",
 ];
 
-const FILES_REPLY: &str = "Reply with one JSON object and nothing else: {\"files\":[{\"path\":\"…\",\"content\":{…}}],\"delete\":[\"path\"]}. `path` is a template path with its placeholders filled. A file that already exists is patched: send only what changes; nested objects merge, arrays are replaced whole, and null removes a field. `delete` is optional. Line numbers, durations, lens, ratios and coordinates are JSON numbers, not strings. Write compact JSON without indentation.";
+const FILES_REPLY: &str = "Reply with one JSON object and nothing else: {\"files\":[{\"path\":\"…\",\"content\":{…}}],\"delete\":[\"path\"]}. `path` is a template path with its placeholders filled. A file that already exists is patched: send only what changes; nested objects merge, arrays are replaced whole, and null removes a field. In space.json alone, `entities` and `anchors` are merged by their id, so send just the rows you add or change. `delete` is optional. Line numbers, durations, lens, ratios and coordinates are JSON numbers, not strings. Write compact JSON without indentation.";
 const SHOTS_REPLY: &str = "Reply with one JSON object and nothing else: {\"shots\":[{\"shot_id\":\"…\",\"start_visual\":\"…\",\"end_visual\":\"…\",\"video_prompt\":\"…\",\"audio_prompt\":\"…\",\"negative_prompt\":\"…\",\"composition\":\"…\",\"performance\":[{\"character_id\":\"…\",\"action\":\"…\",\"emotion\":\"…\",\"subtext\":\"…\"}]}]}. Include only the shots you were asked for. Write compact JSON without indentation.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,6 +262,7 @@ pub fn apply_files(
 ) -> Result<Applied, String> {
     let mut applied = Applied::default();
     let mut files = Vec::new();
+    let mut spaces = Vec::new();
     let permitted = |path: &str| brief::validate_artifact_path(path).is_ok() && allowed(path);
     for file in reply
         .get("files")
@@ -281,6 +282,10 @@ pub fn apply_files(
         let mut content = file["content"].clone();
         coerce_numbers(&mut content);
         applied.written.push(path.to_string());
+        if scene_of(path).is_some() && path.ends_with("/space.json") {
+            spaces.push((path.to_string(), content));
+            continue;
+        }
         // Patching keeps what a partial reply leaves out, including the
         // occurrences parsed from the script into a breakdown.
         files.push(json!({
@@ -304,6 +309,13 @@ pub fn apply_files(
     }
     if !files.is_empty() {
         brief::write_many(workspace, &json!({ "files": files }))?;
+    }
+    // Sets go last, so they bind to the scene headers of this same reply.
+    for (path, content) in spaces {
+        write_space(workspace, &path, content)?;
+    }
+    if !applied.written.is_empty() {
+        bind_spaces(workspace)?;
     }
     Ok(applied)
 }
@@ -345,6 +357,139 @@ pub fn keep_beat_type_only(reply: &mut Value) {
             }
         }
     }
+}
+
+fn scene_dirs(workspace: &Path) -> Vec<PathBuf> {
+    let mut dirs = std::fs::read_dir(workspace.join("artifacts/scenes"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect::<Vec<_>>();
+    dirs.sort();
+    dirs
+}
+
+fn id_in<'a>(doc: &'a Value, key: &str) -> Option<&'a str> {
+    doc.get(key)
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+}
+
+/// Adds or updates the set's rows by id; other fields merge.
+fn merge_space(base: &mut Value, patch: Value) {
+    let (Some(base), Value::Object(mut patch)) = (base.as_object_mut(), patch) else {
+        return;
+    };
+    for (list, key) in [("entities", "entity_id"), ("anchors", "anchor_id")] {
+        let Some(Value::Array(rows)) = patch.remove(list) else {
+            continue;
+        };
+        let held = base.entry(list).or_insert_with(|| json!([]));
+        let Some(held) = held.as_array_mut() else {
+            continue;
+        };
+        for row in rows {
+            let id = id_in(&row, key).map(str::to_string);
+            let same = held
+                .iter_mut()
+                .find(|old| id.is_some() && id_in(old, key) == id.as_deref());
+            match (same.and_then(Value::as_object_mut), row.as_object()) {
+                (Some(old), Some(new)) => brief::deep_merge(old, new),
+                _ => held.push(row),
+            }
+        }
+    }
+    brief::deep_merge(base, &patch);
+}
+
+/// Writes a set from a reply. Scenes in one place share a set and each may hold
+/// a copy of it, so a change reaches every copy, and a partial file written for
+/// one of those scenes adds to the shared set.
+fn write_space(workspace: &Path, path: &str, mut content: Value) -> Result<(), String> {
+    let scene_id = scene_of(path).unwrap_or_default().to_string();
+    let header = workspace
+        .join("artifacts/scenes")
+        .join(&scene_id)
+        .join("breakdown.json");
+    let mut breakdown = library::read_json(&header).ok();
+    let here = library::read_json(&workspace.join(path)).ok();
+    let id = id_in(&content, "space_id")
+        .or_else(|| breakdown.as_ref().and_then(|row| id_in(row, "space_id")))
+        .or_else(|| here.as_ref().and_then(|row| id_in(row, "space_id")))
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("SPC_{scene_id}"));
+    if let Some(breakdown) = breakdown.as_mut() {
+        if id_in(breakdown, "space_id") != Some(&id) {
+            breakdown["space_id"] = json!(id);
+            library::write_json(&header, breakdown)?;
+        }
+    }
+    let holders = scene_dirs(workspace)
+        .into_iter()
+        .map(|dir| dir.join("space.json"))
+        .filter(|file| {
+            library::read_json(file)
+                .ok()
+                .is_some_and(|doc| id_in(&doc, "space_id") == Some(&id))
+        })
+        .collect::<Vec<_>>();
+    content["space_id"] = json!(id);
+    let mut set = match holders.first() {
+        Some(file) => library::read_json(file)?,
+        None => here.unwrap_or_else(|| {
+            let location = breakdown.as_ref().and_then(|row| id_in(row, "location_id"));
+            json!({"location_id": location.unwrap_or_default()})
+        }),
+    };
+    merge_space(&mut set, content);
+    if holders.is_empty() {
+        return library::write_json(&workspace.join(path), &set);
+    }
+    for file in holders {
+        library::write_json(&file, &set)?;
+    }
+    Ok(())
+}
+
+/// Every stored set must be some scene's set: a header without one takes its
+/// directory's, and a set no scene uses any more is removed.
+fn bind_spaces(workspace: &Path) -> Result<(), String> {
+    let mut used = std::collections::BTreeSet::new();
+    let mut sets = Vec::new();
+    for dir in scene_dirs(workspace) {
+        let file = dir.join("space.json");
+        let set = library::read_json(&file)
+            .ok()
+            .and_then(|doc| id_in(&doc, "space_id").map(str::to_string));
+        let header = dir.join("breakdown.json");
+        if let Ok(mut breakdown) = library::read_json(&header) {
+            match (id_in(&breakdown, "space_id"), &set) {
+                (Some(id), _) => {
+                    used.insert(id.to_string());
+                }
+                (None, Some(id)) => {
+                    used.insert(id.clone());
+                    breakdown["space_id"] = json!(id);
+                    library::write_json(&header, &breakdown)?;
+                }
+                (None, None) => {}
+            }
+        }
+        if let Some(id) = set {
+            sets.push((file, id));
+        }
+    }
+    if used.is_empty() {
+        return Ok(());
+    }
+    for (file, id) in sets {
+        if !used.contains(&id) {
+            std::fs::remove_file(file).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 /// Removes execution fields an intent reply wrote anyway.
@@ -516,6 +661,50 @@ mod tests {
             "artifacts/scenes/S002/space.json",
             &scope
         ));
+    }
+
+    #[test]
+    fn scenes_sharing_a_set_stay_one_set() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path();
+        let allowed = |path: &str| is_story_path(path, &[]);
+        let file = |scene: &str, name: &str| format!("artifacts/scenes/{scene}/{name}.json");
+        let setup = json!({"files": [
+            {"path": file("S001", "space"), "content": {"space_id": "SPC_S001", "location_id": "loc",
+                "anchors": [{"anchor_id": "cam", "kind": "camera_station"}]}},
+            {"path": file("S001", "breakdown"), "content": {"space_id": "SPC_S001"}},
+            {"path": file("S002", "breakdown"), "content": {"space_id": "SPC_S001"}},
+            {"path": file("S003", "breakdown"), "content": {"location_id": "loc"}}
+        ]});
+        apply_files(root, &setup, allowed).expect("setup");
+        // A repair adds a mark through the later scene's directory.
+        let repair = json!({"files": [{"path": file("S002", "space"), "content": {
+            "anchors": [{"anchor_id": "mark_a", "kind": "character_mark"}]}}]});
+        apply_files(root, &repair, allowed).expect("repair");
+        let set = library::read_json(&root.join(file("S001", "space"))).expect("set");
+        assert_eq!(set["anchors"].as_array().unwrap().len(), 2);
+        assert!(!root.join(file("S002", "space")).exists());
+
+        // With a copy in both directories, a patch to one changes both.
+        library::write_json(&root.join(file("S002", "space")), &set).expect("copy");
+        let patch = json!({"files": [{"path": file("S002", "space"), "content": {
+            "space_id": "SPC_S001", "anchors": [{"anchor_id": "cam", "name": "wide"}]}}]});
+        apply_files(root, &patch, allowed).expect("patch");
+        let first = library::read_json(&root.join(file("S001", "space"))).expect("first");
+        let second = library::read_json(&root.join(file("S002", "space"))).expect("second");
+        assert_eq!(first, second);
+        assert_eq!(first["anchors"][0]["name"], "wide");
+        assert_eq!(first["anchors"][0]["kind"], "camera_station");
+
+        // A set without an id takes the scene's, and one nobody uses is dropped.
+        let loose = json!({"files": [{"path": file("S003", "space"), "content": {"anchors": []}}]});
+        apply_files(root, &loose, allowed).expect("loose");
+        let own = library::read_json(&root.join(file("S003", "space"))).expect("own");
+        assert_eq!(own["space_id"], "SPC_S003");
+        assert_eq!(own["location_id"], "loc");
+        let moved = json!({"files": [{"path": file("S003", "breakdown"), "content": {"space_id": "SPC_S001"}}]});
+        apply_files(root, &moved, allowed).expect("moved");
+        assert!(!root.join(file("S003", "space")).exists());
     }
 
     #[test]

@@ -622,12 +622,14 @@ impl Blueprint {
             }
             let mine = [scene_id.clone()];
             let space = self.space_path(&pipeline, scene_id);
+            let own_space = format!("artifacts/scenes/{scene_id}/space.json");
             let beats = format!("artifacts/scenes/{scene_id}/beats/");
             let applied = stage_calls::apply_files(&self.workspace, &reply, |path| {
                 // A blocked repair may need a camera station the scene lacks, or
                 // a turn where the story left too long a stretch without one.
                 stage_calls::is_direction_path(path, &mine)
                     || path == space
+                    || path == own_space
                     || (pacing && path.starts_with(&beats) && path.ends_with("/beat.json"))
             })?;
             self.note_rejected(Stage::Intent, &applied.rejected);
