@@ -350,6 +350,9 @@ pub fn pick(value: &Value, keys: &[&str]) -> Value {
     )
 }
 
+/// Marks a stage error whose reply could not be read, even when asked again.
+pub const UNREADABLE: &str = "unreadable reply: ";
+
 #[derive(Clone)]
 pub struct Caller {
     pub episode_id: String,
@@ -380,10 +383,10 @@ impl Caller {
                 Ok(value) => Ok(value),
                 Err(error) => {
                     let user = format!(
-                        "{user}\n\nYour previous reply could not be read: {error}. Reply again with one valid JSON object."
+                        "{user}\n\nYour previous reply could not be read: {error}. This was it:\n{reply}\nSend the same content again as one valid JSON object."
                     );
                     let reply = llm::chat_authoring(system, &user, model, thinking).await?;
-                    llm::parse_json_object(&reply)
+                    llm::parse_json_object(&reply).map_err(|error| format!("{UNREADABLE}{error}"))
                 }
             }
         })

@@ -558,16 +558,16 @@ impl Blueprint {
                 "The gate still blocks. Fix only what these findings name and return only what you change. Do not rewrite, add or delete anything else.\n\n- {}",
                 open.join("\n- ")
             );
-            match stage {
+            let repaired = match stage {
                 Stage::Story | Stage::StoryReview => {
                     let kind = if stage == Stage::Story {
                         Kind::Story
                     } else {
                         Kind::StoryReview
                     };
-                    self.write_story(stage, kind, &task).await?;
+                    self.write_story(stage, kind, &task).await
                 }
-                Stage::Intent => self.write_intent(&task, true).await?,
+                Stage::Intent => self.write_intent(&task, true).await,
                 Stage::Execution | Stage::DirectionReview => {
                     let pipeline = self.load()?;
                     let targets = self.target_shots(&pipeline);
@@ -580,8 +580,15 @@ impl Blueprint {
                         .cloned()
                         .collect::<Vec<_>>();
                     let ids = if named.is_empty() { targets } else { named };
-                    self.write_execution(&task, &ids).await?;
+                    self.write_execution(&task, &ids).await
                 }
+            };
+            if let Err(error) = repaired {
+                // A garbled reply changes nothing; it only uses up this repair.
+                if !error.contains(stage_calls::UNREADABLE) {
+                    return Err(error);
+                }
+                tracing::warn!(stage = stage.key(), %error, "repair reply ignored");
             }
         }
     }

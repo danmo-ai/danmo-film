@@ -200,12 +200,20 @@ fn run_direction_gate_phase(
             .unwrap_or(0);
         let excerpt = shot.get("excerpt").and_then(Value::as_str).unwrap_or("");
         if excerpt.trim().is_empty() || !excerpt_matches(&lines, start, end, excerpt) {
+            // The model tends to quote a paraphrase from the story, so show the source.
+            let source = usize::try_from(start - 1)
+                .ok()
+                .zip(usize::try_from(end).ok())
+                .and_then(|(from, to)| lines.get(from..to))
+                .filter(|span| !span.is_empty())
+                .map(|span| format!("; lines {start}-{end} read: {}", span.join(" ")))
+                .unwrap_or_default();
             findings.push(finding(
                 &format!("GATE_direction_excerpt_{index}"),
                 "coverage.shot_excerpt",
                 &format!("{path}.excerpt"),
                 "shot excerpt does not match the source lines",
-                "excerpt must be a non-empty verbatim source span",
+                &format!("excerpt must be a non-empty verbatim source span{source}"),
                 "needs_llm",
             ));
         }
