@@ -36,7 +36,7 @@
           :title="seriesTitle"
           :keyframe-model="seriesState.keyframe_model ?? defaultKeyframeModel"
           :segment-model="seriesState.segment_video_model ?? defaultSegmentModel"
-          :output-size="seriesState.output_size || '1280x720'"
+          :output-size="seriesState.output_size || LONG_VIDEO_DEFAULT_OUTPUT_SIZE"
           :output-size-options="outputSizeOptions"
           :keyframe-model-options="keyframeModelOptions"
           :segment-model-options="segmentModelOptions"
@@ -69,7 +69,7 @@
       <div v-show="workspaceTab === 'cast'" class="lv-editor-pane lv-editor-pane--cast">
         <LongVideoCastPanel
           :characters="seriesState.characters ?? []"
-          :output-size="seriesState.output_size || '1280x720'"
+          :output-size="seriesState.output_size || LONG_VIDEO_DEFAULT_OUTPUT_SIZE"
           :episode-id="seriesId"
           :series-scoped="true"
           history-pick
@@ -97,7 +97,7 @@
       <div v-show="workspaceTab === 'scenes'" class="lv-editor-pane lv-editor-pane--scenes">
         <LongVideoScenePanel
           :scenes="seriesState.scenes ?? []"
-          :output-size="seriesState.output_size || '1280x720'"
+          :output-size="seriesState.output_size || LONG_VIDEO_DEFAULT_OUTPUT_SIZE"
           :episode-id="seriesId"
           history-pick
           :ref-generating-key="sceneRefGeneratingKey"
@@ -124,7 +124,7 @@
           :characters="seriesState.characters ?? []"
           :saving="saving"
           :generating-key="seriesPropGeneratingKey"
-          :output-size="seriesState.output_size || '1280x720'"
+          :output-size="seriesState.output_size || LONG_VIDEO_DEFAULT_OUTPUT_SIZE"
           :empty-hint="zhCopy(
             '暂无剧道具。在分集页把需要跨集复用的关键道具升级到剧，如佩剑、信物。',
             'No episode props yet. Promote reusable items such as a sword or a token from an episode.',
@@ -359,7 +359,11 @@ import {
 } from '@/utils/longVideoContinuity';
 import { analyzeReferenceViaChat, expandSceneEnvironmentViaChat } from '@/utils/llmMessages';
 import { appendImageInferenceFields } from '@/composables/useStructuralGuide';
-import { imageSizeForTarget, parseSizeValue } from '@/utils/registryParamSchema';
+import {
+  imageSizeForTarget,
+  LONG_VIDEO_DEFAULT_OUTPUT_SIZE,
+  parseSizeValue,
+} from '@/utils/registryParamSchema';
 import { useRegistryStore } from '@/stores/registry';
 import {
   SCENE_ENV_NEGATIVE_EN,
@@ -537,7 +541,7 @@ watch(
   ] as const,
   ([modelId, size]) => {
     if (!series.value) return;
-    const next = pickOutputSizeForModel(modelId, size);
+    const next = pickOutputSizeForModel(modelId, size || LONG_VIDEO_DEFAULT_OUTPUT_SIZE);
     if (next && next !== size) patchSeriesField('output_size', next);
   },
   { immediate: true },
@@ -914,7 +918,7 @@ const {
     ).trim(),
   getStyleAnchor: () => seriesState.value.style_anchor ?? '',
   getLocale: () => String(locale.value),
-  getOutputSize: () => seriesState.value.output_size || '1280x720',
+  getOutputSize: () => seriesState.value.output_size || LONG_VIDEO_DEFAULT_OUTPUT_SIZE,
   getOwnerId: () => seriesId.value,
   ensureSaved: persistSeriesQuiet,
   afterSuccess: persistSeriesQuiet,

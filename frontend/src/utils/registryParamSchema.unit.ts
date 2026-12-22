@@ -76,6 +76,10 @@ assert(registry[0]?.value === '768x768', 'registry default is honored');
 assert(pickResolutionForModel(undefined, null, seedanceTiers) === '1248x704', 'default pick is 720P landscape');
 assert(pickResolutionForModel(undefined, '1088x1920', seedanceTiers) === '1088x1920', 'saved portrait is kept');
 assert(
+  pickResolutionForModel(undefined, '720x1280', seedanceTiers) === '704x1248',
+  'a vertical series stays vertical on the model tier',
+);
+assert(
   pickResolutionForModel(undefined, '1280x704', seedanceTiers) === '1248x704',
   'unsupported saved size falls back to the verified tier default',
 );

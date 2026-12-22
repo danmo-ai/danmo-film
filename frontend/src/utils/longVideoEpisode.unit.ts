@@ -101,8 +101,8 @@ function assert(cond: boolean, msg: string) {
 assert(episodeReferencePixels('720x1280').width === 720, 'portrait episode width');
 assert(episodeReferencePixels('720x1280').height === 1280, 'portrait episode height');
 assert(episodeReferencePixels('1280×720').height === 720, 'landscape episode height');
-assert(episodeReferencePixels('').width === 1280, 'missing size falls back to landscape');
-assert(episodeReferencePixels('bad').height === 720, 'invalid size falls back to 16:9');
+assert(episodeReferencePixels('').width === 720, 'missing size falls back to vertical');
+assert(episodeReferencePixels('bad').height === 1280, 'invalid size falls back to 9:16');
 
 function shot(id: string, partial: Partial<LongVideoShotState> = {}): LongVideoShotState {
   return {

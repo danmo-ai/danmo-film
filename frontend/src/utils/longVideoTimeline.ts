@@ -2,6 +2,7 @@
  * Build edit timeline + render manifests from selected shot takes.
  */
 
+import { LONG_VIDEO_DEFAULT_OUTPUT_SIZE } from './registryParamSchema';
 import type {
   EpisodeContinuityBridge,
   EpisodeExitState,
@@ -115,7 +116,7 @@ export function buildRenderManifest(opts: {
     manifest_id: newId('rm_'),
     created_at: new Date().toISOString(),
     kind: opts.kind,
-    resolution: opts.resolution || opts.episode.output_size || '1280x720',
+    resolution: opts.resolution || opts.episode.output_size || LONG_VIDEO_DEFAULT_OUTPUT_SIZE,
     fps: opts.fps ?? opts.episode.timeline?.fps ?? 24,
     codec: opts.kind === 'animatic' ? 'h264_draft' : 'h264',
     loudness_lufs: -14,

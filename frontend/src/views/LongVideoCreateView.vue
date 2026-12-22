@@ -433,6 +433,7 @@ import {
   appendActiveEnumFields,
   formatResolutionOptionLabel,
   imageSizeForTarget,
+  LONG_VIDEO_DEFAULT_OUTPUT_SIZE,
   normalizeParamsDef,
   parseSizeValue,
   VIDEO_INFERENCE_ENUM_KEYS,
@@ -1133,7 +1134,7 @@ const omniVideoModelRef = computed(() => String(
 const keyframeGenerating = computed(() => keyframeGeneratingIndex.value != null);
 
 const composeModelId = ref('z-image-turbo');
-const composeOutputSize = ref('1280x720');
+const composeOutputSize = ref(LONG_VIDEO_DEFAULT_OUTPUT_SIZE);
 const keyframeCompose = useLongVideoKeyframeCompose(composeModelId, composeOutputSize);
 const {
   params: keyframeComposeParams,
@@ -2312,13 +2313,13 @@ const episodeOutputSize = computed(() => {
     episode.value?.series_id && seriesSize
       ? seriesSize
       : episode.value?.output_size || seriesSize;
-  const picked = pickOutputSizeForModel(segmentModelId.value, saved);
-  return picked ?? segmentResolutionOptions.value[0]?.value ?? '1280x720';
+  const picked = pickOutputSizeForModel(segmentModelId.value, saved || LONG_VIDEO_DEFAULT_OUTPUT_SIZE);
+  return picked ?? LONG_VIDEO_DEFAULT_OUTPUT_SIZE;
 });
 
 const outputSizePixels = computed(() => {
   const parsed = parseSizeValue(episodeOutputSize.value);
-  return parsed ?? { width: 1280, height: 720 };
+  return parsed ?? { width: 720, height: 1280 };
 });
 
 const outputSizeLabel = computed(() => {
@@ -2336,7 +2337,7 @@ function scalarDefault(modelId: string, key: string, fallback: number): number {
 function syncOutputSizeForSegmentModel(modelId: string) {
   // Under a series, resolution is episode-locked — do not write episode.output_size.
   if (episode.value?.series_id) return;
-  const next = pickOutputSizeForModel(modelId, episode.value?.output_size);
+  const next = pickOutputSizeForModel(modelId, episode.value?.output_size || LONG_VIDEO_DEFAULT_OUTPUT_SIZE);
   if (next && next !== episode.value?.output_size) {
     patchEpisodeField('output_size', next);
   }

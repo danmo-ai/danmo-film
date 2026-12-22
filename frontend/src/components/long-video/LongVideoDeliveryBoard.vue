@@ -53,8 +53,8 @@ const emit = defineEmits<{
 }>();
 const { t: $tt } = useI18n();
 const episodeId = computed(() => props.episodeId || '');
-const width = computed(() => props.outputWidth || 1920);
-const height = computed(() => props.outputHeight || 1080);
+const width = computed(() => props.outputWidth || 720);
+const height = computed(() => props.outputHeight || 1280);
 /** Upstream "not generated yet" compile refusals, rewritten as one actionable hint. */
 function notReadyHint(raw: string): string {
   const text = raw.toLowerCase();
@@ -751,6 +751,10 @@ onBeforeUnmount(() => {
       <span>{{ displayError }}</span>
       <DqButton size="sm" aria-label="刷新服务端剪辑版本" @click="loadTimeline">刷新服务端版本</DqButton>
     </div>
+    <details v-if="timeline?.warnings?.length" class="cut-warnings" open>
+      <summary>导入提示 {{ timeline.warnings.length }} 条</summary>
+      <p v-for="warning in timeline.warnings" :key="warning">{{ warning }}</p>
+    </details>
     <div v-if="!timeline && !busy" class="cut-empty">
       <span class="cut-empty__icon">▦</span>
       <h3>从本集分镜建立第一版剪辑</h3>
@@ -1105,6 +1109,8 @@ onBeforeUnmount(() => {
 .cut-title { display: flex; align-items: center; gap: 10px; }.cut-title h2 { margin: 0; font-size: var(--film-text-xl); }.cut-kicker { display: block; color: var(--dq-text-tertiary); font: 600 var(--film-text-2xs)/1.4 var(--dq-font-mono); letter-spacing: .09em; }.cut-title .cut-kicker { position: absolute; transform: translateY(-23px); }
 .cut-version { display: grid; gap: 2px; margin-right: auto; font-size: var(--film-text-sm); color: var(--dq-text-secondary); }.cut-version code { max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--film-text-sm); }.cut-version small { color: var(--dq-text-tertiary); }
 .cut-actions { display: flex; gap: 6px; flex-wrap: wrap; }.full-width { width: 100%; }.version-pill { padding: 3px 7px; border-radius: var(--film-radius-sm); background: var(--dq-success-bg); color: var(--dq-success); font-size: var(--film-text-sm); }.version-pill.is-dirty { color: var(--dq-warning); background: var(--dq-warning-bg); }
+.cut-warnings { margin: 0; padding: 8px 14px; border: 1px solid var(--film-line); border-radius: 8px; color: var(--dq-label-secondary); font-size: var(--film-text-sm); }
+.cut-warnings p { margin: 4px 0 0; }
 .cut-error { padding: 12px; border: 1px solid var(--dq-danger); border-radius: var(--film-radius-sm); color: var(--dq-danger); font-size: var(--film-text-sm); }.cut-error button { float: right; }.cut-empty { padding: 60px 24px; text-align: center; border: 1px dashed var(--dq-border); border-radius: var(--film-radius-sm); }.cut-empty__icon { font-size: var(--film-text-display); color: var(--dq-accent); }.cut-empty h3 { margin-bottom: 8px; }.cut-empty p { max-width: 600px; margin: 0 auto 22px; color: var(--dq-text-secondary); font-size: var(--film-text-sm); line-height: 1.7; }
 .cut-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 12px; }.cut-preview-panel, .cut-inspector, .timeline-panel { border: 1px solid var(--cut-border); border-radius: var(--film-radius-sm); background: var(--dq-surface); overflow: hidden; }.cut-panel-heading { justify-content: space-between; padding: 9px 12px; }.segmented { display: flex; padding: 2px; background: var(--dq-bg-inset); border-radius: var(--film-radius-xs); }.segmented button { border: 0; border-radius: var(--film-radius-xs); padding: 5px 10px; color: var(--dq-text-secondary); background: transparent; font-size: var(--film-text-sm); cursor: pointer; }.segmented button.active { background: var(--dq-surface); color: var(--dq-text); box-shadow: var(--dq-shadow-sm); }.segmented button:disabled { opacity: .35; }.preview-notice { font-size: var(--film-text-sm); color: var(--dq-text-tertiary); }.preview-notice.stale { color: var(--dq-warning); }
 .cut-monitor { position: relative; display: grid; place-items: center; aspect-ratio: 16/9; max-height: 460px; background: #111216; overflow: hidden; }.cut-monitor video { width: 100%; height: 100%; object-fit: contain; }.monitor-empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; color: #8a8d96; pointer-events: none; }.monitor-empty span { font-size: var(--film-text-2xl); }.monitor-empty p { font-size: var(--film-text-sm); }.subtitle-overlay { position: absolute; left: 10%; right: 10%; bottom: 8%; text-align: center; pointer-events: none; }.subtitle-overlay p { display: inline-block; margin: 2px; padding: 3px 8px; border-radius: var(--film-radius-xs); color: var(--film-on-accent); background: #000b; font-size: clamp(12px, 2vw, 22px); line-height: 1.5; text-shadow: 0 1px 3px #000; }.monitor-time { position: absolute; top: 10px; right: 12px; padding: 3px 6px; color: #ddd; background: #0008; font: var(--film-text-xs) var(--dq-font-mono); }

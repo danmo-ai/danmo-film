@@ -335,6 +335,7 @@ export interface EdlTimeline {
   sample_rate?: number;
   loudness_target?: number;
   duration_sec: number;
+  warnings?: string[];
   tracks: EdlTrack[];
 }
 

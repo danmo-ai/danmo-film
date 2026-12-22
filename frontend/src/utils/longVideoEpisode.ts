@@ -88,7 +88,7 @@ export function episodeReferencePixels(outputSize?: string | null): { width: num
   const width = Number(m?.[1]);
   const height = Number(m?.[2]);
   if (width > 0 && height > 0) return { width, height };
-  return { width: 1280, height: 720 };
+  return { width: 720, height: 1280 };
 }
 
 /** High-resolution identity assets are fixed, independent of episode output size. */

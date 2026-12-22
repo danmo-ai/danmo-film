@@ -170,6 +170,8 @@ export const MAINSTREAM_16_9_RESOLUTIONS: Array<[number, number]> = [
 ];
 
 export const DEFAULT_OUTPUT_SIZE = '1280x720';
+/** Short dramas are delivered vertical unless the series says otherwise. */
+export const LONG_VIDEO_DEFAULT_OUTPUT_SIZE = '720x1280';
 
 function gcd(a: number, b: number): number {
   let x = Math.abs(a);
@@ -271,6 +273,11 @@ function normalizeTierLabel(value: string): string {
 function isWideSize(value: string): boolean {
   const parsed = parseSizeValue(value);
   return Boolean(parsed && parsed.width >= parsed.height);
+}
+
+function isPortraitSize(value: string): boolean {
+  const parsed = parseSizeValue(value);
+  return Boolean(parsed && parsed.height > parsed.width);
 }
 
 function sizeOption(value: string, tier?: string, aspectOverride?: string): ResolutionSizeOption | null {
@@ -464,15 +471,23 @@ export function pickResolutionForModel(
   }
 
   const presetDefault = resolutionPresetDefault(parameters || {});
-  if (presetDefault && options.some((o) => o.value === presetDefault)) return presetDefault;
-
   const normalized = normalizeParamsDef(parameters || {});
   const pair = resolutionPair(normalized);
-  if (pair) {
-    const def = formatSizeValue(Number(pair.width.default), Number(pair.height.default));
-    if (options.some((o) => o.value === def)) return def;
+  const pairDefault = pair
+    ? formatSizeValue(Number(pair.width.default), Number(pair.height.default))
+    : '';
+  const fallback =
+    options.find((o) => o.value === presetDefault)
+    ?? options.find((o) => o.value === pairDefault)
+    ?? options[0];
+  // Never flip a vertical choice to landscape just because the exact pixels differ.
+  if (isPortraitSize(saved) && fallback && !isPortraitSize(fallback.value)) {
+    const portrait =
+      options.find((o) => isPortraitSize(o.value) && o.tier === fallback.tier)
+      ?? options.find((o) => isPortraitSize(o.value));
+    if (portrait) return portrait.value;
   }
-  return options[0]?.value ?? null;
+  return fallback?.value ?? null;
 }
 
 /** Match animate start-frame aspect ratio to the closest registry preset (by AR, then scale). */
