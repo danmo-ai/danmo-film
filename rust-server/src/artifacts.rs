@@ -1854,7 +1854,10 @@ fn dialogue_lines_for_store(
 }
 
 fn dialogue_line_document(line: &Value) -> Value {
-    let mut row = keep_object(line, &["kind", "speaker_id", "text", "visibility"]);
+    let mut row = keep_object(
+        line,
+        &["kind", "speaker_id", "text", "visibility", "audio_asset_id"],
+    );
     let kind = row
         .get("kind")
         .and_then(Value::as_str)
@@ -2351,7 +2354,8 @@ mod tests {
                 "dialogue_lines": [{
                     "speaker_id": "char_a",
                     "text": "钥匙",
-                    "visibility": "on_camera"
+                    "visibility": "on_camera",
+                    "audio_asset_id": "fas_dub"
                 }, {
                     "kind": "voiceover",
                     "text": "后来。",
@@ -2376,6 +2380,7 @@ mod tests {
         let shot =
             read_json(&root.join("artifacts/scenes/S001/beats/S001_B01/shots/S001_SH01/shot.json"))
                 .expect("shot");
+        assert_eq!(shot["dialogue_lines"][0]["audio_asset_id"], "fas_dub");
         assert_eq!(shot["shot_size"], "wide");
         assert_eq!(shot["video_prompt"], "固定机位");
         assert_eq!(shot["dialogue_lines"][0]["kind"], "dialogue");
