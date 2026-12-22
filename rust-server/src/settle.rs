@@ -17,6 +17,7 @@ const TURN_GAP_SEC: f64 = 30.0;
 
 pub fn settle(pipeline: &mut Value, script: &str) {
     lock_spaces(pipeline);
+    dress_cast(pipeline);
     quote_excerpts(pipeline, script);
     cover_actions(pipeline, script);
     fit_durations(pipeline);
@@ -64,6 +65,31 @@ fn lock_spaces(pipeline: &mut Value) {
             .and_then(Value::as_str);
         if let Some(id) = of_scene.filter(|id| spaces.iter().any(|item| item == id)) {
             intent["space_id"] = json!(id);
+        }
+    }
+}
+
+/// A binding without a look wears the one the scene's `cast_state` gives.
+fn dress_cast(pipeline: &mut Value) {
+    let scenes = pipeline.get("scene_artifacts").cloned().unwrap_or_default();
+    for shot in shots_mut(pipeline) {
+        let state = scenes
+            .pointer(&format!("/{}/breakdown/cast_state", text(shot, "scene_id")))
+            .and_then(Value::as_array);
+        let bindings = shot.get_mut("cast_bindings").and_then(Value::as_array_mut);
+        for binding in bindings.into_iter().flatten() {
+            if !text(binding, "look_id").is_empty() {
+                continue;
+            }
+            let look = state
+                .into_iter()
+                .flatten()
+                .find(|row| text(row, "character_id") == text(binding, "character_id"))
+                .map(|row| text(row, "look_id"))
+                .filter(|look| !look.is_empty());
+            if let Some(look) = look {
+                binding["look_id"] = json!(look);
+            }
         }
     }
 }
@@ -543,6 +569,21 @@ mod tests {
             ]}],
             "shot_list": shots
         })
+    }
+
+    #[test]
+    fn a_binding_without_a_look_wears_the_scene_one() {
+        let mut shot = two_shot("S1_SH1", "front");
+        shot["cast_bindings"][1]["look_id"] = json!("clk_changed");
+        let mut state = pipeline(json!([shot]));
+        state["scene_artifacts"]["S1"]["breakdown"]["cast_state"] = json!([
+            {"character_id": "a", "look_id": "clk_a"},
+            {"character_id": "b", "look_id": "clk_b"}
+        ]);
+        dress_cast(&mut state);
+        let bindings = &state["shot_list"][0]["cast_bindings"];
+        assert_eq!(bindings[0]["look_id"], "clk_a");
+        assert_eq!(bindings[1]["look_id"], "clk_changed");
     }
 
     fn two_shot(id: &str, station: &str) -> Value {

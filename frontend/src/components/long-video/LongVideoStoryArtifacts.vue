@@ -177,7 +177,8 @@
                 <div><dt>{{ $tt('video.longVideoArtifactsStoryTime') }}</dt><dd>{{ row.state?.story_time || copy('未记录', 'Not recorded') }}</dd></div>
                 <div><dt>{{ copy('场景装扮', 'Scene look') }}</dt><dd>{{ row.state.location_look_id || copy('未记录', 'Not recorded') }}</dd></div>
               </dl>
-              <p class="lv-continuity-card__notes">{{ copy('出场人物', 'Cast present') }} · {{ row.state.cast_present?.join('、') || copy('未记录', 'Not recorded') }}</p>
+              <p v-if="sceneAir(row.state)" class="lv-continuity-card__notes">{{ copy('天气与光线', 'Weather and light') }} · {{ sceneAir(row.state) }}</p>
+              <p class="lv-continuity-card__notes">{{ copy('出场人物', 'Cast present') }} · {{ castLabel(row.state) }}</p>
             </template>
           </article>
         </div>
@@ -196,6 +197,7 @@ import {
   dialogueSpeechKindLabel,
   dialogueVisibilityLabel,
   formatSourceLines,
+  type StorySceneProjection,
 } from '@/utils/longVideoArtifacts';
 
 const props = withDefaults(defineProps<{
@@ -281,6 +283,22 @@ function locationName(locationId?: string) {
 }
 function locationLabel(locationId?: string) {
   return locationName(locationId) || copy('未记录', 'Not recorded');
+}
+type ContinuityState = NonNullable<StorySceneProjection['continuity']>;
+function sceneAir(state: ContinuityState) {
+  return [state.weather, state.light, state.atmosphere].filter(Boolean).join(' · ');
+}
+function propName(entry: string) {
+  const id = entry.split(':')[0];
+  return props.pipeline?.entity_registry?.props?.find((row) => row.prop_id === id)?.name || id;
+}
+function castLabel(state: ContinuityState) {
+  const held = new Map((state.cast_state ?? []).map((row) => [row.character_id, row.hand_props ?? []]));
+  const names = (state.cast_present ?? []).map((id) => {
+    const items = (held.get(id) ?? []).map(propName);
+    return items.length ? `${characterName(id)}（${copy('持', 'holding')} ${items.join('、')}）` : characterName(id);
+  });
+  return names.join('、') || copy('未记录', 'Not recorded');
 }
 </script>
 

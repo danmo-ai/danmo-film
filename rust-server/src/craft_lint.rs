@@ -570,7 +570,7 @@ fn check_staging(pipeline: &Value, shots: &[Value], report: &mut CraftReport) {
                 "craft.staging",
                 &format!("scene {scene}"),
                 format!("scene {scene} has no staging plan"),
-                "write staging.json: line of action, blocking, key light, emotional arc, size rhythm".into(),
+                "write staging.json: line of action, blocking, emotional arc, size rhythm".into(),
             );
         }
     }

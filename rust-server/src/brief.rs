@@ -178,6 +178,15 @@ pub fn story_brief(pipeline: &Value) -> Value {
             for key in ["story_time", "location_id", "location_look_id", "space_id"] {
                 scene.insert(key.into(), json!(text(&breakdown, key)));
             }
+            for key in ["weather", "light", "atmosphere", "set_dressing"] {
+                let value = text(&breakdown, key);
+                if !value.is_empty() {
+                    scene.insert(key.into(), json!(value));
+                }
+            }
+            if let Some(state) = breakdown.get("cast_state") {
+                scene.insert("cast_state".into(), state.clone());
+            }
             scene.insert(
                 "cast_present".into(),
                 breakdown.get("cast_present").cloned().unwrap_or(json!([])),
