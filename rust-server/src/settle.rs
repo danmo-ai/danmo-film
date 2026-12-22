@@ -16,7 +16,9 @@ const FIRST_TURN_SEC: f64 = 3.0;
 const TURN_GAP_SEC: f64 = 30.0;
 
 pub fn settle(pipeline: &mut Value, script: &str) {
+    fill_defaults(pipeline);
     lock_spaces(pipeline);
+    bind_cast(pipeline);
     dress_cast(pipeline);
     quote_excerpts(pipeline, script);
     cover_actions(pipeline, script);
@@ -66,6 +68,100 @@ fn lock_spaces(pipeline: &mut Value) {
         if let Some(id) = of_scene.filter(|id| spaces.iter().any(|item| item == id)) {
             intent["space_id"] = json!(id);
         }
+    }
+}
+
+/// Fields with one usual value, or that follow from others, are left out by the
+/// intent call.
+fn fill_defaults(pipeline: &mut Value) {
+    let beat_types = pipeline
+        .get("scene_artifacts")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, scene)| scene.pointer("/analysis/beats")?.as_array())
+        .flatten()
+        .map(|beat| {
+            (
+                text(beat, "beat_id").to_string(),
+                text(beat, "beat_type").to_string(),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for shot in shots_mut(pipeline) {
+        if !shot.is_object() {
+            continue;
+        }
+        for key in ["prop_ids", "dialogue_lines"] {
+            if !shot[key].is_array() {
+                shot[key] = json!([]);
+            }
+        }
+        if text(shot, "control_mode").is_empty() {
+            shot["control_mode"] = json!("reference");
+        }
+        if !shot["transition_in"].is_object() {
+            shot["transition_in"] = json!({});
+        }
+        for (key, value) in [("kind", "hard_cut"), ("continuity", "narrative")] {
+            if text(&shot["transition_in"], key).is_empty() {
+                shot["transition_in"][key] = json!(value);
+            }
+        }
+        if text(shot, "shot_function").is_empty() {
+            let beat = shot["source_beat_ids"]
+                .get(0)
+                .and_then(Value::as_str)
+                .and_then(|id| beat_types.get(id))
+                .map(String::as_str);
+            let spoken = shot["dialogue_lines"]
+                .as_array()
+                .is_some_and(|lines| !lines.is_empty());
+            let function = match (text(shot, "shot_size"), beat) {
+                ("insert", _) => "insert",
+                ("empty" | "extreme_wide", _) => "establishing",
+                _ if spoken => "dialogue",
+                (_, Some("action")) => "action",
+                (_, Some("reaction")) => "emotion",
+                _ => "narrative",
+            };
+            shot["shot_function"] = json!(function);
+        }
+    }
+}
+
+/// Everyone a shot places or moves is in its cast.
+fn bind_cast(pipeline: &mut Value) {
+    for shot in shots_mut(pipeline) {
+        if !shot.is_object() {
+            continue;
+        }
+        let intent = &shot["spatial_intent"];
+        let placed = ["entry_marks", "exit_marks"]
+            .iter()
+            .filter_map(|key| intent[*key].as_array())
+            .flatten()
+            .map(|mark| text(mark, "character_id"));
+        let moving = ["enters", "exits"]
+            .iter()
+            .filter_map(|key| intent[*key].as_array())
+            .flatten()
+            .filter_map(Value::as_str);
+        let present = placed
+            .chain(moving)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        let mut bindings = shot["cast_bindings"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for id in present {
+            if !bindings.iter().any(|row| text(row, "character_id") == id) {
+                bindings.push(json!({"character_id": id}));
+            }
+        }
+        shot["cast_bindings"] = Value::Array(bindings);
     }
 }
 
@@ -584,6 +680,27 @@ mod tests {
         let bindings = &state["shot_list"][0]["cast_bindings"];
         assert_eq!(bindings[0]["look_id"], "clk_a");
         assert_eq!(bindings[1]["look_id"], "clk_changed");
+    }
+
+    #[test]
+    fn fields_the_intent_call_leaves_out_are_filled() {
+        let mut shot = two_shot("S1_SH1", "front");
+        shot.as_object_mut().expect("shot").remove("cast_bindings");
+        let mut state = pipeline(json!([shot]));
+        fill_defaults(&mut state);
+        bind_cast(&mut state);
+        let shot = &state["shot_list"][0];
+        assert_eq!(shot["control_mode"], "reference");
+        assert_eq!(
+            shot["transition_in"],
+            json!({"kind": "hard_cut", "continuity": "narrative"})
+        );
+        assert_eq!(shot["shot_function"], "narrative");
+        assert_eq!(shot["dialogue_lines"], json!([]));
+        assert_eq!(
+            shot["cast_bindings"],
+            json!([{"character_id": "a"}, {"character_id": "b"}])
+        );
     }
 
     fn two_shot(id: &str, station: &str) -> Value {

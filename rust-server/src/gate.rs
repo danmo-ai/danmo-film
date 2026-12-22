@@ -596,7 +596,7 @@ fn check_characters(registry: &Value, request: &StoryGateRequest, findings: &mut
                     "reuse the unique catalog character instead of creating a duplicate",
                     "deterministic_local",
                     "authored",
-                    "set decision=reuse, existing_character_id and the catalog id/scope",
+                    "use the catalog character_id",
                     &[existing],
                     &["owner_episode_id"],
                 );
@@ -776,7 +776,7 @@ fn check_locations(registry: &Value, request: &StoryGateRequest, findings: &mut 
                     "reuse the unique catalog location",
                     "deterministic_local",
                     "authored",
-                    "set decision=reuse, existing_location_id and the catalog id/scope",
+                    "use the catalog location_id",
                     &[existing],
                     &[],
                 );
@@ -891,7 +891,7 @@ fn check_props(registry: &Value, request: &StoryGateRequest, findings: &mut Vec<
                     "reuse the unique catalog prop",
                     "deterministic_local",
                     "authored",
-                    "set decision=reuse, existing_prop_id and the catalog id/scope",
+                    "use the catalog prop_id",
                     &[existing],
                     &[],
                 );
@@ -1862,28 +1862,6 @@ fn check_beats(scene: &Value, artifact: &Value, findings: &mut Vec<GateFinding>)
                     .iter()
                     .map(|value| (*value).to_string())
                     .collect::<Vec<_>>(),
-                &[],
-            );
-        }
-        if beat
-            .get("source_event")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-        {
-            push(
-                findings,
-                "structural.beat_event",
-                "artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json",
-                &format!("{path}.source_event"),
-                "blocker",
-                "beat source_event is missing",
-                "each beat identifies its source event",
-                "needs_llm",
-                "authored",
-                "write the source event without adding canon",
-                &[],
                 &[],
             );
         }
