@@ -374,12 +374,8 @@ pub fn load_workspace(root: &Path) -> Result<Value, String> {
 /// written name against one character's name or aliases.
 pub fn resolve_occurrence_speakers(root: &Path) -> Result<(), String> {
     let mut names: std::collections::BTreeMap<String, Option<String>> = Default::default();
-    for entry in fs::read_dir(root.join("entities/characters"))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let character = read_json(&entry.path())?;
+    // Character files name their id by file name, so read them through the loader.
+    for character in read_dir_values(&root.join("entities/characters"))? {
         let Some(id) = character.get("character_id").and_then(Value::as_str) else {
             continue;
         };
@@ -2337,7 +2333,7 @@ mod tests {
         ] {
             write_json(
                 &root.join(format!("entities/characters/{id}.json")),
-                &json!({"character_id": id, "name": name, "aliases": aliases}),
+                &json!({"name": name, "aliases": aliases}),
             )
             .unwrap();
         }

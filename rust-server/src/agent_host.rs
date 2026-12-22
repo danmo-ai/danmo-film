@@ -158,7 +158,11 @@ impl SkillProvider for FileSkillProvider {
                 "skill {skill_id} is not granted for this turn"
             )));
         }
-        let path = self.root.join(&request.path);
+        let mut path = self.root.join(&request.path);
+        // `read_skill` names a skill's body by its id, which is a directory here.
+        if path.is_dir() {
+            path.push("SKILL.md");
+        }
         let content = std::fs::read_to_string(&path)
             .map_err(|error| AgentError::InvalidRun(error.to_string()))?;
         Ok(SkillResource { content })
@@ -442,12 +446,6 @@ impl ToolHandler for JsonTool {
                     .map_err(|error| RunError::Tool(error.to_string()))?
             }
             "gate_story" | "gate_direction" => {
-                let source_path = arguments
-                    .get("source_path")
-                    .and_then(Value::as_str)
-                    .unwrap_or("script.txt");
-                let source_file =
-                    resolve_under(&self.workspace, source_path).map_err(RunError::Tool)?;
                 if self.name == "gate_story" {
                     crate::artifacts::resolve_occurrence_speakers(&self.workspace)
                         .map_err(RunError::Tool)?;
@@ -456,7 +454,9 @@ impl ToolHandler for JsonTool {
                     crate::artifacts::load_workspace(&self.workspace).map_err(RunError::Tool)?;
                 let mut pipeline = pipeline;
                 self.apply_source_lock(&mut pipeline);
-                let source_text = std::fs::read_to_string(&source_file)
+                // Always the server's locked copy: a model-chosen file would be
+                // gated as if it were the script.
+                let source_text = std::fs::read_to_string(self.workspace.join("script.txt"))
                     .map_err(|error| RunError::Tool(error.to_string()))?;
                 let result = if self.name == "gate_direction" {
                     {
@@ -564,12 +564,7 @@ pub fn build_story_agent(
         &tools,
         "gate_story",
         "Run the deterministic story gate against the session artifact files",
-        json!({
-            "type":"object",
-            "properties":{
-                "source_path":{"type":"string"}
-            }
-        }),
+        json!({"type":"object","properties":{}}),
         workspace.clone(),
         film.clone(),
     )?;
@@ -580,7 +575,6 @@ pub fn build_story_agent(
         json!({
             "type":"object",
             "properties":{
-                "source_path":{"type":"string"},
                 "phase":{"type":"string","enum":["intent","execution"]}
             }
         }),
@@ -917,5 +911,57 @@ mod tests {
                 "invalid provider function name: {name}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn read_skill_takes_a_bare_skill_id() {
+        let provider = FileSkillProvider {
+            root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("skills"),
+        };
+        let read = |path: &str| {
+            provider.read(SkillReadRequest {
+                scope: RunResolveContext {
+                    skill_grants: vec!["film-story".into()],
+                    ..Default::default()
+                },
+                path: path.into(),
+            })
+        };
+        let body = read("film-story").await.expect("bare id").content;
+        assert_eq!(
+            body,
+            read("film-story/SKILL.md").await.expect("file").content
+        );
+        assert!(read("film-direction").await.is_err(), "not granted");
+    }
+
+    #[tokio::test]
+    async fn gates_ignore_a_script_path_from_the_model() {
+        let workspace =
+            std::env::temp_dir().join(format!("film-gate-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        std::fs::write(workspace.join("script.txt"), "内景 房间 夜\n周敏：走吧。\n")
+            .expect("script");
+        std::fs::write(workspace.join("pipeline.json"), "{}").expect("index");
+        for name in ["gate_story", "gate_direction"] {
+            let tool = JsonTool {
+                name,
+                description: "",
+                parameters: json!({}),
+                workspace: workspace.clone(),
+                film: FilmToolContext::default(),
+            };
+            let run = |arguments: Value| async {
+                tool.execute(arguments, &Default::default(), CancellationToken::new())
+                    .await
+                    .expect(name)
+                    .content
+            };
+            assert_eq!(
+                run(json!({"source_path": "artifacts/story.json"})).await,
+                run(json!({})).await
+            );
+        }
+        let _ = std::fs::remove_dir_all(workspace);
     }
 }
