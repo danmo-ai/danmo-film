@@ -1800,6 +1800,7 @@ fn space_document(space: &Value) -> Value {
                     "shape",
                     "position",
                     "dimensions",
+                    "support",
                 ],
             ))
             .collect::<Vec<_>>());

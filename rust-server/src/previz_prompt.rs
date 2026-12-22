@@ -504,7 +504,7 @@ mod tests {
                 "space_id": "sp_ward", "name": "病房",
                 "entities": [
                     {"entity_id": "wall_back", "name": "后墙", "kind": "wall", "position": {"x": 0.0, "y": 2.5, "z": 0.0}, "dimensions": {"x": 5.0, "y": 0.2, "z": 2.8}},
-                    {"entity_id": "bed", "name": "病床", "kind": "prop", "position": {"x": -0.7, "y": 0.8, "z": 0.0}, "dimensions": {"x": 1.0, "y": 2.0, "z": 0.55}}
+                    {"entity_id": "bed", "name": "病床", "kind": "prop", "support": true, "position": {"x": -0.7, "y": 0.8, "z": 0.0}, "dimensions": {"x": 1.0, "y": 2.0, "z": 0.55}}
                 ],
                 "anchors": [
                     {"anchor_id": "cam_far", "kind": "camera_station", "position": {"x": 0.0, "y": -4.0, "z": 1.5}},
