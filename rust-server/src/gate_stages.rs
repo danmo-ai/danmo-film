@@ -991,16 +991,50 @@ fn check_shot_seams(shots: &[Value], findings: &mut Vec<GateFinding>) {
             else {
                 continue;
             };
-            let side_changed = before.get("screen_side") != after.get("screen_side")
-                || before.get("facing") != after.get("facing")
-                || before.get("posture") != after.get("posture");
-            let props_changed = before.get("hand_props") != after.get("hand_props");
-            let position_changed = previous.pointer("/spatial/space_id")
-                == current.pointer("/spatial/space_id")
-                && before.get("position") != after.get("position");
-            if !motivated && (side_changed || props_changed || position_changed) {
-                findings.push(finding(&format!("GATE_direction_seam_{index}_{id}"), "continuity.spatial_handoff", &format!("shot_list[{index}].spatial_intent.entry_marks"), &format!("unmotivated seam mismatch for {id}"), "previous exit and next entry agree on position, posture, screen side, facing and hand props unless the seam is motivated", "needs_llm"));
+            let same_space =
+                previous.pointer("/spatial/space_id") == current.pointer("/spatial/space_id");
+            let shown = |mark: &Value, key: &str| match mark.get(key) {
+                None | Some(Value::Null) => "none".to_string(),
+                Some(Value::String(text)) => text.clone(),
+                Some(other) => other.to_string(),
+            };
+            let mut changes = Vec::new();
+            if same_space && before.get("position") != after.get("position") {
+                changes.push(format!(
+                    "position {} -> {}",
+                    shown(&before, "anchor_id"),
+                    shown(after, "anchor_id")
+                ));
             }
+            for key in ["posture", "screen_side", "facing", "hand_props"] {
+                if before.get(key) != after.get(key) {
+                    changes.push(format!(
+                        "{key} {} -> {}",
+                        shown(&before, key),
+                        shown(after, key)
+                    ));
+                }
+            }
+            if motivated || changes.is_empty() {
+                continue;
+            }
+            let from = previous
+                .get("shot_id")
+                .and_then(Value::as_str)
+                .unwrap_or("the previous shot");
+            findings.push(finding(
+                &format!("GATE_direction_seam_{index}_{id}"),
+                "continuity.spatial_handoff",
+                &format!("shot_list[{index}].transition_in.motivation"),
+                &format!(
+                    "{id} changes across the cut from {from}: {}",
+                    changes.join(", ")
+                ),
+                &format!(
+                    "either write transition_in.motivation on this shot saying why, or make this shot's spatial_intent.entry_marks match the exit of {from}"
+                ),
+                "needs_llm",
+            ));
         }
     }
 }
@@ -2197,5 +2231,30 @@ mod tests {
                 result.findings
             );
         }
+    }
+
+    #[test]
+    fn a_seam_finding_names_what_changed_and_how_to_fix_it() {
+        let mark = |anchor: &str, x: f64, side: &str| {
+            serde_json::json!({
+                "character_id": "chr_a", "anchor_id": anchor, "position": {"x": x},
+                "screen_side": side, "posture": "stand"
+            })
+        };
+        let shots = vec![
+            serde_json::json!({"shot_id": "SH001", "spatial": {"space_id": "sp", "exit": [mark("door", 0.0, "left")]}}),
+            serde_json::json!({"shot_id": "SH002", "spatial": {"space_id": "sp", "entry": [mark("bed", 2.0, "right")]}}),
+        ];
+        let mut findings = Vec::new();
+        check_shot_seams(&shots, &mut findings);
+        assert_eq!(
+            findings[0].problem,
+            "chr_a changes across the cut from SH001: position door -> bed, screen_side left -> right"
+        );
+        assert_eq!(
+            findings[0].field_path,
+            "shot_list[1].transition_in.motivation"
+        );
+        assert!(findings[0].expected.contains("entry_marks"));
     }
 }
