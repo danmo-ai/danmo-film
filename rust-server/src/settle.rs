@@ -18,6 +18,7 @@ const TURN_GAP_SEC: f64 = 30.0;
 pub fn settle(pipeline: &mut Value, script: &str) {
     lock_spaces(pipeline);
     quote_excerpts(pipeline, script);
+    cover_actions(pipeline, script);
     fit_durations(pipeline);
     solve_cameras(pipeline);
 }
@@ -82,6 +83,61 @@ fn quote_excerpts(pipeline: &mut Value, script: &str) {
             if !source.trim().is_empty() {
                 shot["excerpt"] = json!(source.trim());
             }
+        }
+    }
+}
+
+/// A written action no shot spans would never reach the screen, so the shot just
+/// before it (or else just after) takes it into its source range.
+fn cover_actions(pipeline: &mut Value, script: &str) {
+    let lines = script.split('\n').collect::<Vec<_>>();
+    let scenes = pipeline.get("scene_artifacts").cloned().unwrap_or_default();
+    let mut shots = shots_mut(pipeline);
+    for (scene_id, scene) in scenes.as_object().into_iter().flatten() {
+        let actions = scene
+            .pointer("/breakdown/action_occurrences")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        for action in actions {
+            let line = |key: &str| action.get(key).and_then(Value::as_i64).unwrap_or(0);
+            let (from, to) = (line("source_start_line"), line("source_end_line"));
+            if from < 1 || to < from || to as usize > lines.len() {
+                continue;
+            }
+            let span = |shot: &Value| {
+                let bound = |key: &str| shot.get(key).and_then(Value::as_i64).unwrap_or(0);
+                (bound("source_start_line"), bound("source_end_line"))
+            };
+            let of_scene = shots
+                .iter()
+                .enumerate()
+                .filter(|(_, shot)| text(shot, "scene_id") == scene_id)
+                .map(|(index, shot)| (index, span(shot)))
+                .filter(|(_, (start, end))| *start >= 1 && end >= start)
+                .collect::<Vec<_>>();
+            if of_scene
+                .iter()
+                .any(|(_, (start, end))| *start <= to && from <= *end)
+            {
+                continue;
+            }
+            let before = of_scene
+                .iter()
+                .filter(|(_, (_, end))| *end < from)
+                .max_by_key(|(index, (_, end))| (*end, *index));
+            let after = of_scene
+                .iter()
+                .filter(|(_, (start, _))| *start > to)
+                .min_by_key(|(index, (start, _))| (*start, *index));
+            let Some((index, (start, end))) = before.or(after).copied() else {
+                continue;
+            };
+            let (start, end) = (start.min(from), end.max(to));
+            let shot = &mut *shots[index];
+            shot["source_start_line"] = json!(start);
+            shot["source_end_line"] = json!(end);
+            shot["excerpt"] = json!(lines[start as usize - 1..end as usize].join("\n").trim());
         }
     }
 }
@@ -591,6 +647,27 @@ mod tests {
         assert!(work["shot_list"][0]["spatial_intent"]
             .get("camera_end_station_id")
             .is_none());
+    }
+
+    #[test]
+    fn an_action_no_shot_spans_joins_the_shot_before_it() {
+        let script = "老范进门。\n老范坐下。\n老范把泡面放下，走了。\n他看表。";
+        let action = |line: i64| json!({"source_start_line": line, "source_end_line": line});
+        let shot = |line: i64| json!({"scene_id": "S1", "source_start_line": line, "source_end_line": line, "excerpt": "x"});
+        let mut pipeline = json!({
+            "scene_artifacts": {"S1": {"breakdown": {"action_occurrences": [action(1), action(3), action(4)]}}},
+            "shot_list": [shot(2), shot(4)]
+        });
+        cover_actions(&mut pipeline, script);
+        let first = &pipeline["shot_list"][0];
+        // Line 1 has nothing before it, line 3 follows the first shot.
+        assert_eq!(first["source_start_line"], 1);
+        assert_eq!(first["source_end_line"], 3);
+        assert_eq!(
+            first["excerpt"],
+            "老范进门。\n老范坐下。\n老范把泡面放下，走了。"
+        );
+        assert_eq!(pipeline["shot_list"][1]["excerpt"], "x");
     }
 
     #[test]
