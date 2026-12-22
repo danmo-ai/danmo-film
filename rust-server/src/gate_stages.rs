@@ -573,7 +573,7 @@ fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), String> {
     )
     .map_err(|error| {
         if matches!(authored_move, "push_in" | "pull_out" | "track") {
-            format!("{error}. {}", move_options(space, target_id, &target.1))
+            format!("{error}. {}", move_options(space, authored_move, &target.1, &end_target))
         } else {
             error
         }
@@ -797,22 +797,42 @@ fn anchors_of_kind<'a>(
         .filter_map(|row| Some((row.get("anchor_id")?.as_str()?, row.get("position")?)))
 }
 
-/// Which stations a travelling move can use, nearest to the target first.
-fn move_options(space: &Value, target_id: &str, target: &Value) -> String {
-    let mut stations = anchors_of_kind(space, "camera_station")
-        .map(|(id, position)| {
-            let delta = ["x", "y", "z"].map(|axis| num(position, axis) - num(target, axis));
-            (dot(delta, delta).sqrt(), id)
-        })
-        .collect::<Vec<_>>();
-    stations.sort_by(|left, right| left.0.total_cmp(&right.0));
-    let listed = stations
-        .iter()
-        .map(|(distance, id)| format!("{id} {distance:.1}m"))
+/// The station pairs that satisfy a travelling move, largest change first.
+/// Each end is measured to its own aim, as `validate_camera_move` does.
+fn move_options(space: &Value, authored: &str, start: &Value, end: &Value) -> String {
+    let distance = |position: &Value, aim: &Value| {
+        let delta = ["x", "y", "z"].map(|axis| num(position, axis) - num(aim, axis));
+        dot(delta, delta).sqrt()
+    };
+    let mut pairs = Vec::new();
+    for (from_id, from) in anchors_of_kind(space, "camera_station") {
+        for (to_id, to) in anchors_of_kind(space, "camera_station") {
+            let (near, far) = (distance(from, start), distance(to, end));
+            let fits = from_id != to_id
+                && match authored {
+                    "push_in" => far < near - 0.05,
+                    "pull_out" => far > near + 0.05,
+                    _ => true,
+                };
+            if fits {
+                let row = format!("{from_id} -> {to_id} ({near:.1}m -> {far:.1}m)");
+                pairs.push(((far - near).abs(), row));
+            }
+        }
+    }
+    let fallback = "camera_move=static with camera_end_station_id set to null";
+    if pairs.is_empty() {
+        return format!("No pair of stations works for {authored} with these targets: use {fallback}");
+    }
+    pairs.sort_by(|left, right| right.0.total_cmp(&left.0));
+    let listed = pairs
+        .into_iter()
+        .take(4)
+        .map(|(_, row)| row)
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "Stations by distance to {target_id}: {listed}. push_in starts farther and ends nearer, pull_out the reverse; if no pair fits, use camera_move=static and set camera_end_station_id to null"
+        "Pairs that work for {authored} with these targets (camera_station_id -> camera_end_station_id): {listed}. Otherwise use {fallback}"
     )
 }
 
@@ -1444,7 +1464,7 @@ fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<Ga
         .unwrap_or_default();
     let mut cursor = 0.0;
     let mut turns = Vec::new();
-    for shot in shots {
+    for (index, shot) in shots.iter().enumerate() {
         let is_turn = shot
             .get("source_beat_ids")
             .and_then(Value::as_array)
@@ -1457,18 +1477,33 @@ fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<Ga
             });
         if is_turn {
             let id = shot.get("shot_id").and_then(Value::as_str).unwrap_or("?");
-            turns.push((cursor, id));
+            turns.push((cursor, id, index));
         }
         cursor += shot
             .get("duration_sec")
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
     }
+    // Naming the shots inside a gap keeps the fix from landing outside it.
+    let timed = |range: &[Value]| {
+        range
+            .iter()
+            .map(|shot| {
+                format!(
+                    "{} {}s",
+                    shot.get("shot_id").and_then(Value::as_str).unwrap_or("?"),
+                    shot.get("duration_sec").and_then(Value::as_f64).unwrap_or(0.0)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let mut problems = Vec::new();
     match turns.first() {
         None => problems.push("no shot binds a hook or turn beat".to_string()),
-        Some((time, id)) if *time > 3.0 => problems.push(format!(
-            "the first hook/turn shot {id} starts at {time:.1}s"
+        Some((time, id, index)) if *time > 3.0 => problems.push(format!(
+            "the first hook/turn shot {id} starts at {time:.1}s; before it: {}",
+            timed(&shots[..*index])
         )),
         _ => {}
     }
@@ -1476,17 +1511,21 @@ fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<Ga
         let gap = pair[1].0 - pair[0].0;
         if gap > 30.0 {
             problems.push(format!(
-                "{gap:.1}s pass between hook/turn shots {} and {}",
-                pair[0].1, pair[1].1
+                "{gap:.1}s pass between hook/turn shots {} and {}; shorten these by {:.1}s in total or bind a hook/turn beat to a middle one: {}",
+                pair[0].1,
+                pair[1].1,
+                gap - 30.0,
+                timed(&shots[pair[0].2..pair[1].2])
             ));
         }
     }
-    if let Some((time, id)) = turns.last() {
+    if let Some((time, id, index)) = turns.last() {
         let tail = cursor - time;
         if tail > 30.0 {
             problems.push(format!(
-                "the last hook/turn shot {id} starts at {time:.1}s and the episode ends at {cursor:.1}s, {:.1}s too long a tail",
-                tail - 30.0
+                "the last hook/turn shot {id} starts at {time:.1}s and the episode ends at {cursor:.1}s, {:.1}s too long a tail: {}",
+                tail - 30.0,
+                timed(&shots[*index..])
             ));
         }
     }
@@ -2390,7 +2429,11 @@ mod tests {
             {"anchor_id": "far", "kind": "camera_station", "position": {"x": 0.0, "y": -8.0, "z": 1.5}}
         ]});
         let target = serde_json::json!({"x": 0.0, "y": 0.0, "z": 1.5});
-        assert!(move_options(&space, "tgt", &target).contains("near 3.0m, far 8.0m"));
+        let pull = move_options(&space, "pull_out", &target, &target);
+        assert!(pull.contains("near -> far (3.0m -> 8.0m)") && !pull.contains("far -> near"));
+        // Aiming the end frame beside the far station leaves no way to pull out.
+        let beside = serde_json::json!({"x": 0.0, "y": -7.0, "z": 1.5});
+        assert!(move_options(&space, "pull_out", &target, &beside).starts_with("No pair"));
 
         let marks = [
             serde_json::json!({"character_id": "a", "position": {"x": -1.2, "y": 0.0, "z": 0.0}}),

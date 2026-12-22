@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use std::collections::BTreeSet;
+
 use serde_json::{json, Value};
 
 use crate::{
@@ -200,6 +202,9 @@ pub(crate) fn direction_execution_goal_scoped(profile: &str) -> String {
 const SHOTS_PER_CALL: usize = 6;
 /// Repair calls a blocked stage gets before the run fails.
 const MAX_REPAIRS: usize = 3;
+/// Further calls allowed while every open finding is one the model has not been
+/// told about: some only surface once an earlier repair lets a shot compile.
+const MAX_UNSEEN_REPAIRS: usize = 2;
 
 const SHOT_STRUCTURE: &[&str] = &[
     "shot_id",
@@ -379,38 +384,35 @@ impl Blueprint {
                     && stage_calls::is_story_path(path, &scenes))
         })?;
         self.note_rejected(Stage::Intent, &applied.rejected);
-        self.order_shots(&applied.written)
+        self.order_shots(&applied.written, repairing)
     }
 
-    /// Editorial order is scene, then source line, then the order the model
-    /// wrote the shots in.
-    fn order_shots(&self, written: &[String]) -> Result<(), String> {
+    /// Records the editorial order. A repair keeps the current order of the
+    /// shots it did not add.
+    fn order_shots(&self, written: &[String], repairing: bool) -> Result<(), String> {
         let written = written
             .iter()
             .filter_map(|path| path.strip_suffix("/shot.json")?.rsplit('/').next())
             .collect::<Vec<_>>();
-        let scenes = self.scene_ids();
-        let mut shots = self
+        let shots = self
             .load()?
             .get("shot_list")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        shots.sort_by_key(|shot| {
-            let text = |key: &str| shot.get(key).and_then(Value::as_str).unwrap_or("");
-            (
-                scenes.iter().position(|id| id == text("scene_id")),
-                shot.get("source_start_line").and_then(Value::as_i64),
-                written.iter().position(|id| *id == text("shot_id")),
-            )
-        });
-        let order = shots
-            .iter()
-            .filter_map(|shot| shot.get("shot_id").cloned())
-            .collect::<Vec<_>>();
         let index_path = self.workspace.join("pipeline.json");
         let mut index = read_json(&index_path)?;
-        index["shot_order"] = json!(order);
+        let previous = if repairing {
+            index.get("shot_order").cloned().unwrap_or_default()
+        } else {
+            Value::Null
+        };
+        index["shot_order"] = json!(editorial_order(
+            &shots,
+            &self.scene_ids(),
+            &previous,
+            &written
+        ));
         write_json(&index_path, &index)
     }
 
@@ -536,13 +538,14 @@ impl Blueprint {
     /// findings name. Returns whether a repair ran.
     async fn close_gate(&self, stage: Stage) -> Result<bool, String> {
         let mut repairs = 0;
+        let mut told = BTreeSet::new();
         loop {
             let open = self.blockers(stage)?;
             self.log_gate(stage, open.len());
             if open.is_empty() {
                 return Ok(repairs > 0);
             }
-            if repairs == MAX_REPAIRS {
+            if !may_repair(repairs, &told, &open) {
                 return Err(format!(
                     "{} gate is blocking: {}",
                     stage.key().replace('_', " "),
@@ -550,6 +553,7 @@ impl Blueprint {
                 ));
             }
             repairs += 1;
+            told.extend(open.iter().map(|line| finding_key(line).to_string()));
             let task = format!(
                 "The gate still blocks. Fix only what these findings name and return only what you change. Do not rewrite, add or delete anything else.\n\n- {}",
                 open.join("\n- ")
@@ -609,6 +613,55 @@ impl Blueprint {
             );
         }
     }
+}
+
+/// The file or field a blocker line is about, without its changing detail.
+fn finding_key(line: &str) -> &str {
+    line.split_once(':').map_or(line, |(key, _)| key)
+}
+
+fn may_repair(repairs: usize, told: &BTreeSet<String>, open: &[String]) -> bool {
+    repairs < MAX_REPAIRS
+        || (repairs < MAX_REPAIRS + MAX_UNSEEN_REPAIRS
+            && open.iter().all(|line| !told.contains(finding_key(line))))
+}
+
+/// Shot ids by scene, then source line, then their place in `previous`, then
+/// the order the model wrote them.
+fn editorial_order(
+    shots: &[Value],
+    scenes: &[String],
+    previous: &Value,
+    written: &[&str],
+) -> Vec<String> {
+    let previous = previous
+        .as_array()
+        .map(|rows| rows.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let text = |shot: &Value, key: &str| {
+        shot.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut sorted = shots.iter().collect::<Vec<_>>();
+    sorted.sort_by_key(|shot| {
+        let id = text(shot, "shot_id");
+        (
+            scenes.iter().position(|scene| *scene == text(shot, "scene_id")),
+            shot.get("source_start_line").and_then(Value::as_i64),
+            previous
+                .iter()
+                .position(|item| *item == id)
+                .unwrap_or(usize::MAX),
+            written.iter().position(|item| *item == id),
+        )
+    });
+    sorted
+        .into_iter()
+        .map(|shot| text(shot, "shot_id"))
+        .filter(|id| !id.is_empty())
+        .collect()
 }
 
 fn remove_shots(workspace: &Path, scene_ids: &[String]) -> Result<(), String> {
@@ -1224,5 +1277,32 @@ mod tests {
         after["shot_list"][0]["video_prompt"] = json!("b");
         after["shot_list"].as_array_mut().unwrap().pop();
         assert_eq!(changed_artifacts(&before, &after), 2);
+    }
+
+    #[test]
+    fn a_repair_keeps_the_order_of_shots_it_did_not_touch() {
+        let shot = |id: &str, line: i64| json!({"shot_id": id, "scene_id": "S1", "source_start_line": line});
+        let shots = [shot("A", 3), shot("B", 3), shot("C", 3), shot("D", 1)];
+        let scenes = ["S1".to_string()];
+        assert_eq!(
+            editorial_order(&shots, &scenes, &Value::Null, &["C", "A", "B", "D"]),
+            ["D", "C", "A", "B"]
+        );
+        // Only A was patched; B and C must not jump ahead of it.
+        assert_eq!(
+            editorial_order(&shots, &scenes, &json!(["D", "A", "B", "C"]), &["A"]),
+            ["D", "A", "B", "C"]
+        );
+    }
+
+    #[test]
+    fn only_unseen_findings_earn_repairs_past_the_limit() {
+        let open = ["S1_SH02.transition_in.motivation: a changes".to_string()];
+        let none = BTreeSet::new();
+        let seen = BTreeSet::from(["S1_SH02.transition_in.motivation".to_string()]);
+        assert!(may_repair(0, &seen, &open));
+        assert!(!may_repair(MAX_REPAIRS, &seen, &open));
+        assert!(may_repair(MAX_REPAIRS, &none, &open));
+        assert!(!may_repair(MAX_REPAIRS + MAX_UNSEEN_REPAIRS, &none, &open));
     }
 }
