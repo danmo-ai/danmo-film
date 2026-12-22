@@ -31,6 +31,7 @@ mod production;
 mod repair;
 mod review_rules;
 mod script_scan;
+mod shot_prose;
 mod speech;
 mod stage_calls;
 mod stills;

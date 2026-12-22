@@ -456,7 +456,14 @@ impl Blueprint {
         let fields = [SHOT_STRUCTURE, stage_calls::EXECUTION_FIELDS].concat();
         let table = wanted
             .iter()
-            .map(|shot| stage_calls::pick(shot, &fields).to_string())
+            .map(|shot| {
+                let mut row = stage_calls::pick(shot, &fields);
+                let positions = crate::video_prompt::blocking_language(shot, pipeline, true);
+                if !positions.is_empty() {
+                    row["screen_positions"] = json!(positions);
+                }
+                row.to_string()
+            })
             .collect::<Vec<_>>()
             .join("\n");
         let sequence = shots

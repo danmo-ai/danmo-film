@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-use crate::{brief, library, llm, logs};
+use crate::{brief, library, llm, logs, shot_prose};
 
 const STORY_RULES: &str = include_str!("../skills/film-story/SKILL.md");
 const DIRECTION_RULES: &str = include_str!("../skills/film-direction/SKILL.md");
@@ -315,6 +315,7 @@ pub fn apply_shots(pipeline: &mut Value, reply: &Value, ids: &[String]) -> usize
         .filter_map(|row| Some((row.get("shot_id")?.as_str()?, row)))
         .filter(|(id, _)| ids.iter().any(|item| item == id))
         .collect::<std::collections::BTreeMap<_, _>>();
+    let names = shot_prose::Names::from_pipeline(pipeline);
     let mut patched = 0;
     for shot in pipeline
         .get_mut("shot_list")
@@ -334,6 +335,7 @@ pub fn apply_shots(pipeline: &mut Value, reply: &Value, ids: &[String]) -> usize
                 shot[*field] = value.clone();
             }
         }
+        shot_prose::clean(shot, &names);
         patched += 1;
     }
     patched
