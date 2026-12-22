@@ -593,15 +593,11 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
         movement = "pan";
     }
     let mut subject = String::new();
-    let mut framed_ids = Vec::new();
-    let mut cut_ids = Vec::new();
     if let Some(framed) =
         crate::shot_framing::reframe(shot, space, &start_pose, &end_pose, &entry, &exit)
     {
         (start_pose, end_pose) = (framed.start, framed.end);
         subject = framed.subject_id;
-        framed_ids = framed.framed_ids;
-        cut_ids = framed.cut_ids;
         entry = compile_marks(
             space,
             &intent,
@@ -638,6 +634,15 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
             "exit_hand_props": exit_subject.and_then(|row| row.get("hand_props")).cloned().unwrap_or(serde_json::json!([])),
         })
     }).collect::<Vec<_>>();
+    let speakers = shot
+        .get("dialogue_lines")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|line| line.get("visibility").and_then(Value::as_str) != Some("off_camera"))
+        .filter_map(|line| line.get("speaker_id").and_then(Value::as_str))
+        .filter(|id| !id.is_empty())
+        .collect::<std::collections::BTreeSet<_>>();
     shot["spatial"] = serde_json::json!({
         "space_id": space_id,
         "camera": {
@@ -650,8 +655,7 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
             "follows_character_id": follows,
             "authored_lens_mm": lens,
             "subject_character_id": subject,
-            "framed_character_ids": framed_ids,
-            "cut_character_ids": cut_ids,
+            "speaker_character_ids": speakers,
             "frame_aspect": aspect,
         },
         "axis": axis, "entry": entry, "exit": exit,
