@@ -67,7 +67,8 @@ Do not report what the script leaves open, props that carry no story, or a frami
 
 - Shot ids, coverage, dialogue, cast/props, shot size, camera angle/move, duration, spatial intent and transitions are locked. You write only the execution fields.
 - `video_prompt` carries only what happens after `start_visual`: action, performance, sound-bearing moments and camera change. Do not restate the setting, positions or appearance already in `start_visual`.
-- Light, weather, sound and dressing come from the scene's state sheet in the story brief; do not invent others. Posture and held props follow the shot's `states`; wardrobe follows its bound look.
+- Light, weather, sound and dressing come from the scene's state sheet in the story brief; do not invent others. Wardrobe follows the bound look.
+- The shot's own text is the only place the video model learns posture and what is in someone's hands: write them in `start_visual` where they show, and write a pick-up, put-down, sit or rise in `video_prompt`. Follow the script where a mark disagrees with it.
 - Write `start_visual`, `end_visual`, `video_prompt`, `audio_prompt`, optional `negative_prompt`, `composition` and `performance` for every requested shot. `performance` is for bound cast only: a visible action the actor can play, the emotion it shows, and the beat subtext underneath it.
 - Write what the camera sees as one continuous take. Fill small gaps in the action; do not add events.
   - Good: 她的手停在门把上，吸了一口气，推门进去。
