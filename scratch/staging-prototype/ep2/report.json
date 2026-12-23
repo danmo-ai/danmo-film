@@ -1,0 +1,456 @@
+[
+  {
+    "scene": "S010",
+    "heading": "外景 大桥工地 日",
+    "first_pass": false,
+    "first_problems": [
+      "shot 0 阿海 outside horizontal frame",
+      "shot 0 老韩 outside horizontal frame",
+      "shot 1 阿海 outside horizontal frame",
+      "shot 1 老韩 outside horizontal frame",
+      "shot 2 阿海 outside horizontal frame",
+      "shot 2 老韩 outside horizontal frame",
+      "shot 3 阿海 outside horizontal frame",
+      "shot 3 老韩 outside horizontal frame",
+      "shot 4 阿海 outside horizontal frame",
+      "shot 4 老韩 outside horizontal frame",
+      "shot 5 阿海 outside horizontal frame",
+      "shot 5 老韩 outside horizontal frame",
+      "shot 6 阿海 outside horizontal frame",
+      "shot 6 老韩 outside horizontal frame",
+      "shot 7 阿海 outside horizontal frame",
+      "shot 7 老韩 outside horizontal frame",
+      "shot 8 阿海 outside vertical frame"
+    ],
+    "retried": true,
+    "after_retry": true,
+    "final_problems": [],
+    "applied": true,
+    "set_id": "SET_S010_BRIDGE_SITE",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "still"
+      },
+      {
+        "shot": 1,
+        "class": "still"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "still"
+      },
+      {
+        "shot": 5,
+        "class": "still"
+      },
+      {
+        "shot": 6,
+        "class": "still"
+      },
+      {
+        "shot": 7,
+        "class": "still"
+      },
+      {
+        "shot": 8,
+        "class": "video"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 30.8
+  },
+  {
+    "scene": "S011",
+    "heading": "内景 渡轮机舱 夜",
+    "first_pass": true,
+    "first_problems": [],
+    "retried": false,
+    "after_retry": true,
+    "final_problems": [],
+    "applied": true,
+    "set_id": "SET_S004_ENGINE_ROOM",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "video"
+      },
+      {
+        "shot": 1,
+        "class": "video"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "still"
+      },
+      {
+        "shot": 5,
+        "class": "none"
+      },
+      {
+        "shot": 6,
+        "class": "none"
+      },
+      {
+        "shot": 7,
+        "class": "still"
+      },
+      {
+        "shot": 8,
+        "class": "video"
+      },
+      {
+        "shot": 9,
+        "class": "none"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 26.9
+  },
+  {
+    "scene": "S012",
+    "heading": "外景 鹭门渡口 日",
+    "first_pass": false,
+    "first_problems": [
+      "shot 0 no framed actor on set"
+    ],
+    "retried": true,
+    "after_retry": false,
+    "final_problems": [
+      "陶广福 overlaps fixture F_S001_GANGPLANK",
+      "shot 9 screen left/right flipped against previous shot"
+    ],
+    "applied": true,
+    "set_id": "SET_S001_LUMEN_DOCK",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "video"
+      },
+      {
+        "shot": 1,
+        "class": "still"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "none"
+      },
+      {
+        "shot": 4,
+        "class": "video"
+      },
+      {
+        "shot": 5,
+        "class": "video"
+      },
+      {
+        "shot": 6,
+        "class": "video"
+      },
+      {
+        "shot": 7,
+        "class": "video"
+      },
+      {
+        "shot": 8,
+        "class": "video"
+      },
+      {
+        "shot": 9,
+        "class": "still"
+      },
+      {
+        "shot": 10,
+        "class": "video"
+      },
+      {
+        "shot": 11,
+        "class": "none"
+      },
+      {
+        "shot": 12,
+        "class": "still"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 47.4
+  },
+  {
+    "scene": "S013",
+    "heading": "内景 调度室 日",
+    "first_pass": true,
+    "first_problems": [],
+    "retried": false,
+    "after_retry": true,
+    "final_problems": [],
+    "applied": true,
+    "set_id": "SET_S013_DISPATCH_ROOM",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "none"
+      },
+      {
+        "shot": 1,
+        "class": "none"
+      },
+      {
+        "shot": 2,
+        "class": "none"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 19.4
+  },
+  {
+    "scene": "S014",
+    "heading": "内景 渡轮客舱 日",
+    "first_pass": false,
+    "first_problems": [
+      "老街坊乙 overlaps fixture F_S003_WALL_BACK_L",
+      "老街坊乙 overlaps fixture F_S003_BENCH",
+      "shot 0 苏梅 outside vertical frame",
+      "shot 0 阿海 outside horizontal frame",
+      "shot 0 秦婉清 behind camera",
+      "shot 0 老街坊甲 behind camera",
+      "shot 0 老街坊乙 behind camera",
+      "shot 1 阿海 outside vertical frame",
+      "shot 1 苏梅 outside vertical frame",
+      "shot 3 阿海 outside vertical frame",
+      "shot 3 苏梅 outside vertical frame"
+    ],
+    "retried": true,
+    "after_retry": false,
+    "final_problems": [
+      "shot 0 苏梅 outside vertical frame",
+      "shot 0 阿海 outside vertical frame",
+      "shot 0 秦婉清 outside horizontal frame",
+      "shot 0 老街坊甲 outside horizontal frame",
+      "shot 0 老街坊乙 outside vertical frame",
+      "shot 1 阿海 outside vertical frame",
+      "shot 1 苏梅 outside vertical frame",
+      "shot 3 阿海 outside vertical frame",
+      "shot 3 苏梅 outside vertical frame"
+    ],
+    "applied": true,
+    "set_id": "SET_S003_FERRY_CABIN",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "still"
+      },
+      {
+        "shot": 1,
+        "class": "still"
+      },
+      {
+        "shot": 2,
+        "class": "none"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "none"
+      },
+      {
+        "shot": 5,
+        "class": "none"
+      },
+      {
+        "shot": 6,
+        "class": "video"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 124.7
+  },
+  {
+    "scene": "S015",
+    "heading": "外景 渡轮船头 日",
+    "first_pass": false,
+    "first_problems": [
+      "陶广福 overlaps fixture F_S015_CABIN_WALL",
+      "shot 1 walk 陶广福 blocked by F_S015_CABIN_WALL",
+      "shot 0 陶广福 outside vertical frame",
+      "shot 0 wall F_S015_CABIN_WALL between camera and 陶广福",
+      "shot 2 秦婉清 outside vertical frame"
+    ],
+    "retried": true,
+    "after_retry": true,
+    "final_problems": [],
+    "applied": true,
+    "set_id": "SET_S015_FERRY_BOW",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "none"
+      },
+      {
+        "shot": 1,
+        "class": "video"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "none"
+      },
+      {
+        "shot": 4,
+        "class": "video"
+      },
+      {
+        "shot": 5,
+        "class": "video"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 69.0
+  },
+  {
+    "scene": "S016",
+    "heading": "内景 驾驶台 日",
+    "first_pass": false,
+    "first_problems": [
+      "陶广福 overlaps fixture F_S005_HELM_CONSOLE",
+      "shot 0 陶广福 outside vertical frame",
+      "shot 0 秦婉清 outside vertical frame",
+      "shot 1 陶广福 outside vertical frame",
+      "shot 1 秦婉清 outside vertical frame",
+      "shot 2 陶广福 behind camera",
+      "shot 3 陶广福 behind camera",
+      "shot 3 秦婉清 outside vertical frame",
+      "shot 4 陶广福 behind camera"
+    ],
+    "retried": true,
+    "after_retry": false,
+    "final_problems": [
+      "shot 0 陶广福 outside vertical frame",
+      "shot 0 秦婉清 outside vertical frame",
+      "shot 1 陶广福 outside vertical frame",
+      "shot 1 秦婉清 outside vertical frame",
+      "shot 2 陶广福 behind camera",
+      "shot 3 陶广福 outside vertical frame",
+      "shot 3 秦婉清 outside vertical frame",
+      "shot 4 陶广福 outside vertical frame"
+    ],
+    "applied": true,
+    "set_id": "SET_S005_BRIDGE",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "still"
+      },
+      {
+        "shot": 1,
+        "class": "still"
+      },
+      {
+        "shot": 2,
+        "class": "video"
+      },
+      {
+        "shot": 3,
+        "class": "video"
+      },
+      {
+        "shot": 4,
+        "class": "video"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 84.4
+  },
+  {
+    "scene": "S017",
+    "heading": "外景 鹭门渡口 日",
+    "first_pass": false,
+    "first_problems": [
+      "陶广福 overlaps fixture F_S001_SIGN_WALL",
+      "陶小满 overlaps fixture F_S001_SIGN_WALL",
+      "shot 0 陶广福 outside vertical frame",
+      "shot 0 wall F_S001_SIGN_WALL between camera and 陶广福",
+      "shot 0 陶小满 outside vertical frame",
+      "shot 0 wall F_S001_SIGN_WALL between camera and 陶小满"
+    ],
+    "retried": true,
+    "after_retry": false,
+    "final_problems": [
+      "shot 0 陶广福 outside vertical frame",
+      "shot 0 陶小满 outside horizontal frame",
+      "shot 1 陶小满 outside horizontal frame",
+      "shot 1 陶广福 outside horizontal frame",
+      "shot 4 许念 outside horizontal frame",
+      "shot 4 陶广福 outside horizontal frame",
+      "shot 5 许念 outside horizontal frame",
+      "shot 5 陶广福 outside horizontal frame"
+    ],
+    "applied": true,
+    "set_id": "SET_S001_LUMEN_DOCK",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "still"
+      },
+      {
+        "shot": 1,
+        "class": "still"
+      },
+      {
+        "shot": 2,
+        "class": "video"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "video"
+      },
+      {
+        "shot": 5,
+        "class": "still"
+      },
+      {
+        "shot": 6,
+        "class": "video"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 96.9
+  }
+]

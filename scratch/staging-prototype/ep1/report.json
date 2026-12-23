@@ -1,0 +1,569 @@
+[
+  {
+    "scene": "S001",
+    "heading": "外景 鹭门渡口 日",
+    "first_pass": false,
+    "first_problems": [
+      "阿海 overlaps fixture F_S001_FERRY_SIDE",
+      "阿海 overlaps fixture F_S001_ENGINE_BULKHEAD",
+      "shot 1 walk 苏梅 blocked by F_S001_SIGN_WALL",
+      "shot 0 no framed actor on set",
+      "shot 1 陶广福 outside horizontal frame",
+      "shot 1 苏梅 outside horizontal frame",
+      "shot 2 陶广福 outside vertical frame",
+      "shot 3 陶广福 outside vertical frame",
+      "shot 5 阿海 behind camera",
+      "shot 5 wall F_S001_FERRY_SIDE between camera and 阿海",
+      "shot 5 陶广福 behind camera"
+    ],
+    "retried": true,
+    "after_retry": true,
+    "final_problems": [],
+    "applied": true,
+    "set_id": "SET_S001_LUMEN_DOCK",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "none"
+      },
+      {
+        "shot": 1,
+        "class": "video"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "none"
+      },
+      {
+        "shot": 5,
+        "class": "still"
+      },
+      {
+        "shot": 6,
+        "class": "none"
+      },
+      {
+        "shot": 7,
+        "class": "none"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 98.9
+  },
+  {
+    "scene": "S002",
+    "heading": "内景 渡口售票房 日",
+    "first_pass": true,
+    "first_problems": [],
+    "retried": false,
+    "after_retry": true,
+    "final_problems": [],
+    "applied": true,
+    "set_id": "SET_S002_TICKET_OFFICE",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "none"
+      },
+      {
+        "shot": 1,
+        "class": "video"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "still"
+      },
+      {
+        "shot": 5,
+        "class": "none"
+      },
+      {
+        "shot": 6,
+        "class": "still"
+      },
+      {
+        "shot": 7,
+        "class": "none"
+      },
+      {
+        "shot": 8,
+        "class": "still"
+      },
+      {
+        "shot": 9,
+        "class": "none"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 20.3
+  },
+  {
+    "scene": "S003",
+    "heading": "内景 渡轮客舱 日",
+    "first_pass": false,
+    "first_problems": [
+      "shot 1 秦婉清 outside vertical frame",
+      "shot 1 许念 outside vertical frame",
+      "shot 2 秦婉清 outside vertical frame",
+      "shot 2 许念 outside vertical frame",
+      "shot 3 秦婉清 outside vertical frame",
+      "shot 3 许念 outside vertical frame",
+      "shot 4 秦婉清 outside vertical frame",
+      "shot 6 秦婉清 outside horizontal frame",
+      "shot 7 秦婉清 outside horizontal frame",
+      "shot 7 wall F_S003_WALL_BACK between camera and 秦婉清",
+      "shot 7 陶广福 behind camera"
+    ],
+    "retried": true,
+    "after_retry": true,
+    "final_problems": [],
+    "applied": true,
+    "set_id": "SET_S003_FERRY_CABIN",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "still"
+      },
+      {
+        "shot": 1,
+        "class": "video"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "still"
+      },
+      {
+        "shot": 5,
+        "class": "none"
+      },
+      {
+        "shot": 6,
+        "class": "video"
+      },
+      {
+        "shot": 7,
+        "class": "still"
+      },
+      {
+        "shot": 8,
+        "class": "video"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 118.7
+  },
+  {
+    "scene": "S004",
+    "heading": "内景 渡轮机舱 日",
+    "first_pass": false,
+    "first_problems": [
+      "阿海 overlaps fixture F_S004_ENGINE_BLOCK",
+      "苏梅 overlaps fixture F_S004_LADDER",
+      "shot 0 阿海 outside vertical frame",
+      "shot 1 阿海 outside vertical frame",
+      "shot 2 阿海 outside vertical frame",
+      "shot 3 阿海 outside vertical frame",
+      "shot 4 阿海 outside vertical frame",
+      "shot 5 阿海 outside vertical frame"
+    ],
+    "retried": true,
+    "after_retry": false,
+    "final_problems": [
+      "shot 6 苏梅 outside horizontal frame",
+      "shot 6 阿海 outside horizontal frame"
+    ],
+    "applied": true,
+    "set_id": "SET_S004_ENGINE_ROOM",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "none"
+      },
+      {
+        "shot": 1,
+        "class": "video"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "still"
+      },
+      {
+        "shot": 5,
+        "class": "still"
+      },
+      {
+        "shot": 6,
+        "class": "video"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 64.3
+  },
+  {
+    "scene": "S005",
+    "heading": "内景 驾驶台 日",
+    "first_pass": false,
+    "first_problems": [
+      "shot 8 walk 陶广福 blocked by F_S005_HELM_CONSOLE",
+      "shot 0 许念 outside horizontal frame",
+      "shot 1 陶广福 outside vertical frame",
+      "shot 3 陶广福 outside vertical frame",
+      "shot 5 陶广福 outside vertical frame",
+      "shot 7 陶广福 outside horizontal frame",
+      "shot 8 陶广福 behind camera"
+    ],
+    "retried": true,
+    "after_retry": false,
+    "final_problems": [
+      "陶广福 overlaps fixture F_S005_HELM_CONSOLE",
+      "shot 0 陶广福 outside vertical frame",
+      "shot 0 许念 outside vertical frame",
+      "shot 1 陶广福 outside vertical frame",
+      "shot 1 许念 outside vertical frame",
+      "shot 3 陶广福 outside vertical frame",
+      "shot 3 许念 outside vertical frame",
+      "shot 5 陶广福 outside vertical frame",
+      "shot 5 许念 outside vertical frame",
+      "shot 7 陶广福 outside vertical frame",
+      "shot 7 许念 outside horizontal frame",
+      "shot 8 陶广福 behind camera"
+    ],
+    "applied": true,
+    "set_id": "SET_S005_BRIDGE",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "still"
+      },
+      {
+        "shot": 1,
+        "class": "video"
+      },
+      {
+        "shot": 2,
+        "class": "video"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "none"
+      },
+      {
+        "shot": 5,
+        "class": "video"
+      },
+      {
+        "shot": 6,
+        "class": "none"
+      },
+      {
+        "shot": 7,
+        "class": "video"
+      },
+      {
+        "shot": 8,
+        "class": "video"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 140.1
+  },
+  {
+    "scene": "S006",
+    "heading": "外景 渡口候船亭 夜",
+    "first_pass": true,
+    "first_problems": [],
+    "retried": false,
+    "after_retry": true,
+    "final_problems": [],
+    "applied": true,
+    "set_id": "SET_S006_WAITING_PAVILION",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "none"
+      },
+      {
+        "shot": 1,
+        "class": "video"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "none"
+      },
+      {
+        "shot": 4,
+        "class": "still"
+      },
+      {
+        "shot": 5,
+        "class": "still"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 21.8
+  },
+  {
+    "scene": "S007",
+    "heading": "内景 陶广福家 夜",
+    "first_pass": false,
+    "first_problems": [
+      "shot 6 walk 陶小满 blocked by F_A_TABLE"
+    ],
+    "retried": true,
+    "after_retry": true,
+    "final_problems": [],
+    "applied": true,
+    "set_id": "SET_A",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "still"
+      },
+      {
+        "shot": 1,
+        "class": "still"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "still"
+      },
+      {
+        "shot": 5,
+        "class": "still"
+      },
+      {
+        "shot": 6,
+        "class": "video"
+      },
+      {
+        "shot": 7,
+        "class": "still"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 82.5
+  },
+  {
+    "scene": "S008",
+    "heading": "内景 市档案馆阅览室 日",
+    "first_pass": false,
+    "first_problems": [
+      "shot 8 walk 老郑 blocked by F_S008_LONG_TABLE"
+    ],
+    "retried": true,
+    "after_retry": true,
+    "final_problems": [],
+    "applied": true,
+    "set_id": "SET_S008_ARCHIVE_READING_ROOM",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "none"
+      },
+      {
+        "shot": 1,
+        "class": "video"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "none"
+      },
+      {
+        "shot": 4,
+        "class": "none"
+      },
+      {
+        "shot": 5,
+        "class": "none"
+      },
+      {
+        "shot": 6,
+        "class": "none"
+      },
+      {
+        "shot": 7,
+        "class": "none"
+      },
+      {
+        "shot": 8,
+        "class": "video"
+      },
+      {
+        "shot": 9,
+        "class": "none"
+      },
+      {
+        "shot": 10,
+        "class": "none"
+      },
+      {
+        "shot": 11,
+        "class": "none"
+      },
+      {
+        "shot": 12,
+        "class": "none"
+      },
+      {
+        "shot": 13,
+        "class": "none"
+      },
+      {
+        "shot": 14,
+        "class": "none"
+      },
+      {
+        "shot": 15,
+        "class": "none"
+      },
+      {
+        "shot": 16,
+        "class": "none"
+      },
+      {
+        "shot": 17,
+        "class": "none"
+      },
+      {
+        "shot": 18,
+        "class": "none"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 54.0
+  },
+  {
+    "scene": "S009",
+    "heading": "内景 报社编辑部 夜",
+    "first_pass": false,
+    "first_problems": [
+      "shot 1 walk 老范 blocked by F_S009_NEIGHBOR_DESK",
+      "shot 8 walk 老范 blocked by F_S009_NEIGHBOR_DESK",
+      "shot 12 许念 overlaps 老范",
+      "shot 8 许念 outside horizontal frame",
+      "shot 8 老范 outside horizontal frame"
+    ],
+    "retried": true,
+    "after_retry": true,
+    "final_problems": [],
+    "applied": true,
+    "set_id": "SET_S009_NEWSROOM",
+    "classes": [
+      {
+        "shot": 0,
+        "class": "none"
+      },
+      {
+        "shot": 1,
+        "class": "video"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "still"
+      },
+      {
+        "shot": 5,
+        "class": "still"
+      },
+      {
+        "shot": 6,
+        "class": "none"
+      },
+      {
+        "shot": 7,
+        "class": "still"
+      },
+      {
+        "shot": 8,
+        "class": "video"
+      },
+      {
+        "shot": 9,
+        "class": "video"
+      },
+      {
+        "shot": 10,
+        "class": "none"
+      },
+      {
+        "shot": 11,
+        "class": "none"
+      },
+      {
+        "shot": 12,
+        "class": "video"
+      }
+    ],
+    "finish": "stop",
+    "clean": true,
+    "sec": 73.0
+  }
+]

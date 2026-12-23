@@ -1,0 +1,1539 @@
+[
+  {
+    "scene": "S010",
+    "staging": {
+      "set_id": "SET_S010_BRIDGE_SITE",
+      "actors": [
+        {
+          "character": "阿海",
+          "anchor": "ANC_S010_AHAI_RAIL",
+          "facing": "ANC_S010_LAO_HAN",
+          "pose": "stand"
+        },
+        {
+          "character": "老韩",
+          "anchor": "ANC_S010_LAO_HAN",
+          "facing": "ANC_S010_AHAI_RAIL",
+          "pose": "stand"
+        }
+      ],
+      "moves": [
+        {
+          "shot": 8,
+          "character": "阿海",
+          "to": "ANC_S010_AHAI_EXIT",
+          "pose": "stand"
+        }
+      ],
+      "props": [
+        {
+          "name": "安全帽",
+          "held_by": "老韩",
+          "anchor": null
+        }
+      ],
+      "dressing": [
+        {
+          "name": "一排彩旗",
+          "description": "沿引桥护栏插着的一排彩旗。",
+          "x": 7.5,
+          "y": 1.8,
+          "w": 8.0,
+          "d": 0.2
+        },
+        {
+          "name": "施工路灯",
+          "description": "工人正在调试的引桥路灯。",
+          "x": 10.5,
+          "y": 2.0,
+          "w": 0.4,
+          "d": 0.4
+        }
+      ],
+      "shots": [
+        {
+          "index": 0,
+          "framed": [
+            "阿海",
+            "老韩"
+          ],
+          "side": "front",
+          "size": "wide",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 1,
+          "framed": [
+            "阿海",
+            "老韩"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 2,
+          "framed": [
+            "阿海",
+            "老韩"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 3,
+          "framed": [
+            "阿海",
+            "老韩"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 4,
+          "framed": [
+            "阿海",
+            "老韩"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 5,
+          "framed": [
+            "阿海",
+            "老韩"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 6,
+          "framed": [
+            "阿海",
+            "老韩"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 7,
+          "framed": [
+            "阿海",
+            "老韩"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 8,
+          "framed": [
+            "阿海",
+            "老韩"
+          ],
+          "side": "front",
+          "size": "wide",
+          "height": "eye",
+          "move": "static"
+        }
+      ]
+    },
+    "problems": [],
+    "classes": [
+      {
+        "shot": 0,
+        "class": "still"
+      },
+      {
+        "shot": 1,
+        "class": "still"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "still"
+      },
+      {
+        "shot": 5,
+        "class": "still"
+      },
+      {
+        "shot": 6,
+        "class": "still"
+      },
+      {
+        "shot": 7,
+        "class": "still"
+      },
+      {
+        "shot": 8,
+        "class": "video"
+      }
+    ]
+  },
+  {
+    "scene": "S011",
+    "staging": {
+      "set_id": "SET_S004_ENGINE_ROOM",
+      "actors": [
+        {
+          "character": "阿海",
+          "anchor": "ANC_S004_AHAI_BLOCK",
+          "facing": "ANC_S004_TAO_LADDER_SEAT",
+          "pose": "crouch"
+        },
+        {
+          "character": "陶广福",
+          "anchor": "ANC_S004_TAO_LADDER_STAND",
+          "facing": "ANC_S004_AHAI_BLOCK",
+          "pose": "stand"
+        }
+      ],
+      "moves": [
+        {
+          "shot": 1,
+          "character": "陶广福",
+          "to": "ANC_S004_TAO_LADDER_SEAT",
+          "pose": "sit"
+        },
+        {
+          "shot": 8,
+          "character": "陶广福",
+          "to": "ANC_S004_TAO_LADDER_STAND",
+          "pose": "stand"
+        }
+      ],
+      "props": [
+        {
+          "name": "马灯",
+          "held_by": "陶广福",
+          "anchor": null
+        },
+        {
+          "name": "密封圈",
+          "held_by": "阿海",
+          "anchor": null
+        },
+        {
+          "name": "给阿海的煮鸡蛋",
+          "held_by": "阿海",
+          "anchor": null
+        },
+        {
+          "name": "另一个煮鸡蛋",
+          "held_by": "陶广福",
+          "anchor": null
+        }
+      ],
+      "dressing": [
+        {
+          "name": "油盘",
+          "description": "阿海跪着安装密封圈的浅铁油盘，盘沿沾着油污。",
+          "x": 2.65,
+          "y": 3.25,
+          "w": 0.9,
+          "d": 0.6
+        },
+        {
+          "name": "三号缸盖",
+          "description": "卸下后放在油盘旁地上的三号柴油缸盖。",
+          "x": 1.65,
+          "y": 3.2,
+          "w": 0.75,
+          "d": 0.35
+        },
+        {
+          "name": "检修灯",
+          "description": "机舱里唯一亮着的挂式检修灯，昏黄光晕照住三号缸。",
+          "x": 3.2,
+          "y": 3.8,
+          "w": 0.25,
+          "d": 0.2
+        }
+      ],
+      "shots": [
+        {
+          "index": 0,
+          "framed": [
+            "阿海"
+          ],
+          "side": "front",
+          "size": "wide",
+          "height": "eye",
+          "move": "push_in"
+        },
+        {
+          "index": 1,
+          "framed": [
+            "陶广福"
+          ],
+          "side": "right",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 2,
+          "framed": [
+            "阿海",
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 3,
+          "framed": [
+            "阿海",
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 4,
+          "framed": [
+            "阿海",
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 5,
+          "framed": [
+            "阿海"
+          ],
+          "side": "left",
+          "size": "close",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 6,
+          "framed": [
+            "陶广福"
+          ],
+          "side": "right",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 7,
+          "framed": [
+            "阿海",
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 8,
+          "framed": [
+            "阿海",
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 9,
+          "framed": [
+            "陶广福"
+          ],
+          "side": "right",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        }
+      ]
+    },
+    "problems": [],
+    "classes": [
+      {
+        "shot": 0,
+        "class": "video"
+      },
+      {
+        "shot": 1,
+        "class": "video"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "still"
+      },
+      {
+        "shot": 5,
+        "class": "none"
+      },
+      {
+        "shot": 6,
+        "class": "none"
+      },
+      {
+        "shot": 7,
+        "class": "still"
+      },
+      {
+        "shot": 8,
+        "class": "video"
+      },
+      {
+        "shot": 9,
+        "class": "none"
+      }
+    ]
+  },
+  {
+    "scene": "S012",
+    "staging": {
+      "set_id": "SET_S001_LUMEN_DOCK",
+      "actors": [
+        {
+          "character": "陶广福",
+          "anchor": "ANC_S001_TAO_GANGPLANK",
+          "facing": "ANC_S001_QIN_STOP",
+          "pose": "stand"
+        },
+        {
+          "character": "秦婉清",
+          "anchor": "ANC_S001_QIN_APPROACH",
+          "facing": "ANC_S001_TAO_GANGPLANK",
+          "pose": "stand"
+        },
+        {
+          "character": "阿海",
+          "anchor": "ANC_S001_AHAI_HATCH",
+          "facing": "ANC_S001_FRONT_MARK",
+          "pose": "stand"
+        },
+        {
+          "character": "苏梅",
+          "anchor": "ANC_S001_SU_SHORE",
+          "facing": "ANC_S001_TAO_GANGPLANK",
+          "pose": "stand"
+        },
+        {
+          "character": "许念",
+          "anchor": "ANC_S001_XU_RUN_START",
+          "facing": "ANC_S001_TAO_GANGPLANK",
+          "pose": "stand"
+        }
+      ],
+      "moves": [
+        {
+          "shot": 4,
+          "character": "秦婉清",
+          "to": "ANC_S001_QIN_STOP",
+          "pose": "stand"
+        },
+        {
+          "shot": 6,
+          "character": "阿海",
+          "to": "ANC_S001_AHAI_GANGPLANK",
+          "pose": "stand"
+        },
+        {
+          "shot": 7,
+          "character": "苏梅",
+          "to": "ANC_S001_SU_BEHIND_AHAI",
+          "pose": "stand"
+        },
+        {
+          "shot": 8,
+          "character": "许念",
+          "to": "ANC_S001_XU_GANGPLANK",
+          "pose": "stand"
+        }
+      ],
+      "props": [
+        {
+          "name": "白菊花",
+          "held_by": "秦婉清",
+          "anchor": null
+        },
+        {
+          "name": "旧船长帽",
+          "held_by": "陶广福",
+          "anchor": null
+        },
+        {
+          "name": "铁皮钱匣",
+          "held_by": "苏梅",
+          "anchor": null
+        }
+      ],
+      "dressing": [],
+      "shots": [
+        {
+          "index": 0,
+          "framed": [
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "wide",
+          "height": "eye",
+          "move": "push_in"
+        },
+        {
+          "index": 1,
+          "framed": [
+            "陶广福",
+            "秦婉清"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 2,
+          "framed": [
+            "陶广福",
+            "秦婉清"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 3,
+          "framed": [
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "medium_close",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 4,
+          "framed": [
+            "秦婉清"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 5,
+          "framed": [
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "close",
+          "height": "eye",
+          "move": "push_in"
+        },
+        {
+          "index": 6,
+          "framed": [
+            "陶广福",
+            "阿海"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 7,
+          "framed": [
+            "阿海",
+            "苏梅"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 8,
+          "framed": [
+            "许念",
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 9,
+          "framed": [
+            "陶广福",
+            "许念"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 10,
+          "framed": [
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "close",
+          "height": "eye",
+          "move": "push_in"
+        },
+        {
+          "index": 11,
+          "framed": [
+            "秦婉清"
+          ],
+          "side": "front",
+          "size": "medium_close",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 12,
+          "framed": [
+            "陶广福",
+            "秦婉清"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        }
+      ]
+    },
+    "problems": [
+      "陶广福 overlaps fixture F_S001_GANGPLANK",
+      "shot 9 screen left/right flipped against previous shot"
+    ],
+    "classes": [
+      {
+        "shot": 0,
+        "class": "video"
+      },
+      {
+        "shot": 1,
+        "class": "still"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "none"
+      },
+      {
+        "shot": 4,
+        "class": "video"
+      },
+      {
+        "shot": 5,
+        "class": "video"
+      },
+      {
+        "shot": 6,
+        "class": "video"
+      },
+      {
+        "shot": 7,
+        "class": "video"
+      },
+      {
+        "shot": 8,
+        "class": "video"
+      },
+      {
+        "shot": 9,
+        "class": "still"
+      },
+      {
+        "shot": 10,
+        "class": "video"
+      },
+      {
+        "shot": 11,
+        "class": "none"
+      },
+      {
+        "shot": 12,
+        "class": "still"
+      }
+    ]
+  },
+  {
+    "scene": "S013",
+    "staging": {
+      "set_id": "SET_S013_DISPATCH_ROOM",
+      "actors": [
+        {
+          "character": "小吴",
+          "anchor": "ANC_S013_XIAOWU_SEAT",
+          "facing": "ANC_S013_FRONT_MARK",
+          "pose": "sit"
+        }
+      ],
+      "moves": [],
+      "props": [
+        {
+          "name": "单耳耳机",
+          "held_by": "小吴",
+          "anchor": null
+        },
+        {
+          "name": "调度电话听筒",
+          "held_by": "小吴",
+          "anchor": null
+        },
+        {
+          "name": "圆珠笔",
+          "held_by": "小吴",
+          "anchor": null
+        }
+      ],
+      "dressing": [
+        {
+          "name": "调度电话底座",
+          "description": "操作台右侧带螺旋线的调度电话底座。",
+          "x": 3.45,
+          "y": 2.8,
+          "w": 0.35,
+          "d": 0.3
+        },
+        {
+          "name": "值班表夹板",
+          "description": "操作台左侧夹着值班表的旧写字夹板。",
+          "x": 2.15,
+          "y": 2.8,
+          "w": 0.42,
+          "d": 0.32
+        }
+      ],
+      "shots": [
+        {
+          "index": 0,
+          "framed": [
+            "小吴"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 1,
+          "framed": [
+            "小吴"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 2,
+          "framed": [
+            "小吴"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        }
+      ]
+    },
+    "problems": [],
+    "classes": [
+      {
+        "shot": 0,
+        "class": "none"
+      },
+      {
+        "shot": 1,
+        "class": "none"
+      },
+      {
+        "shot": 2,
+        "class": "none"
+      }
+    ]
+  },
+  {
+    "scene": "S014",
+    "staging": {
+      "set_id": "SET_S003_FERRY_CABIN",
+      "actors": [
+        {
+          "character": "阿海",
+          "anchor": "ANC_S003_AHAI_DOOR",
+          "facing": "苏梅",
+          "pose": "stand"
+        },
+        {
+          "character": "苏梅",
+          "anchor": "ANC_S003_SU_TICKET",
+          "facing": "阿海",
+          "pose": "stand"
+        },
+        {
+          "character": "秦婉清",
+          "anchor": "ANC_S003_QIN_SEAT",
+          "facing": "陶小满",
+          "pose": "sit"
+        },
+        {
+          "character": "陶小满",
+          "anchor": "ANC_S003_TAO_CROWD",
+          "facing": "秦婉清",
+          "pose": "stand"
+        },
+        {
+          "character": "老街坊甲",
+          "anchor": "ANC_S003_OLD_A_SEAT",
+          "facing": "ANC_S003_FRONT_MARK",
+          "pose": "sit"
+        },
+        {
+          "character": "老街坊乙",
+          "anchor": "ANC_S003_OLD_B_SEAT",
+          "facing": "ANC_S003_FRONT_MARK",
+          "pose": "sit"
+        }
+      ],
+      "moves": [
+        {
+          "shot": 6,
+          "character": "秦婉清",
+          "to": "ANC_S003_XU_SEAT",
+          "pose": "sit"
+        },
+        {
+          "shot": 6,
+          "character": "陶小满",
+          "to": "ANC_S003_QIN_SEAT",
+          "pose": "sit"
+        }
+      ],
+      "props": [
+        {
+          "name": "船票",
+          "held_by": "阿海",
+          "anchor": null
+        },
+        {
+          "name": "搪瓷缸",
+          "held_by": "陶小满",
+          "anchor": null
+        },
+        {
+          "name": "竹菜篮",
+          "held_by": "老街坊甲",
+          "anchor": null
+        },
+        {
+          "name": "布菜篮",
+          "held_by": "老街坊乙",
+          "anchor": null
+        }
+      ],
+      "dressing": [],
+      "shots": [
+        {
+          "index": 0,
+          "framed": [
+            "苏梅",
+            "阿海",
+            "秦婉清",
+            "老街坊甲",
+            "老街坊乙"
+          ],
+          "side": "front",
+          "size": "wide",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 1,
+          "framed": [
+            "阿海",
+            "苏梅"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 2,
+          "framed": [
+            "阿海"
+          ],
+          "side": "front",
+          "size": "close",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 3,
+          "framed": [
+            "阿海",
+            "苏梅"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 4,
+          "framed": [
+            "苏梅"
+          ],
+          "side": "front",
+          "size": "close",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 5,
+          "framed": [
+            "陶小满"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 6,
+          "framed": [
+            "秦婉清",
+            "陶小满"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        }
+      ]
+    },
+    "problems": [
+      "shot 0 苏梅 outside vertical frame",
+      "shot 0 阿海 outside vertical frame",
+      "shot 0 秦婉清 outside horizontal frame",
+      "shot 0 老街坊甲 outside horizontal frame",
+      "shot 0 老街坊乙 outside vertical frame",
+      "shot 1 阿海 outside vertical frame",
+      "shot 1 苏梅 outside vertical frame",
+      "shot 3 阿海 outside vertical frame",
+      "shot 3 苏梅 outside vertical frame"
+    ],
+    "classes": [
+      {
+        "shot": 0,
+        "class": "still"
+      },
+      {
+        "shot": 1,
+        "class": "still"
+      },
+      {
+        "shot": 2,
+        "class": "none"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "none"
+      },
+      {
+        "shot": 5,
+        "class": "none"
+      },
+      {
+        "shot": 6,
+        "class": "video"
+      }
+    ]
+  },
+  {
+    "scene": "S015",
+    "staging": {
+      "set_id": "SET_S015_FERRY_BOW",
+      "actors": [
+        {
+          "character": "陶广福",
+          "anchor": "ANC_S015_TAO_HELM",
+          "facing": "秦婉清",
+          "pose": "stand"
+        },
+        {
+          "character": "秦婉清",
+          "anchor": "ANC_S015_QIN_ENTER",
+          "facing": "陶广福",
+          "pose": "stand"
+        },
+        {
+          "character": "陶小满",
+          "anchor": "ANC_S015_XIAOMAN_DOOR",
+          "facing": "陶广福",
+          "pose": "stand"
+        }
+      ],
+      "moves": [
+        {
+          "shot": 1,
+          "character": "秦婉清",
+          "to": "ANC_S015_QIN_BOW",
+          "pose": "stand"
+        },
+        {
+          "shot": 1,
+          "character": "陶广福",
+          "to": "ANC_S015_TAO_BEHIND",
+          "pose": "stand"
+        },
+        {
+          "shot": 5,
+          "character": "陶小满",
+          "to": "ANC_S015_XIAOMAN_BOW",
+          "pose": "stand"
+        }
+      ],
+      "props": [
+        {
+          "name": "白菊花",
+          "held_by": "秦婉清",
+          "anchor": null
+        },
+        {
+          "name": "搪瓷缸",
+          "held_by": "陶小满",
+          "anchor": null
+        },
+        {
+          "name": "船长帽",
+          "held_by": "陶广福",
+          "anchor": null
+        }
+      ],
+      "dressing": [],
+      "shots": [
+        {
+          "index": 0,
+          "framed": [
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "wide",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 1,
+          "framed": [
+            "秦婉清",
+            "陶广福"
+          ],
+          "side": "left",
+          "size": "medium",
+          "height": "eye",
+          "move": "pan"
+        },
+        {
+          "index": 2,
+          "framed": [
+            "秦婉清",
+            "陶广福"
+          ],
+          "side": "right",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 3,
+          "framed": [
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "close",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 4,
+          "framed": [
+            "秦婉清"
+          ],
+          "side": "right",
+          "size": "close",
+          "height": "eye",
+          "move": "pan"
+        },
+        {
+          "index": 5,
+          "framed": [
+            "陶小满",
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        }
+      ]
+    },
+    "problems": [],
+    "classes": [
+      {
+        "shot": 0,
+        "class": "none"
+      },
+      {
+        "shot": 1,
+        "class": "video"
+      },
+      {
+        "shot": 2,
+        "class": "still"
+      },
+      {
+        "shot": 3,
+        "class": "none"
+      },
+      {
+        "shot": 4,
+        "class": "video"
+      },
+      {
+        "shot": 5,
+        "class": "video"
+      }
+    ]
+  },
+  {
+    "scene": "S016",
+    "staging": {
+      "set_id": "SET_S005_BRIDGE",
+      "actors": [
+        {
+          "character": "陶广福",
+          "anchor": "ANC_S016_TAO_HELM",
+          "facing": "ANC_S016_TAO_SILL",
+          "pose": "stand"
+        },
+        {
+          "character": "秦婉清",
+          "anchor": "ANC_S016_QIN_BESIDE",
+          "facing": "ANC_S016_TAO_HELM",
+          "pose": "stand"
+        }
+      ],
+      "moves": [
+        {
+          "shot": 2,
+          "character": "陶广福",
+          "to": "ANC_S016_TAO_SILL",
+          "pose": "stand"
+        },
+        {
+          "shot": 3,
+          "character": "陶广福",
+          "to": "ANC_S016_TAO_HELM",
+          "pose": "stand"
+        }
+      ],
+      "props": [
+        {
+          "name": "翻卷了边的笔记本",
+          "held_by": "秦婉清",
+          "anchor": null
+        },
+        {
+          "name": "写着日期的纸页",
+          "held_by": "秦婉清",
+          "anchor": null
+        }
+      ],
+      "dressing": [
+        {
+          "name": "搪瓷缸",
+          "description": "放在前舷窗窗台上、用来压住纸页的旧白搪瓷缸，缸沿有磕痕。",
+          "x": 1.6,
+          "y": 3.82,
+          "w": 0.12,
+          "d": 0.12
+        }
+      ],
+      "shots": [
+        {
+          "index": 0,
+          "framed": [
+            "陶广福",
+            "秦婉清"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 1,
+          "framed": [
+            "陶广福",
+            "秦婉清"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 2,
+          "framed": [
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "close",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 3,
+          "framed": [
+            "陶广福",
+            "秦婉清"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 4,
+          "framed": [
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "wide",
+          "height": "eye",
+          "move": "push_in"
+        }
+      ]
+    },
+    "problems": [
+      "shot 0 陶广福 outside vertical frame",
+      "shot 0 秦婉清 outside vertical frame",
+      "shot 1 陶广福 outside vertical frame",
+      "shot 1 秦婉清 outside vertical frame",
+      "shot 2 陶广福 behind camera",
+      "shot 3 陶广福 outside vertical frame",
+      "shot 3 秦婉清 outside vertical frame",
+      "shot 4 陶广福 outside vertical frame"
+    ],
+    "classes": [
+      {
+        "shot": 0,
+        "class": "still"
+      },
+      {
+        "shot": 1,
+        "class": "still"
+      },
+      {
+        "shot": 2,
+        "class": "video"
+      },
+      {
+        "shot": 3,
+        "class": "video"
+      },
+      {
+        "shot": 4,
+        "class": "video"
+      }
+    ]
+  },
+  {
+    "scene": "S017",
+    "staging": {
+      "set_id": "SET_S001_LUMEN_DOCK",
+      "actors": [
+        {
+          "character": "陶广福",
+          "anchor": "ANC_S017_TAO_LADDER",
+          "facing": "ANC_S017_SIGN_FACE",
+          "pose": "stand"
+        },
+        {
+          "character": "陶小满",
+          "anchor": "ANC_S017_XIAOMAN_LADDER",
+          "facing": "陶广福",
+          "pose": "stand"
+        },
+        {
+          "character": "苏梅",
+          "anchor": "ANC_S017_SU_CART",
+          "facing": "阿海",
+          "pose": "stand"
+        },
+        {
+          "character": "阿海",
+          "anchor": "ANC_S017_AHAI_APPROACH",
+          "facing": "苏梅",
+          "pose": "stand"
+        },
+        {
+          "character": "许念",
+          "anchor": "ANC_S017_XU_CAMERA",
+          "facing": "陶广福",
+          "pose": "stand"
+        },
+        {
+          "character": "秦婉清",
+          "anchor": "ANC_S017_QIN_CABIN",
+          "facing": "陶广福",
+          "pose": "stand"
+        }
+      ],
+      "moves": [
+        {
+          "shot": 2,
+          "character": "阿海",
+          "to": "ANC_S017_AHAI_CART",
+          "pose": "stand"
+        },
+        {
+          "shot": 4,
+          "character": "陶广福",
+          "to": "ANC_S017_TAO_GROUND",
+          "pose": "stand"
+        },
+        {
+          "shot": 6,
+          "character": "陶广福",
+          "to": "ANC_S001_TAO_GANGPLANK",
+          "pose": "stand"
+        }
+      ],
+      "props": [
+        {
+          "name": "行李袋",
+          "held_by": "阿海",
+          "anchor": null
+        },
+        {
+          "name": "货轮公司工牌",
+          "held_by": "阿海",
+          "anchor": null
+        },
+        {
+          "name": "磨毛边角的船票",
+          "held_by": "阿海",
+          "anchor": null
+        },
+        {
+          "name": "相机",
+          "held_by": "许念",
+          "anchor": null
+        },
+        {
+          "name": "盛满豆浆的碗",
+          "held_by": "苏梅",
+          "anchor": null
+        }
+      ],
+      "dressing": [
+        {
+          "name": "旧木梯",
+          "description": "陶广福钉铁牌时踩着的旧木梯，陶小满在下方扶住。",
+          "x": 3.1,
+          "y": 18.7,
+          "w": 0.5,
+          "d": 0.9
+        },
+        {
+          "name": "新告示",
+          "description": "写明渡轮改为节假日观光航线、试运行三个月的新告示。",
+          "x": 3.5,
+          "y": 19.3,
+          "w": 1.2,
+          "d": 0.05
+        },
+        {
+          "name": "崭新早点车",
+          "description": "停在候船亭边、车头挂着手写招牌的崭新早点车。",
+          "x": 9.2,
+          "y": 17.2,
+          "w": 1.6,
+          "d": 0.8
+        }
+      ],
+      "shots": [
+        {
+          "index": 0,
+          "framed": [
+            "陶广福",
+            "陶小满"
+          ],
+          "side": "front",
+          "size": "wide",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 1,
+          "framed": [
+            "陶小满",
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 2,
+          "framed": [
+            "苏梅",
+            "阿海"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 3,
+          "framed": [
+            "苏梅",
+            "阿海"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 4,
+          "framed": [
+            "许念",
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "medium",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 5,
+          "framed": [
+            "许念",
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "close",
+          "height": "eye",
+          "move": "static"
+        },
+        {
+          "index": 6,
+          "framed": [
+            "秦婉清",
+            "陶广福"
+          ],
+          "side": "front",
+          "size": "wide",
+          "height": "eye",
+          "move": "static"
+        }
+      ]
+    },
+    "problems": [
+      "shot 0 陶广福 outside vertical frame",
+      "shot 0 陶小满 outside horizontal frame",
+      "shot 1 陶小满 outside horizontal frame",
+      "shot 1 陶广福 outside horizontal frame",
+      "shot 4 许念 outside horizontal frame",
+      "shot 4 陶广福 outside horizontal frame",
+      "shot 5 许念 outside horizontal frame",
+      "shot 5 陶广福 outside horizontal frame"
+    ],
+    "classes": [
+      {
+        "shot": 0,
+        "class": "still"
+      },
+      {
+        "shot": 1,
+        "class": "still"
+      },
+      {
+        "shot": 2,
+        "class": "video"
+      },
+      {
+        "shot": 3,
+        "class": "still"
+      },
+      {
+        "shot": 4,
+        "class": "video"
+      },
+      {
+        "shot": 5,
+        "class": "still"
+      },
+      {
+        "shot": 6,
+        "class": "video"
+      }
+    ]
+  }
+]

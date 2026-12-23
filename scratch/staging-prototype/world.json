@@ -1,0 +1,1767 @@
+{
+  "sets": [
+    {
+      "id": "SET_S001_LUMEN_DOCK",
+      "name": "鹭门渡口",
+      "description": "清晨薄雾中的江边老渡口，趸船、渡轮、铁牌与跳板构成永久外景。",
+      "size": {
+        "w": 30.0,
+        "d": 26.0
+      },
+      "added_by": "ep1",
+      "fixtures": [
+        {
+          "id": "F_S001_FERRY_SIDE",
+          "name": "渡轮船舷",
+          "description": "褪色绿漆剥落露锈的老式渡轮侧舷。",
+          "kind": "wall",
+          "x": 10.0,
+          "y": 21.2,
+          "w": 12.0,
+          "d": 0.5,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S001_ENGINE_BULKHEAD",
+          "name": "机舱舱壁",
+          "description": "机舱口旁沾着油污的铁质舱壁。",
+          "kind": "wall",
+          "x": 8.0,
+          "y": 13.5,
+          "w": 0.5,
+          "d": 3.2,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S001_SIGN_WALL",
+          "name": "渡口铁牌墙",
+          "description": "贴有停运告示的渡口铁牌及支架墙。",
+          "kind": "wall",
+          "x": 3.5,
+          "y": 19.5,
+          "w": 2.4,
+          "d": 0.3,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S001_GANGPLANK",
+          "name": "登船跳板",
+          "description": "连接岸边与渡轮的钢制跳板。",
+          "kind": "stairs",
+          "x": 18.0,
+          "y": 14.3,
+          "w": 1.6,
+          "d": 3.6,
+          "added_by": "ep1"
+        }
+      ],
+      "anchors": [
+        {
+          "id": "ANC_S001_TAO_DECK",
+          "name": "陶广福甲板位",
+          "description": "渡轮甲板上陶广福蹲着擦铜铃的位置。",
+          "kind": "stand",
+          "x": 14.2,
+          "y": 15.4,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S001_SU_SHORE",
+          "name": "苏梅岸边起点",
+          "description": "苏梅抱钱匣准备登船的岸边站位。",
+          "kind": "stand",
+          "x": 14.6,
+          "y": 12.8,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S001_SU_GANGPLANK",
+          "name": "苏梅跳板位",
+          "description": "苏梅停在跳板口与陶广福说话的站位。",
+          "kind": "stand",
+          "x": 14.95,
+          "y": 15.4,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S001_AHAI_HATCH",
+          "name": "阿海机舱口位",
+          "description": "阿海从机舱口探出半身的位置。",
+          "kind": "stand",
+          "x": 13.35,
+          "y": 15.35,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S001_FRONT_MARK",
+          "name": "演区前向参照",
+          "description": "演区南侧供人物朝向机位的站位参照。",
+          "kind": "stand",
+          "x": 14.2,
+          "y": 11.4,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S001_TAO_GANGPLANK",
+          "name": "陶广福跳板旁站位",
+          "description": "陶广福穿旧制服站在登船跳板旁与秦婉清说话的位置。",
+          "kind": "stand",
+          "x": 17.0,
+          "y": 14.4,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S001_QIN_APPROACH",
+          "name": "秦婉清持菊走近位",
+          "description": "秦婉清拎着白菊花从岸边朝跳板走来的站位。",
+          "kind": "stand",
+          "x": 15.8,
+          "y": 12.0,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S001_QIN_STOP",
+          "name": "秦婉清跳板旁停步位",
+          "description": "秦婉清在跳板旁停下脚步望着陶广福的站位。",
+          "kind": "stand",
+          "x": 16.0,
+          "y": 14.4,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S001_AHAI_GANGPLANK",
+          "name": "阿海跳板边站位",
+          "description": "阿海从船舱走出后到跳板边向陶广福说话的站位。",
+          "kind": "stand",
+          "x": 18.0,
+          "y": 15.6,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S001_SU_BEHIND_AHAI",
+          "name": "苏梅阿海身后站位",
+          "description": "苏梅抱着铁皮钱匣站在阿海身后的位置。",
+          "kind": "stand",
+          "x": 18.0,
+          "y": 16.5,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S001_XU_RUN_START",
+          "name": "许念跑入起点",
+          "description": "许念喘着气从岸边跑向跳板前的起点站位。",
+          "kind": "stand",
+          "x": 13.0,
+          "y": 10.5,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S001_XU_GANGPLANK",
+          "name": "许念跳板前站位",
+          "description": "许念跑到跳板前向陶广福发问的站位。",
+          "kind": "stand",
+          "x": 16.2,
+          "y": 15.4,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S017_SIGN_FACE",
+          "name": "铁牌正面视线位",
+          "description": "陶广福在梯子上钉正铁牌时面向铁牌的视线参照站位。",
+          "kind": "stand",
+          "x": 3.5,
+          "y": 19.1,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S017_TAO_LADDER",
+          "name": "陶广福梯上站位",
+          "description": "陶广福踩着木梯把生锈铁牌重新钉正的站位。",
+          "kind": "stand",
+          "x": 3.1,
+          "y": 18.7,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S017_XIAOMAN_LADDER",
+          "name": "陶小满扶梯位",
+          "description": "陶小满在梯子下方扶梯并仰头看父亲的站位。",
+          "kind": "stand",
+          "x": 3.9,
+          "y": 18.7,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S017_TAO_GROUND",
+          "name": "陶广福下梯站位",
+          "description": "陶广福从梯子上下来后站在梯旁的站位。",
+          "kind": "stand",
+          "x": 3.3,
+          "y": 18.1,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S017_XU_CAMERA",
+          "name": "许念举相机站位",
+          "description": "许念举着相机走近铁牌、随后看向陶广福的站位。",
+          "kind": "stand",
+          "x": 4.4,
+          "y": 18.2,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S017_SU_CART",
+          "name": "苏梅早点车位",
+          "description": "苏梅把早点车停在候船亭边并舀豆浆的站位。",
+          "kind": "stand",
+          "x": 9.2,
+          "y": 17.9,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S017_AHAI_APPROACH",
+          "name": "阿海背袋走近位",
+          "description": "阿海背着行李袋朝早点车走来的起点站位。",
+          "kind": "stand",
+          "x": 10.6,
+          "y": 16.4,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S017_AHAI_CART",
+          "name": "阿海早点车前位",
+          "description": "阿海走到早点车前接豆浆并掏出船票的站位。",
+          "kind": "stand",
+          "x": 9.2,
+          "y": 16.3,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S017_QIN_CABIN",
+          "name": "秦婉清舱口探身位",
+          "description": "秦婉清从渡轮舱口探出身子朝岸上喊陶广福的站位。",
+          "kind": "stand",
+          "x": 15.6,
+          "y": 17.0,
+          "fixture": null,
+          "added_by": "ep2"
+        }
+      ]
+    },
+    {
+      "id": "SET_S002_TICKET_OFFICE",
+      "name": "渡口售票房",
+      "description": "渡口码头旁仅几平米的售票小屋，靠窗木桌与墙上泛黄航班时刻表构成主要陈设。",
+      "size": {
+        "w": 4.2,
+        "d": 4.0
+      },
+      "added_by": "ep1",
+      "fixtures": [
+        {
+          "id": "F_S002_BACK_WALL",
+          "name": "售票房后墙",
+          "description": "靠窗一侧钉着泛黄航班时刻表的旧后墙。",
+          "kind": "wall",
+          "x": 2.1,
+          "y": 3.85,
+          "w": 4.2,
+          "d": 0.15,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S002_WINDOW",
+          "name": "靠窗小窗",
+          "description": "木桌旁透进日光的旧木窗。",
+          "kind": "window",
+          "x": 1.2,
+          "y": 3.83,
+          "w": 1.2,
+          "d": 0.08,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S002_DOOR",
+          "name": "售票房侧门",
+          "description": "陶小满推门进入的窄铁皮门。",
+          "kind": "door",
+          "x": 4.12,
+          "y": 1.1,
+          "w": 0.12,
+          "d": 1.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S002_TABLE",
+          "name": "靠窗木桌",
+          "description": "苏梅码硬币的旧木桌，紧靠后窗。",
+          "kind": "table",
+          "x": 1.35,
+          "y": 2.85,
+          "w": 1.5,
+          "d": 0.8,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S002_SEAT",
+          "name": "桌后木凳",
+          "description": "木桌后苏梅坐的木凳，位于桌沿外侧。",
+          "kind": "seat",
+          "x": 1.4,
+          "y": 3.48,
+          "w": 0.45,
+          "d": 0.45,
+          "added_by": "ep1"
+        }
+      ],
+      "anchors": [
+        {
+          "id": "ANC_S002_SU_SEAT",
+          "name": "苏梅桌后座",
+          "description": "苏梅坐在木桌后数硬币的座位。",
+          "kind": "seat",
+          "x": 1.4,
+          "y": 3.48,
+          "fixture": "F_S002_SEAT",
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S002_TAO_ENTRANCE",
+          "name": "陶小满门口入场位",
+          "description": "陶小满推门进入售票房时的站位。",
+          "kind": "entrance",
+          "x": 3.65,
+          "y": 1.1,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S002_TAO_STAND",
+          "name": "陶小满桌前站位",
+          "description": "陶小满走到木桌前与苏梅说话的站位。",
+          "kind": "stand",
+          "x": 1.4,
+          "y": 2.15,
+          "fixture": null,
+          "added_by": "ep1"
+        }
+      ]
+    },
+    {
+      "id": "SET_S003_FERRY_CABIN",
+      "name": "渡轮客舱",
+      "description": "渡轮内乘客舱，靠窗长条木椅、舱门与舷窗构成主要陈设，窗外可见驾驶台一角。",
+      "size": {
+        "w": 7.0,
+        "d": 6.0
+      },
+      "added_by": "ep1",
+      "fixtures": [
+        {
+          "id": "F_S003_WALL_BACK_L",
+          "name": "客舱后墙左段",
+          "description": "舷窗左侧的旧木舱壁。",
+          "kind": "wall",
+          "x": 0.75,
+          "y": 4.05,
+          "w": 1.5,
+          "d": 0.15,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S003_WALL_BACK_R",
+          "name": "客舱后墙右段",
+          "description": "舷窗右侧的旧木舱壁。",
+          "kind": "wall",
+          "x": 5.0,
+          "y": 4.05,
+          "w": 3.7,
+          "d": 0.15,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S003_WINDOW",
+          "name": "客舱舷窗",
+          "description": "秦婉清靠坐的长条木椅后方舷窗，可望见驾驶台。",
+          "kind": "window",
+          "x": 2.3,
+          "y": 4.05,
+          "w": 1.6,
+          "d": 0.12,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S003_LEFT_WALL",
+          "name": "客舱左舱壁",
+          "description": "带侧门的客舱左侧木壁。",
+          "kind": "wall",
+          "x": 0.08,
+          "y": 2.0,
+          "w": 0.16,
+          "d": 4.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S003_RIGHT_WALL",
+          "name": "客舱右舱壁",
+          "description": "客舱右侧旧木壁。",
+          "kind": "wall",
+          "x": 6.92,
+          "y": 2.0,
+          "w": 0.16,
+          "d": 4.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S003_DOOR",
+          "name": "客舱侧门",
+          "description": "许念拎着相机走进客舱的窄木门。",
+          "kind": "door",
+          "x": 0.08,
+          "y": 2.6,
+          "w": 0.12,
+          "d": 0.9,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S003_BENCH",
+          "name": "靠窗长条木椅",
+          "description": "擦得发亮、紧靠舷窗的长条木椅，秦婉清坐在其上。",
+          "kind": "seat",
+          "x": 1.55,
+          "y": 3.45,
+          "w": 2.0,
+          "d": 0.5,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S003_OPP_SEAT",
+          "name": "对面木凳",
+          "description": "长条木椅对面的小木凳，许念坐下与秦婉清交谈。",
+          "kind": "seat",
+          "x": 2.92,
+          "y": 3.45,
+          "w": 0.36,
+          "d": 0.45,
+          "added_by": "ep1"
+        }
+      ],
+      "anchors": [
+        {
+          "id": "ANC_S003_QIN_SEAT",
+          "name": "秦婉清靠窗座位",
+          "description": "秦婉清靠窗坐在长条木椅上的位置。",
+          "kind": "seat",
+          "x": 2.3,
+          "y": 3.45,
+          "fixture": "F_S003_BENCH",
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S003_XU_SEAT",
+          "name": "许念对面座位",
+          "description": "许念放下相机后在秦婉清对面坐下的位置。",
+          "kind": "seat",
+          "x": 2.92,
+          "y": 3.45,
+          "fixture": "F_S003_OPP_SEAT",
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S003_XU_ENTRANCE",
+          "name": "许念舱门入场位",
+          "description": "许念拎相机走进侧门时的站位。",
+          "kind": "entrance",
+          "x": 0.62,
+          "y": 2.6,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S003_XU_BESIDE",
+          "name": "许念身旁站位",
+          "description": "许念走到秦婉清身旁询问的站位。",
+          "kind": "stand",
+          "x": 2.72,
+          "y": 2.92,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S003_SU_AISLE",
+          "name": "苏梅过道起点",
+          "description": "苏梅拿票站在客舱过道的起点位置。",
+          "kind": "stand",
+          "x": 1.3,
+          "y": 2.1,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S003_SU_NEAR",
+          "name": "苏梅走近撕票位",
+          "description": "苏梅走到秦婉清面前撕票并多看一眼的站位。",
+          "kind": "stand",
+          "x": 2.28,
+          "y": 2.8,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S003_TAO_HELM",
+          "name": "陶广福舵轮背影位",
+          "description": "舷窗外驾驶台里陶广福扶着舵轮的站位。",
+          "kind": "stand",
+          "x": 2.62,
+          "y": 4.14,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S003_WHEEL_FAR",
+          "name": "驾驶台前向参照",
+          "description": "驾驶台内供陶广福背影朝向的参照站位。",
+          "kind": "stand",
+          "x": 2.62,
+          "y": 5.05,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S003_FRONT_MARK",
+          "name": "客舱前向参照",
+          "description": "客舱南侧供人物朝向机位的参照站位。",
+          "kind": "stand",
+          "x": 2.3,
+          "y": 1.85,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S003_AHAI_DOOR",
+          "name": "阿海舱门旁站位",
+          "description": "阿海靠在客舱舱门边接票与苏梅说话的站位。",
+          "kind": "stand",
+          "x": 0.85,
+          "y": 2.65,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S003_SU_TICKET",
+          "name": "苏梅撕最后一张票位",
+          "description": "苏梅沿木椅撕到末张船票后递向阿海的站位。",
+          "kind": "stand",
+          "x": 1.55,
+          "y": 2.75,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S003_TAO_CROWD",
+          "name": "陶小满人群挤出位",
+          "description": "陶小满拎着搪瓷缸从老街坊人群中挤出的站位。",
+          "kind": "stand",
+          "x": 2.9,
+          "y": 2.55,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S003_OLD_A_SEAT",
+          "name": "老街坊甲靠窗座位",
+          "description": "老街坊甲提着菜篮挤坐在舷窗边木椅左段的座位。",
+          "kind": "seat",
+          "x": 0.95,
+          "y": 3.45,
+          "fixture": "F_S003_BENCH",
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S003_OLD_B_SEAT",
+          "name": "老街坊乙靠窗座位",
+          "description": "老街坊乙提着菜篮挤坐在舷窗边木椅中段的座位。",
+          "kind": "seat",
+          "x": 1.55,
+          "y": 3.45,
+          "fixture": "F_S003_BENCH",
+          "added_by": "ep2"
+        }
+      ]
+    },
+    {
+      "id": "SET_S004_ENGINE_ROOM",
+      "name": "渡轮机舱",
+      "description": "渡轮封闭机舱，三号柴油缸、铁梯与油污舱壁构成闷热空间。",
+      "size": {
+        "w": 8.0,
+        "d": 7.0
+      },
+      "added_by": "ep1",
+      "fixtures": [
+        {
+          "id": "F_S004_BACK_WALL",
+          "name": "机舱后壁",
+          "description": "三号缸后方沾满油污的机舱铁壁。",
+          "kind": "wall",
+          "x": 4.0,
+          "y": 6.9,
+          "w": 8.0,
+          "d": 0.15,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S004_LEFT_WALL",
+          "name": "机舱左壁",
+          "description": "靠近工具箱一侧的机舱左铁壁。",
+          "kind": "wall",
+          "x": 0.08,
+          "y": 3.5,
+          "w": 0.16,
+          "d": 7.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S004_RIGHT_WALL",
+          "name": "机舱右壁",
+          "description": "铁梯一侧的机舱右铁壁。",
+          "kind": "wall",
+          "x": 7.92,
+          "y": 3.5,
+          "w": 0.16,
+          "d": 7.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S004_ENGINE_BLOCK",
+          "name": "三号柴油缸机组",
+          "description": "机舱中央的三号柴油缸及连杆底座，阿海趴伏其前拧螺栓。",
+          "kind": "counter",
+          "x": 2.6,
+          "y": 4.6,
+          "w": 3.0,
+          "d": 1.3,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S004_LADDER",
+          "name": "机舱铁梯",
+          "description": "从舱口通往机舱底部的窄铁梯，苏梅由此上下。",
+          "kind": "stairs",
+          "x": 6.4,
+          "y": 2.4,
+          "w": 1.2,
+          "d": 2.6,
+          "added_by": "ep1"
+        }
+      ],
+      "anchors": [
+        {
+          "id": "ANC_S004_AHAI_BLOCK",
+          "name": "阿海三号缸旁位",
+          "description": "阿海蹲伏在三号柴油缸前拧螺栓的位置。",
+          "kind": "stand",
+          "x": 2.6,
+          "y": 3.2,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S004_SU_LADDER",
+          "name": "苏梅铁梯下口位",
+          "description": "苏梅顺着铁梯下到机舱、以及最后攀梯离开的位置。",
+          "kind": "stand",
+          "x": 5.0,
+          "y": 2.4,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S004_SU_NEAR",
+          "name": "苏梅阿海身旁位",
+          "description": "苏梅走到阿海身旁给他涂红药水的位置。",
+          "kind": "stand",
+          "x": 3.5,
+          "y": 3.2,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S004_FRONT_MARK",
+          "name": "机舱前向参照",
+          "description": "机舱南侧供人物朝向机位的站位参照。",
+          "kind": "stand",
+          "x": 4.0,
+          "y": 1.8,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S004_TAO_LADDER_SEAT",
+          "name": "陶广福铁梯末级座位",
+          "description": "陶广福提着马灯坐在机舱铁梯最后一级上说话的位置。",
+          "kind": "seat",
+          "x": 6.0,
+          "y": 2.4,
+          "fixture": "F_S004_LADDER",
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S004_TAO_LADDER_STAND",
+          "name": "陶广福铁梯旁站位",
+          "description": "陶广福起身提着马灯站在铁梯边对阿海说话的位置。",
+          "kind": "stand",
+          "x": 5.5,
+          "y": 2.2,
+          "fixture": null,
+          "added_by": "ep2"
+        }
+      ]
+    },
+    {
+      "id": "SET_S005_BRIDGE",
+      "name": "渡轮驾驶台",
+      "description": "渡轮前部驾驶台，舵轮控制台、前舷窗、汽笛绳与窄舱门构成主要陈设。",
+      "size": {
+        "w": 4.8,
+        "d": 4.2
+      },
+      "added_by": "ep1",
+      "fixtures": [
+        {
+          "id": "F_S005_NORTH_WALL",
+          "name": "驾驶台前舱壁",
+          "description": "开有前舷窗、正对江雾的驾驶台前部铁壁。",
+          "kind": "wall",
+          "x": 2.4,
+          "y": 4.05,
+          "w": 4.8,
+          "d": 0.15,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S005_LEFT_WALL",
+          "name": "驾驶台左舱壁",
+          "description": "带窄舱门的驾驶台左侧铁壁。",
+          "kind": "wall",
+          "x": 0.08,
+          "y": 2.1,
+          "w": 0.16,
+          "d": 4.2,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S005_RIGHT_WALL",
+          "name": "驾驶台右舱壁",
+          "description": "控制台右侧的驾驶台铁壁。",
+          "kind": "wall",
+          "x": 4.72,
+          "y": 2.1,
+          "w": 0.16,
+          "d": 4.2,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S005_WINDOW",
+          "name": "驾驶台前舷窗",
+          "description": "正对航向的宽舷窗，窗台可放茶缸，玻璃冰凉。",
+          "kind": "window",
+          "x": 1.4,
+          "y": 4.0,
+          "w": 2.0,
+          "d": 0.12,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S005_DOOR",
+          "name": "驾驶台舱门",
+          "description": "许念敲门探头、随后退出的窄铁皮舱门。",
+          "kind": "door",
+          "x": 0.08,
+          "y": 2.8,
+          "w": 0.12,
+          "d": 0.9,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S005_HELM_CONSOLE",
+          "name": "舵轮控制台",
+          "description": "驾驶台中央的舵轮控制台，陶广福握舵操作的位置。",
+          "kind": "counter",
+          "x": 2.4,
+          "y": 3.1,
+          "w": 1.2,
+          "d": 0.5,
+          "added_by": "ep1"
+        }
+      ],
+      "anchors": [
+        {
+          "id": "ANC_S005_TAO_HELM",
+          "name": "陶广福握舵位",
+          "description": "陶广福站在舵轮控制台左侧握舵的位置。",
+          "kind": "stand",
+          "x": 1.55,
+          "y": 2.95,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S005_TAO_WINDOW",
+          "name": "陶广福抵窗位",
+          "description": "陶广福松开汽笛绳后额头抵住前舷窗的位置。",
+          "kind": "stand",
+          "x": 1.1,
+          "y": 3.65,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S005_XU_ENTRANCE",
+          "name": "许念门口探头位",
+          "description": "许念在驾驶台舱门口敲门框并探头的位置。",
+          "kind": "entrance",
+          "x": 0.72,
+          "y": 2.95,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S005_XU_NEAR",
+          "name": "许念门内站位",
+          "description": "许念扶门框向陶广福发问时稍向门内探入的位置。",
+          "kind": "stand",
+          "x": 0.92,
+          "y": 2.95,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S005_XU_EXIT",
+          "name": "许念退出门口位",
+          "description": "许念捂着耳朵退出驾驶台的门槛外侧位置。",
+          "kind": "entrance",
+          "x": 0.35,
+          "y": 2.95,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S016_TAO_HELM",
+          "name": "陶广福重新握舵位",
+          "description": "陶广福在舵轮控制台左侧、与台沿留出空隙重新握舵的站位。",
+          "kind": "stand",
+          "x": 1.35,
+          "y": 2.95,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S016_QIN_BESIDE",
+          "name": "秦婉清舵轮旁站位",
+          "description": "秦婉清站在陶广福身旁递纸页的站位。",
+          "kind": "stand",
+          "x": 0.7,
+          "y": 2.95,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S016_TAO_SILL",
+          "name": "陶广福窗台压纸位",
+          "description": "陶广福走到前舷窗窗台边、把纸页压在搪瓷缸下的站位。",
+          "kind": "stand",
+          "x": 1.1,
+          "y": 3.55,
+          "fixture": null,
+          "added_by": "ep2"
+        }
+      ]
+    },
+    {
+      "id": "SET_S006_WAITING_PAVILION",
+      "name": "渡口候船亭",
+      "description": "紧邻渡口的夜间候船亭，后墙、两侧矮墙与靠墙长椅构成主要候船空间。",
+      "size": {
+        "w": 6.0,
+        "d": 5.0
+      },
+      "added_by": "ep1",
+      "fixtures": [
+        {
+          "id": "F_S006_BACK_WALL",
+          "name": "候船亭后墙",
+          "description": "长椅背后的候船亭后墙，夜里映着昏黄路灯光。",
+          "kind": "wall",
+          "x": 3.0,
+          "y": 4.6,
+          "w": 6.0,
+          "d": 0.2,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S006_LEFT_WALL",
+          "name": "候船亭左侧矮墙",
+          "description": "候船亭左侧半高围墙，将亭内与江边步道隔开。",
+          "kind": "wall",
+          "x": 0.12,
+          "y": 2.5,
+          "w": 0.24,
+          "d": 5.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S006_RIGHT_WALL",
+          "name": "候船亭右侧矮墙",
+          "description": "候船亭右侧半高围墙，靠近售票房来路。",
+          "kind": "wall",
+          "x": 5.88,
+          "y": 2.5,
+          "w": 0.24,
+          "d": 5.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S006_BENCH",
+          "name": "候船亭靠墙长椅",
+          "description": "候船亭后墙前的旧木长椅，秦婉清与苏梅并坐说话。",
+          "kind": "seat",
+          "x": 2.85,
+          "y": 3.05,
+          "w": 2.2,
+          "d": 0.6,
+          "added_by": "ep1"
+        }
+      ],
+      "anchors": [
+        {
+          "id": "ANC_S006_QIN_SEAT",
+          "name": "秦婉清候船亭座位",
+          "description": "秦婉清独自坐在候船亭长椅上的位置。",
+          "kind": "seat",
+          "x": 2.5,
+          "y": 3.05,
+          "fixture": "F_S006_BENCH",
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S006_SU_SEAT",
+          "name": "苏梅身旁座位",
+          "description": "苏梅走过来在秦婉清身边坐下的长椅位置。",
+          "kind": "seat",
+          "x": 3.2,
+          "y": 3.05,
+          "fixture": "F_S006_BENCH",
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S006_SU_ENTRANCE",
+          "name": "苏梅候船亭入场位",
+          "description": "苏梅锁好售票房后走进候船亭的站位。",
+          "kind": "entrance",
+          "x": 4.8,
+          "y": 1.3,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S006_FRONT_MARK",
+          "name": "候船亭前向参照",
+          "description": "候船亭南侧供人物面向机位方向的站位参照。",
+          "kind": "stand",
+          "x": 2.85,
+          "y": 1.4,
+          "fixture": null,
+          "added_by": "ep1"
+        }
+      ]
+    },
+    {
+      "id": "SET_A",
+      "name": "陶广福家",
+      "description": "渡口边狭小整洁的旧屋，夜灯昏黄，后墙挂着褪色的旧救生圈。",
+      "size": {
+        "w": 6.0,
+        "d": 5.0
+      },
+      "added_by": "ep1",
+      "fixtures": [
+        {
+          "id": "F_A_BACK_WALL",
+          "name": "陶家后墙",
+          "description": "挂着旧救生圈的狭小后墙。",
+          "kind": "wall",
+          "x": 3.0,
+          "y": 4.85,
+          "w": 6.0,
+          "d": 0.2,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_A_LEFT_WALL",
+          "name": "陶家左墙",
+          "description": "靠门一侧的旧屋左墙。",
+          "kind": "wall",
+          "x": 0.08,
+          "y": 2.5,
+          "w": 0.16,
+          "d": 5.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_A_RIGHT_WALL",
+          "name": "陶家右墙",
+          "description": "靠柜子一侧的旧屋右墙。",
+          "kind": "wall",
+          "x": 5.92,
+          "y": 2.5,
+          "w": 0.16,
+          "d": 5.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_A_DOOR",
+          "name": "陶家屋门",
+          "description": "左墙上的窄旧木门。",
+          "kind": "door",
+          "x": 0.08,
+          "y": 1.2,
+          "w": 0.12,
+          "d": 0.9,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_A_TABLE",
+          "name": "饭桌",
+          "description": "摆着花生米和半瓶白酒的旧木饭桌。",
+          "kind": "table",
+          "x": 2.8,
+          "y": 2.75,
+          "w": 1.4,
+          "d": 0.8,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_A_SEAT_FATHER",
+          "name": "陶广福座椅",
+          "description": "饭桌靠后一侧陶广福坐的木椅。",
+          "kind": "seat",
+          "x": 2.8,
+          "y": 3.4,
+          "w": 0.45,
+          "d": 0.45,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_A_SEAT_DAUGHTER",
+          "name": "陶小满座椅",
+          "description": "饭桌近前一侧陶小满坐下时用的木椅。",
+          "kind": "seat",
+          "x": 2.8,
+          "y": 2.0,
+          "w": 0.45,
+          "d": 0.45,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_A_CABINET",
+          "name": "靠墙旧柜",
+          "description": "右墙边带抽屉的旧木柜，抽屉里放着汇款单。",
+          "kind": "counter",
+          "x": 5.3,
+          "y": 3.2,
+          "w": 0.8,
+          "d": 1.2,
+          "added_by": "ep1"
+        }
+      ],
+      "anchors": [
+        {
+          "id": "ANC_A_TAO_SEAT",
+          "name": "陶广福饭桌座位",
+          "description": "陶广福坐在饭桌后侧木椅上的位置。",
+          "kind": "seat",
+          "x": 2.8,
+          "y": 3.4,
+          "fixture": "F_A_SEAT_FATHER",
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_A_XIAOMAN_SEAT",
+          "name": "陶小满饭桌座位",
+          "description": "陶小满在父亲对面坐下的木椅位置。",
+          "kind": "seat",
+          "x": 2.8,
+          "y": 2.0,
+          "fixture": "F_A_SEAT_DAUGHTER",
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_A_XIAOMAN_STAND",
+          "name": "陶小满桌旁站位",
+          "description": "陶小满站在饭桌近前右侧劝父亲的位置。",
+          "kind": "stand",
+          "x": 3.75,
+          "y": 2.0,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_A_DRAWER",
+          "name": "旧柜抽屉前站位",
+          "description": "陶小满从旧柜抽屉取汇款单的站位。",
+          "kind": "stand",
+          "x": 4.65,
+          "y": 3.2,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_A_RING_LOOK",
+          "name": "救生圈视线参照",
+          "description": "陶广福望向墙上旧救生圈的视线参照点。",
+          "kind": "stand",
+          "x": 1.6,
+          "y": 4.45,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_A_FRONT_MARK",
+          "name": "陶家前向参照",
+          "description": "演区南侧供人物朝向机位的站位参照。",
+          "kind": "stand",
+          "x": 2.8,
+          "y": 1.2,
+          "fixture": null,
+          "added_by": "ep1"
+        }
+      ]
+    },
+    {
+      "id": "SET_S008_ARCHIVE_READING_ROOM",
+      "name": "市档案馆阅览室",
+      "description": "安静明亮的市档案馆阅览室，顶天铁皮档案柜与中央长桌构成主要陈设。",
+      "size": {
+        "w": 8.0,
+        "d": 7.0
+      },
+      "added_by": "ep1",
+      "fixtures": [
+        {
+          "id": "F_S008_BACK_WALL",
+          "name": "阅览室后墙",
+          "description": "顶天铁皮档案柜背后的阅览室后墙。",
+          "kind": "wall",
+          "x": 4.0,
+          "y": 6.85,
+          "w": 8.0,
+          "d": 0.2,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S008_LEFT_WALL",
+          "name": "阅览室左墙",
+          "description": "靠近窗边一侧的阅览室左墙。",
+          "kind": "wall",
+          "x": 0.08,
+          "y": 3.5,
+          "w": 0.16,
+          "d": 7.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S008_RIGHT_WALL",
+          "name": "阅览室右墙",
+          "description": "带入口门的阅览室右墙。",
+          "kind": "wall",
+          "x": 7.92,
+          "y": 3.5,
+          "w": 0.16,
+          "d": 7.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S008_DOOR",
+          "name": "阅览室入口门",
+          "description": "老郑推车进入阅览室的窄木门。",
+          "kind": "door",
+          "x": 7.9,
+          "y": 4.2,
+          "w": 0.12,
+          "d": 0.9,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S008_CABINET_BACK",
+          "name": "顶天铁皮档案柜",
+          "description": "沿后墙一直顶到天花板的成排铁皮档案柜。",
+          "kind": "counter",
+          "x": 4.0,
+          "y": 6.3,
+          "w": 7.2,
+          "d": 0.6,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S008_LONG_TABLE",
+          "name": "阅览室长桌",
+          "description": "许念摊开旧报纸合订本的中央长桌。",
+          "kind": "table",
+          "x": 3.8,
+          "y": 3.5,
+          "w": 3.4,
+          "d": 1.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S008_SEAT_XU",
+          "name": "许念长桌座椅",
+          "description": "长桌南侧许念坐的旧木椅，位于桌沿外侧。",
+          "kind": "seat",
+          "x": 3.0,
+          "y": 2.55,
+          "w": 0.45,
+          "d": 0.45,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S008_SEAT_ZHENG",
+          "name": "老郑对面座椅",
+          "description": "长桌北侧老郑坐下与许念交谈的旧木椅，位于桌沿外侧。",
+          "kind": "seat",
+          "x": 4.6,
+          "y": 4.45,
+          "w": 0.45,
+          "d": 0.45,
+          "added_by": "ep1"
+        }
+      ],
+      "anchors": [
+        {
+          "id": "ANC_S008_XU_SEAT",
+          "name": "许念长桌座位",
+          "description": "许念坐在长桌南侧翻看合订本的位置。",
+          "kind": "seat",
+          "x": 3.0,
+          "y": 2.55,
+          "fixture": "F_S008_SEAT_XU",
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S008_ZHENG_SEAT",
+          "name": "老郑对面座位",
+          "description": "老郑在许念对面坐下并指点照片的位置。",
+          "kind": "seat",
+          "x": 4.6,
+          "y": 4.45,
+          "fixture": "F_S008_SEAT_ZHENG",
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S008_ZHENG_STAND",
+          "name": "老郑桌边站位",
+          "description": "老郑推车停在桌边对许念说话的站位，位于其座椅同侧。",
+          "kind": "stand",
+          "x": 5.1,
+          "y": 4.6,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S008_ZHENG_ENTRANCE",
+          "name": "老郑推车入场位",
+          "description": "老郑推档案小车进入阅览室门口的站位。",
+          "kind": "entrance",
+          "x": 7.0,
+          "y": 4.2,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S008_FRONT_MARK",
+          "name": "阅览室前向参照",
+          "description": "阅览室南侧供人物朝向机位的站位参照。",
+          "kind": "stand",
+          "x": 3.8,
+          "y": 1.6,
+          "fixture": null,
+          "added_by": "ep1"
+        }
+      ]
+    },
+    {
+      "id": "SET_S009_NEWSROOM",
+      "name": "报社编辑部",
+      "description": "夜间只剩一盏灯的报社格子间编辑部，成排办公桌与尽头窄门构成主要空间。",
+      "size": {
+        "w": 8.0,
+        "d": 6.0
+      },
+      "added_by": "ep1",
+      "fixtures": [
+        {
+          "id": "F_S009_BACK_WALL",
+          "name": "编辑部后墙",
+          "description": "格子间尽头的旧粉刷后墙。",
+          "kind": "wall",
+          "x": 4.0,
+          "y": 5.9,
+          "w": 8.0,
+          "d": 0.2,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S009_LEFT_WALL",
+          "name": "编辑部左墙",
+          "description": "靠窗一侧的编辑部左墙。",
+          "kind": "wall",
+          "x": 0.08,
+          "y": 3.0,
+          "w": 0.16,
+          "d": 6.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S009_RIGHT_WALL",
+          "name": "编辑部右墙",
+          "description": "带尽头窄门的编辑部右墙。",
+          "kind": "wall",
+          "x": 7.92,
+          "y": 3.0,
+          "w": 0.16,
+          "d": 6.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S009_DOOR",
+          "name": "编辑部尽头门",
+          "description": "老范与许念先后出入的编辑部窄门。",
+          "kind": "door",
+          "x": 7.9,
+          "y": 2.5,
+          "w": 0.12,
+          "d": 1.0,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S009_DESK_XU",
+          "name": "许念办公桌",
+          "description": "摆着笔记本电脑与旧报纸扫描件的格子间办公桌。",
+          "kind": "table",
+          "x": 5.0,
+          "y": 3.1,
+          "w": 1.6,
+          "d": 0.8,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S009_SEAT_XU",
+          "name": "许念办公椅",
+          "description": "许念坐在桌前看屏幕的办公椅，位于桌沿外侧。",
+          "kind": "seat",
+          "x": 5.0,
+          "y": 2.45,
+          "w": 0.45,
+          "d": 0.45,
+          "added_by": "ep1"
+        },
+        {
+          "id": "F_S009_NEIGHBOR_DESK",
+          "name": "邻格空办公桌",
+          "description": "远处另一格没人使用的办公桌，不挡走道。",
+          "kind": "table",
+          "x": 2.0,
+          "y": 4.8,
+          "w": 1.6,
+          "d": 0.8,
+          "added_by": "ep1"
+        }
+      ],
+      "anchors": [
+        {
+          "id": "ANC_S009_XU_SEAT",
+          "name": "许念办公座位",
+          "description": "许念坐在笔记本电脑前看稿的座位。",
+          "kind": "seat",
+          "x": 5.0,
+          "y": 2.45,
+          "fixture": "F_S009_SEAT_XU",
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S009_SCREEN_LOOK",
+          "name": "许念屏幕视线参照",
+          "description": "许念看向桌上笔记本电脑屏幕的视线参照点。",
+          "kind": "stand",
+          "x": 5.0,
+          "y": 3.1,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S009_FAN_ENTRANCE",
+          "name": "老范编辑部入场位",
+          "description": "老范端着泡面从尽头门进入编辑部的站位。",
+          "kind": "entrance",
+          "x": 7.0,
+          "y": 2.5,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S009_FAN_STAND",
+          "name": "老范桌旁站位",
+          "description": "老范端着泡面站在许念办公桌旁看稿的站位。",
+          "kind": "stand",
+          "x": 6.1,
+          "y": 2.7,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S009_FAN_EXIT",
+          "name": "老范放面后门口位",
+          "description": "老范放下泡面后转身走向尽头门的站位。",
+          "kind": "entrance",
+          "x": 6.6,
+          "y": 2.5,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S009_FAN_OUTSIDE",
+          "name": "老范离场远位",
+          "description": "老范离开许念桌边后停在门侧远处的离场站位。",
+          "kind": "stand",
+          "x": 7.4,
+          "y": 4.0,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S009_XU_EXIT",
+          "name": "许念冲门位",
+          "description": "许念合上电脑抓起外套冲向尽头门的站位。",
+          "kind": "entrance",
+          "x": 6.8,
+          "y": 2.5,
+          "fixture": null,
+          "added_by": "ep1"
+        },
+        {
+          "id": "ANC_S009_FRONT_MARK",
+          "name": "编辑部前向参照",
+          "description": "编辑部南侧供人物朝向机位的站位参照。",
+          "kind": "stand",
+          "x": 5.0,
+          "y": 1.2,
+          "fixture": null,
+          "added_by": "ep1"
+        }
+      ]
+    },
+    {
+      "id": "SET_S010_BRIDGE_SITE",
+      "name": "大桥工地引桥",
+      "description": "日间施工中的大桥引桥，钢护栏与一排彩旗沿桥面延伸，可望见江面渡轮。",
+      "size": {
+        "w": 16.0,
+        "d": 12.0
+      },
+      "added_by": "ep2",
+      "fixtures": [
+        {
+          "id": "F_S010_RAILING",
+          "name": "引桥钢护栏",
+          "description": "阿海倚靠的引桥外侧钢制护栏，可望见江面渡轮。",
+          "kind": "wall",
+          "x": 7.5,
+          "y": 2.0,
+          "w": 8.0,
+          "d": 0.3,
+          "added_by": "ep2"
+        },
+        {
+          "id": "F_S010_RAMP",
+          "name": "引桥下坡道",
+          "description": "引桥通向岸边的下行坡道，阿海最后沿此离开。",
+          "kind": "stairs",
+          "x": 12.0,
+          "y": 5.5,
+          "w": 4.0,
+          "d": 2.0,
+          "added_by": "ep2"
+        }
+      ],
+      "anchors": [
+        {
+          "id": "ANC_S010_AHAI_RAIL",
+          "name": "阿海护栏位",
+          "description": "阿海站在引桥护栏边与老韩说话的位置。",
+          "kind": "stand",
+          "x": 7.0,
+          "y": 3.0,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S010_LAO_HAN",
+          "name": "老韩递帽位",
+          "description": "老韩站在阿海身旁递安全帽的位置。",
+          "kind": "stand",
+          "x": 8.0,
+          "y": 3.0,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S010_AHAI_EXIT",
+          "name": "阿海下桥位",
+          "description": "阿海转身沿引桥坡道往下走的站位。",
+          "kind": "stand",
+          "x": 11.5,
+          "y": 5.5,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S010_FRONT_MARK",
+          "name": "引桥前向参照",
+          "description": "引桥南侧供人物朝向机位的站位参照。",
+          "kind": "stand",
+          "x": 7.5,
+          "y": 1.5,
+          "fixture": null,
+          "added_by": "ep2"
+        }
+      ]
+    },
+    {
+      "id": "SET_S013_DISPATCH_ROOM",
+      "name": "渡口调度室",
+      "description": "渡口调度室，日间安静的雷达操作台、气象屏与调度电话构成主要值班空间。",
+      "size": {
+        "w": 5.6,
+        "d": 4.6
+      },
+      "added_by": "ep2",
+      "fixtures": [
+        {
+          "id": "F_S013_BACK_WALL",
+          "name": "调度室后墙",
+          "description": "雷达操作台背后的浅色旧墙。",
+          "kind": "wall",
+          "x": 2.8,
+          "y": 4.5,
+          "w": 5.6,
+          "d": 0.16,
+          "added_by": "ep2"
+        },
+        {
+          "id": "F_S013_LEFT_WALL",
+          "name": "调度室左墙",
+          "description": "带值班室窄门的调度室左墙。",
+          "kind": "wall",
+          "x": 0.08,
+          "y": 2.3,
+          "w": 0.16,
+          "d": 4.6,
+          "added_by": "ep2"
+        },
+        {
+          "id": "F_S013_RIGHT_WALL",
+          "name": "调度室右墙",
+          "description": "操作台右侧的调度室旧墙。",
+          "kind": "wall",
+          "x": 5.52,
+          "y": 2.3,
+          "w": 0.16,
+          "d": 4.6,
+          "added_by": "ep2"
+        },
+        {
+          "id": "F_S013_DOOR",
+          "name": "调度室窄门",
+          "description": "调度室左墙上的旧木窄门。",
+          "kind": "door",
+          "x": 0.08,
+          "y": 1.4,
+          "w": 0.12,
+          "d": 0.9,
+          "added_by": "ep2"
+        },
+        {
+          "id": "F_S013_CONSOLE",
+          "name": "雷达操作台",
+          "description": "嵌有安静雷达屏与气象屏的长操作台，台面放着调度电话和值班表。",
+          "kind": "counter",
+          "x": 2.8,
+          "y": 2.8,
+          "w": 1.9,
+          "d": 0.75,
+          "added_by": "ep2"
+        },
+        {
+          "id": "F_S013_SEAT",
+          "name": "调度员座椅",
+          "description": "操作台北侧小吴值班所坐的旧转椅。",
+          "kind": "seat",
+          "x": 2.8,
+          "y": 3.55,
+          "w": 0.5,
+          "d": 0.5,
+          "added_by": "ep2"
+        }
+      ],
+      "anchors": [
+        {
+          "id": "ANC_S013_XIAOWU_SEAT",
+          "name": "小吴调度座位",
+          "description": "小吴戴着耳机坐在雷达操作台前接听调度电话的位置。",
+          "kind": "seat",
+          "x": 2.8,
+          "y": 3.55,
+          "fixture": "F_S013_SEAT",
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S013_FRONT_MARK",
+          "name": "调度室前向参照",
+          "description": "操作台南侧供小吴面向机位方向的站位参照。",
+          "kind": "stand",
+          "x": 2.8,
+          "y": 1.3,
+          "fixture": null,
+          "added_by": "ep2"
+        }
+      ]
+    },
+    {
+      "id": "SET_S015_FERRY_BOW",
+      "name": "渡轮船头甲板",
+      "description": "渡轮前部空旷的船头甲板，后方连着客舱前壁与舱门，日间可望见江心和薄雾。",
+      "size": {
+        "w": 10.0,
+        "d": 8.0
+      },
+      "added_by": "ep2",
+      "fixtures": [
+        {
+          "id": "F_S015_CABIN_WALL",
+          "name": "船头客舱前壁",
+          "description": "船头甲板后方的客舱前壁，位于演区北侧，不遮挡南侧机位。",
+          "kind": "wall",
+          "x": 5.0,
+          "y": 7.2,
+          "w": 10.0,
+          "d": 0.2,
+          "added_by": "ep2"
+        },
+        {
+          "id": "F_S015_CABIN_DOOR",
+          "name": "船头客舱门",
+          "description": "陶小满从客舱走到船头甲板的窄舱门。",
+          "kind": "door",
+          "x": 6.5,
+          "y": 7.05,
+          "w": 1.0,
+          "d": 0.12,
+          "added_by": "ep2"
+        }
+      ],
+      "anchors": [
+        {
+          "id": "ANC_S015_TAO_HELM",
+          "name": "陶广福船头关闭引擎位",
+          "description": "陶广福在船头客舱前关闭引擎的站位。",
+          "kind": "stand",
+          "x": 4.8,
+          "y": 4.6,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S015_QIN_ENTER",
+          "name": "秦婉清走向船头起点",
+          "description": "秦婉清从客舱方向走向船头甲板的起点站位。",
+          "kind": "stand",
+          "x": 6.2,
+          "y": 5.4,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S015_QIN_BOW",
+          "name": "秦婉清船头放花位",
+          "description": "秦婉清在船头甲板把白菊花放进江里的站位。",
+          "kind": "stand",
+          "x": 3.0,
+          "y": 3.0,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S015_TAO_BEHIND",
+          "name": "陶广福身后两步位",
+          "description": "陶广福摘帽后站在秦婉清身后两步远的站位。",
+          "kind": "stand",
+          "x": 3.0,
+          "y": 3.75,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S015_XIAOMAN_DOOR",
+          "name": "陶小满舱门口位",
+          "description": "陶小满端着搪瓷缸从客舱门走出的站位。",
+          "kind": "entrance",
+          "x": 6.5,
+          "y": 6.2,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S015_XIAOMAN_BOW",
+          "name": "陶小满递缸子位",
+          "description": "陶小满走到父亲身旁递搪瓷缸的站位。",
+          "kind": "stand",
+          "x": 4.0,
+          "y": 3.75,
+          "fixture": null,
+          "added_by": "ep2"
+        },
+        {
+          "id": "ANC_S015_FRONT_MARK",
+          "name": "船头前向参照",
+          "description": "船头甲板南侧供人物朝向机位的站位参照。",
+          "kind": "stand",
+          "x": 3.5,
+          "y": 1.5,
+          "fixture": null,
+          "added_by": "ep2"
+        }
+      ]
+    }
+  ]
+}
