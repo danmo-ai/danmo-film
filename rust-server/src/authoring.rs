@@ -1549,7 +1549,15 @@ fn direction_gate_blockers(
     if !execution {
         let dropped = crate::settle::settle(&mut pipeline, script);
         if !dropped.is_empty() {
-            tracing::warn!(?dropped, "shot intent named unregistered props; ids removed");
+            let _ = logs::append(json!({
+                "kind": "gate",
+                "operation": "blueprint",
+                "step": "direction_intent",
+                "gate": "unregistered_props_removed",
+                "status": "completed",
+                "episode_id": workspace.file_name().and_then(|name| name.to_str()),
+                "prop_ids": dropped,
+            }));
         }
     }
     compile_spatial(&mut pipeline)?;
