@@ -23,6 +23,7 @@ pub const EXECUTION_FIELDS: &[&str] = &[
 ];
 
 const FILES_REPLY: &str = "Reply with one JSON object and nothing else: {\"files\":[{\"path\":\"…\",\"content\":{…}}],\"delete\":[\"path\"]}. `path` is a template path with its placeholders filled. A file that already exists is patched: send only what changes; nested objects merge, arrays are replaced whole, and null removes a field. In space.json alone, `entities` and `anchors` are merged by their id, so send just the rows you add or change. `delete` is optional. Line numbers, durations, lens, ratios and coordinates are JSON numbers, not strings. Write compact JSON without indentation.";
+const FINDINGS_REPLY: &str = "Reply with one JSON object and nothing else: {\"findings\":[{\"shot_id\":\"…\",\"problem\":\"…\",\"fix\":\"…\"}]}. An empty list means the shots are sound. Write compact JSON without indentation.";
 const SHOTS_REPLY: &str = "Reply with one JSON object and nothing else: {\"shots\":[{\"shot_id\":\"…\",\"start_visual\":\"…\",\"end_visual\":\"…\",\"video_prompt\":\"…\",\"audio_prompt\":\"…\",\"negative_prompt\":\"…\",\"composition\":\"…\",\"performance\":[{\"character_id\":\"…\",\"action\":\"…\",\"emotion\":\"…\",\"subtext\":\"…\"}]}]}. Include only the shots you were asked for. Write compact JSON without indentation.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,7 @@ pub enum Kind {
     Intent,
     Execution,
     StoryReview,
+    IntentReview,
     DirectionReview,
 }
 
@@ -45,6 +47,11 @@ impl Kind {
                 direction_rules("## Shot intent"),
                 without_execution_fields(&direction_templates),
                 FILES_REPLY,
+            ),
+            Kind::IntentReview => (
+                direction_rules("## Intent review"),
+                without_execution_fields(&direction_templates),
+                FINDINGS_REPLY,
             ),
             Kind::Execution => (
                 direction_rules("## Execution"),

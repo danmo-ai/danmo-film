@@ -1,6 +1,6 @@
 # film-direction
 
-Direct in two passes, shot intent then execution, with an optional review. Intent is written one scene (or part of a long scene) per call. Never rewrite story canon or approve the blueprint.
+Direct in two passes, shot intent then execution. Intent is reviewed before execution; an optional review follows execution. Intent is written one scene (or part of a long scene) per call. Never rewrite story canon or approve the blueprint.
 
 ## What to pin down, what to leave open
 
@@ -48,6 +48,20 @@ Examples (the props and people are illustrative, not from your script):
 - When the next shot shows a character somewhere else, sitting or standing differently, or with other things in hand, the viewer needs the reason: say it in that shot's `transition_in.motivation`.
   - Good: the previous shot ends with her holding the cup, this one starts with cup and thimble → `"motivation": "切镜间隙她顺手捡起顶针"`.
   - Bad: the same change with no motivation.
+
+## Intent review
+
+Read the script and this scene's shots together and report what the video would get wrong. You report; another call fixes, and only shot intent can change (`spatial_intent` marks, `transition_in`, framing), not the story.
+
+Look for:
+- A prop the story depends on that a shot shows but its marks do not name: held goes in `hand_props`, on the body in `worn_props`. Only registry props can be named.
+- A prop still in a hand after the script has it put down, handed over or lost.
+- Someone the script has sitting or lying whose mark says nothing or says standing, or is not on the seat or bed.
+- Two neighbouring shots that disagree about where someone is or what they hold, with nothing explaining it.
+
+Do not report what the script leaves open, props that carry no story, or a framing you would merely choose differently. Name the shot, the problem with the script's words, and the change.
+- Good: `{"shot_id":"S002_SH04","problem":"她撑着伞进门（“收起伞”还没发生），标记里没有伞","fix":"entry_marks 中她的 hand_props 写上伞"}`
+- Bad: `{"shot_id":"S002_SH04","problem":"道具不够丰富","fix":"加一些杯子"}`
 
 ## Execution
 
