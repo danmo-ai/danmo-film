@@ -34,6 +34,18 @@ fn is_fixture(entity: &Value) -> bool {
         && text(entity, "kind") != "mark"
 }
 
+/// Whether the episode registers this entity as a prop, linked or only by name.
+fn is_story_prop(pipeline: &Value, entity: &Value) -> bool {
+    let name = key_of(text(entity, "name"));
+    !name.is_empty()
+        && pipeline
+            .pointer("/entity_registry/props")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|prop| key_of(text(prop, "name")) == name)
+}
+
 fn same_fixture(a: &Value, b: &Value) -> bool {
     text(a, "entity_id") == text(b, "entity_id")
         || (!text(a, "name").is_empty() && key_of(text(a, "name")) == key_of(text(b, "name")))
@@ -245,7 +257,8 @@ fn proposals(manifest: &Value, pipeline: &Value) -> Vec<Value> {
             let known = set.map(|set| rows(set, "fixtures")).unwrap_or_default();
             let fresh = rows(space, "entities")
                 .iter()
-                .filter(|row| is_fixture(row) && !known.iter().any(|old| same_fixture(old, row)))
+                .filter(|row| is_fixture(row) && !is_story_prop(pipeline, row))
+                .filter(|row| !known.iter().any(|old| same_fixture(old, row)))
                 .cloned()
                 .collect::<Vec<_>>();
             if set.is_some() && fresh.is_empty() {
@@ -389,6 +402,18 @@ pub fn sets(world_id: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_registered_prop_is_not_offered_as_dressing() {
+        let pipeline = json!({
+            "entity_registry": {"props": [{"prop_id": "prp_wheel", "name": "轮椅"}]},
+            "scene_spaces": [{"space_id": "sp", "name": "走廊", "entities": [
+                {"entity_id": "bench", "name": "连椅"}, {"entity_id": "wheel", "name": "轮椅"},
+            ]}],
+        });
+        let items = proposals(&json!({}), &pipeline);
+        assert_eq!(items[0]["new_fixtures"].as_array().unwrap().len(), 1);
+    }
 
     #[test]
     fn a_reworded_place_is_known_by_its_dressing() {

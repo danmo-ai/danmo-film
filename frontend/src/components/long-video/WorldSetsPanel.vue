@@ -26,6 +26,12 @@ const busy = ref(false);
 const error = ref('');
 
 const setName = (id: string) => sets.value.find((set) => set.set_id === id)?.name || id;
+// A later episode's additions to a set are often that story's own things, so
+// only a new set starts with everything ticked.
+function defaultPicks(item: WorldProposalItem) {
+  return item.set_id ? [] : item.new_fixtures.map((row) => row.entity_id);
+}
+
 // Fixtures the chosen set already has are not additions.
 function additions(item: DraftItem) {
   const known = sets.value.find((set) => set.set_id === item.set_id)?.fixtures ?? [];
@@ -73,7 +79,7 @@ async function propose() {
       ...item,
       description: '',
       parent_id: '',
-      picked: item.new_fixtures.map((row) => row.entity_id),
+      picked: defaultPicks(item),
     }));
   } catch (cause) {
     items.value = null;
@@ -147,7 +153,7 @@ onMounted(load);
       <fieldset v-for="item in items" :key="item.space_id" class="world-sets__item">
         <legend>{{ item.location_name || item.name }}</legend>
         <div class="world-sets__row">
-          <select v-model="item.set_id" class="dq-input" :aria-label="copy('写入哪个片场', 'Target set')">
+          <select v-model="item.set_id" class="dq-input" :aria-label="copy('写入哪个片场', 'Target set')" @change="item.picked = defaultPicks(item)">
             <option value="">{{ copy('新建片场', 'New set') }}</option>
             <option v-for="set in sets" :key="set.set_id" :value="set.set_id">{{ set.name }}</option>
           </select>
