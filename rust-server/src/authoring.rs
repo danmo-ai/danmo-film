@@ -344,6 +344,13 @@ impl Blueprint {
         block("Script (line numbers)", stage_calls::numbered(&self.script))
     }
 
+    fn world_block(&self) -> String {
+        crate::world_sets::story_block(&self.episode_id).unwrap_or_else(|error| {
+            tracing::warn!(%error, "world sets unavailable");
+            String::new()
+        })
+    }
+
     fn story_context(&self) -> String {
         let scene_index = self
             .prepared
@@ -352,10 +359,11 @@ impl Blueprint {
             .cloned()
             .unwrap_or_default();
         format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             self.script_block(),
             block("Scene index (locked)", scene_index),
             block("Catalog", &self.prepared.catalog),
+            self.world_block(),
             block(
                 "Current story files",
                 stage_calls::files_listing(&self.workspace, |path| {
@@ -404,6 +412,8 @@ impl Blueprint {
             stage_calls::is_story_setup_path(path, scope)
         })?;
         self.note_rejected(Stage::Story, &applied.rejected);
+        // The scene calls stage their action on the set as it really is.
+        crate::world_sets::overlay_workspace(&self.workspace)?;
 
         let all = self.scene_ids();
         let scenes = if scope.is_empty() { &all } else { scope };
@@ -1536,6 +1546,7 @@ fn story_gate_blockers(
     source_lock: &Value,
 ) -> Result<Vec<String>, String> {
     crate::artifacts::resolve_occurrence_speakers(workspace)?;
+    crate::world_sets::overlay_workspace(workspace)?;
     let mut story_pipeline = crate::artifacts::load_workspace(workspace)?;
     apply_source_lock(&mut story_pipeline, source_lock);
     normalize_entity_ownership(&mut story_pipeline, episode_id, catalog);
@@ -1554,6 +1565,7 @@ fn direction_gate_blockers(
     execution: bool,
     source_lock: &Value,
 ) -> Result<Vec<String>, String> {
+    crate::world_sets::overlay_workspace(workspace)?;
     let mut pipeline = crate::artifacts::load_workspace(workspace)?;
     apply_source_lock(&mut pipeline, source_lock);
     if !execution {

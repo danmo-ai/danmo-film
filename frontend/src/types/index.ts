@@ -1573,6 +1573,27 @@ export interface PrevizWorldSummary {
   bound_series?: PrevizWorldSeriesBinding[];
 }
 
+export interface WorldFixture {
+  entity_id: string;
+  name?: string;
+}
+
+export interface WorldSet {
+  set_id: string;
+  name: string;
+  description?: string;
+  parent_id?: string;
+  fixtures: WorldFixture[];
+}
+
+export interface WorldProposalItem {
+  space_id: string;
+  set_id: string;
+  name: string;
+  location_name: string;
+  new_fixtures: WorldFixture[];
+}
+
 export interface LongVideoSeriesSummary {
   id: string;
   title: string;

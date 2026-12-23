@@ -48,6 +48,7 @@ mod video_capabilities;
 mod video_plan;
 mod video_prompt;
 mod voices;
+mod world_sets;
 mod workbench;
 
 use std::{net::SocketAddr, sync::Arc};
@@ -174,6 +175,14 @@ async fn main() {
         .route(
             "/api/long-video/worlds",
             get(api::list_worlds).post(api::create_world),
+        )
+        .route(
+            "/api/long-video/worlds/{world_id}/sets",
+            get(api::world_sets),
+        )
+        .route(
+            "/api/long-video/episodes/{episode_id}/world-proposal",
+            get(api::world_proposal).post(api::confirm_world_proposal),
         )
         .route("/api/assets", get(api::list_assets).post(api::upload_asset))
         .route(

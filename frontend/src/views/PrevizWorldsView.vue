@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '@/utils/api';
 import { toast } from '@/utils/feedback';
+import WorldSetsPanel from '@/components/long-video/WorldSetsPanel.vue';
 import FilmPageHeader from '@/components/shell/FilmPageHeader.vue';
 import type { LongVideoSeriesSummary, PrevizWorldSummary } from '@/types';
 
@@ -205,6 +206,8 @@ onMounted(load);
             {{ copy('世界尚未可用，暂不能绑定', 'World is not ready to bind') }}
           </span>
         </div>
+
+        <WorldSetsPanel :world="world" />
       </article>
     </div>
   </section>

@@ -120,6 +120,7 @@ const BEAT_KEYS: &[&str] = &[
 
 const SPACE_KEYS: &[&str] = &[
     "space_id",
+    "world_set_id",
     "location_id",
     "name",
     "units",
@@ -1804,6 +1805,7 @@ fn space_document(space: &Value) -> Value {
                     "shape",
                     "position",
                     "dimensions",
+                    "yaw_deg",
                     "support",
                 ],
             ))
@@ -2439,6 +2441,15 @@ fn row_id(row: &Value, keys: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_space_keeps_its_world_set_and_turns() {
+        let space = json!({"space_id": "sp", "world_set_id": "set_1",
+            "entities": [{"entity_id": "bench", "yaw_deg": 90}]});
+        let saved = space_document(&space);
+        assert_eq!(saved["world_set_id"], "set_1");
+        assert_eq!(saved["entities"][0]["yaw_deg"], 90);
+    }
     use serde_json::json;
 
     #[test]
