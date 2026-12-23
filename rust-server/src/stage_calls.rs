@@ -24,7 +24,7 @@ pub const EXECUTION_FIELDS: &[&str] = &[
 
 const FILES_REPLY: &str = "Reply with one JSON object and nothing else: {\"files\":[{\"path\":\"…\",\"content\":{…}}],\"delete\":[\"path\"]}. `path` is a template path with its placeholders filled. A file that already exists is patched: send only what changes; nested objects merge, arrays are replaced whole, and null removes a field. In space.json alone, `entities` and `anchors` are merged by their id, so send just the rows you add or change. `delete` is optional. Line numbers, durations, lens, ratios and coordinates are JSON numbers, not strings. Write compact JSON without indentation.";
 const FINDINGS_REPLY: &str = "Reply with one JSON object and nothing else: {\"findings\":[{\"shot_id\":\"…\",\"problem\":\"…\",\"fix\":\"…\"}]}. An empty list means the shots are sound. Write compact JSON without indentation.";
-const SHOTS_REPLY: &str = "Reply with one JSON object and nothing else: {\"shots\":[{\"shot_id\":\"…\",\"prop_ids\":[\"…\"],\"start_visual\":\"…\",\"end_visual\":\"…\",\"video_prompt\":\"…\",\"audio_prompt\":\"…\",\"negative_prompt\":\"…\",\"composition\":\"…\",\"performance\":[{\"character_id\":\"…\",\"action\":\"…\",\"emotion\":\"…\",\"subtext\":\"…\"}]}]}. Include only the shots you were asked for. Write compact JSON without indentation.";
+const SHOTS_REPLY: &str = "Reply with one JSON object and nothing else: {\"shots\":[{\"shot_id\":\"…\",\"start_visual\":\"…\",\"end_visual\":\"…\",\"video_prompt\":\"…\",\"audio_prompt\":\"…\",\"negative_prompt\":\"…\",\"composition\":\"…\",\"performance\":[{\"character_id\":\"…\",\"action\":\"…\",\"emotion\":\"…\",\"subtext\":\"…\"}],\"props_in_text\":[\"…\"]}]}. Include only the shots you were asked for. Write compact JSON without indentation.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -563,7 +563,7 @@ pub fn apply_shots(pipeline: &mut Value, reply: &Value, ids: &[String]) -> usize
 fn add_props(shot: &mut Value, patch: &Value, registered: &std::collections::BTreeSet<String>) {
     let mut listed = shot["prop_ids"].as_array().cloned().unwrap_or_default();
     let before = listed.len();
-    for id in patch["prop_ids"].as_array().into_iter().flatten() {
+    for id in patch["props_in_text"].as_array().into_iter().flatten() {
         if id.as_str().is_some_and(|id| registered.contains(id)) && !listed.contains(id) {
             listed.push(id.clone());
         }
@@ -666,7 +666,7 @@ mod tests {
             "entity_registry": {"props": [{"prop_id": "PRP_CUP"}, {"prop_id": "PRP_KEY"}]},
             "shot_list": [{"shot_id": "S1_SH01", "prop_ids": ["PRP_KEY"]}]
         });
-        let reply = json!({"shots": [{"shot_id": "S1_SH01", "prop_ids": ["PRP_CUP", "PRP_GHOST"]}]});
+        let reply = json!({"shots": [{"shot_id": "S1_SH01", "props_in_text": ["PRP_CUP", "PRP_GHOST"]}]});
         apply_shots(&mut pipeline, &reply, &["S1_SH01".to_string()]);
         assert_eq!(pipeline["shot_list"][0]["prop_ids"], json!(["PRP_KEY", "PRP_CUP"]));
     }

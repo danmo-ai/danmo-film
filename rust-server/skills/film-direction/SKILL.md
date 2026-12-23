@@ -58,10 +58,13 @@ Do not report what the script leaves open, props that carry no story, or a frami
 
 ## Execution
 
-- Shot ids, coverage, dialogue, cast, shot size, camera angle/move, duration, spatial intent and transitions are locked. You write the execution fields, and `prop_ids` for any registry prop your text shows or someone handles that the shot does not list yet. You cannot remove one.
+- Shot ids, coverage, dialogue, cast, shot size, camera angle/move, duration, spatial intent and transitions are locked. You write the execution fields, then `props_in_text`.
 - `video_prompt` carries only what happens after `start_visual`: action, performance, sound-bearing moments and camera change. Do not restate the setting, positions or appearance already in `start_visual`.
 - Light, weather, sound and dressing come from the scene's state sheet in the story brief; do not invent others. Wardrobe follows the bound look.
 - The shot's own text is the only place the video model learns posture and what is in someone's hands: write them in `start_visual` where they show, and write a pick-up, put-down, sit or rise in `video_prompt`. Take hands from the script up to this shot's lines: something put down or handed over stays there until the script picks it up again.
+- After a shot's text, read it back and list in `props_in_text` the id of every registry prop it shows or someone handles, whether or not the shot's `prop_ids` has it (a listed prop gets its reference image).
+  - Good: 她提着保温饭盒站在台前 → `["PRP_FANHE"]`, although `prop_ids` was `[]`.
+  - Bad: copying `prop_ids` back without reading the text.
 - Write `start_visual`, `end_visual`, `video_prompt`, `audio_prompt`, optional `negative_prompt`, `composition` and `performance` for every requested shot. `performance` is for bound cast only: a visible action the actor can play, the emotion it shows, and the beat subtext underneath it.
 - Write what the camera sees as one continuous take. Fill small gaps in the action; do not add events.
   - Good: 她的手停在门把上，吸了一口气，推门进去。
