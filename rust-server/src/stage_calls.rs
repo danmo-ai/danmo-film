@@ -326,7 +326,15 @@ pub fn apply_files(
 /// a scene cannot collide.
 pub fn number_shots(reply: &mut Value, scene_id: &str, count: &mut usize) {
     let mut renamed = std::collections::BTreeMap::<String, String>::new();
-    let files = reply.get_mut("files").and_then(Value::as_array_mut);
+    let mut files = reply.get_mut("files").and_then(Value::as_array_mut);
+    // Ids follow the script, so a shot written late does not read as played late.
+    if let Some(files) = files.as_deref_mut() {
+        files.sort_by_key(|file| {
+            file.pointer("/content/source_start_line")
+                .and_then(Value::as_i64)
+                .unwrap_or(i64::MAX)
+        });
+    }
     for file in files.into_iter().flatten() {
         let path = file.get("path").and_then(Value::as_str).unwrap_or("");
         let parts = path.trim().split('/').collect::<Vec<_>>();
@@ -606,6 +614,20 @@ impl Caller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shot_ids_follow_script_lines_not_writing_order() {
+        let shot = |old: &str, line: i64| {
+            json!({
+                "path": format!("artifacts/scenes/S1/beats/S1_B001/shots/{old}/shot.json"),
+                "content": {"source_start_line": line}
+            })
+        };
+        let mut reply = json!({"files": [shot("a", 196), shot("b", 195)]});
+        number_shots(&mut reply, "S1", &mut 0);
+        assert_eq!(reply["files"][0]["content"]["source_start_line"], 195);
+        assert!(reply["files"][0]["path"].as_str().unwrap().contains("S1_SH01"));
+    }
 
     fn templates() -> String {
         crate::templates::read_template_source(&crate::templates::template_source())
