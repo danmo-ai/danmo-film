@@ -633,16 +633,8 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
     };
     let mut start_pose = serde_json::json!({"position": station.1, "target": target.1, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
     let mut entry = compile_marks(space, &intent, "entry_marks", &station.1, &target.1)?;
-    let exit_field = if intent
-        .get("exit_marks")
-        .and_then(Value::as_array)
-        .is_some_and(|marks| !marks.is_empty())
-    {
-        "exit_marks"
-    } else {
-        "entry_marks"
-    };
-    let mut exit = compile_marks(space, &intent, exit_field, &end_station.1, &end_target)?;
+    let ends = with_unmoved_exits(&intent);
+    let mut exit = compile_marks(space, &ends, "exit_marks", &end_station.1, &end_target)?;
     // A pan or track without an authored end aim follows whoever walks furthest,
     // as long as the end frame still satisfies the shot size.
     let mut follows = String::new();
@@ -653,7 +645,7 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
                 "y": arrival[1],
                 "z": num(&target.1, "z"),
             });
-            let followed = compile_marks(space, &intent, exit_field, &end_station.1, &aim)?;
+            let followed = compile_marks(space, &ends, "exit_marks", &end_station.1, &aim)?;
             let pose = serde_json::json!({"position": end_station.1, "target": aim, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
             if validate_framing(shot, &pose, &followed, "end").is_ok() {
                 end_target = aim;
@@ -712,8 +704,8 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
         )?;
         exit = compile_marks(
             space,
-            &intent,
-            exit_field,
+            &ends,
+            "exit_marks",
             &end_pose["position"],
             &end_pose["target"],
         )?;
@@ -761,6 +753,29 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
         "exits": intent.get("exits").cloned().unwrap_or(serde_json::json!([])),
     });
     Ok(())
+}
+
+/// Whoever has no exit mark has not moved: their entry mark is where they end.
+fn with_unmoved_exits(intent: &Value) -> Value {
+    let marks = |field: &str| {
+        intent
+            .get(field)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut exit = marks("exit_marks");
+    for entry in marks("entry_marks") {
+        if !exit
+            .iter()
+            .any(|row| row.get("character_id") == entry.get("character_id"))
+        {
+            exit.push(entry);
+        }
+    }
+    let mut ends = intent.clone();
+    ends["exit_marks"] = Value::Array(exit);
+    ends
 }
 
 /// The character who covers the most ground, with the point they arrive at.
@@ -2280,6 +2295,18 @@ mod tests {
             .findings
             .iter()
             .any(|item| item.rule == "ownership.computed_spatial"));
+    }
+
+    #[test]
+    fn a_character_without_an_exit_mark_stays_on_the_entry_mark() {
+        let ends = with_unmoved_exits(&json!({
+            "entry_marks": [{"character_id": "a", "anchor_id": "m1"}, {"character_id": "b", "anchor_id": "m2"}],
+            "exit_marks": [{"character_id": "a", "anchor_id": "m3"}]
+        }));
+        assert_eq!(
+            ends["exit_marks"],
+            json!([{"character_id": "a", "anchor_id": "m3"}, {"character_id": "b", "anchor_id": "m2"}])
+        );
     }
 
     #[test]

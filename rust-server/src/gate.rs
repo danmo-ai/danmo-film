@@ -2039,7 +2039,7 @@ fn check_scene_space(
             push(
                 findings,
                 "structural.scene_space_anchors",
-                "artifacts/scenes/{{scene_id}}/space.json",
+                &format!("artifacts/scenes/{scene_id}/space.json"),
                 &format!("scene_spaces.{scene_id}.anchors"),
                 "blocker",
                 &format!(
@@ -2079,7 +2079,7 @@ fn check_scene_space(
             push(
                 findings,
                 "referential.scene_space_cast",
-                "artifacts/scenes/{{scene_id}}/space.json",
+                &format!("artifacts/scenes/{scene_id}/space.json"),
                 &format!("scene_spaces.{scene_id}.anchors"),
                 "blocker",
                 &format!(
