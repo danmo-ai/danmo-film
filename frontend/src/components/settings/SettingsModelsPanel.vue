@@ -180,8 +180,9 @@ const modelKinds: FilmModelType[] = ['chat', 'image', 'video', 'speech'];
 const providers = reactive<Record<string, FilmProviderSettings>>({});
 const blueprintStageKeys = ['story_llm', 'direction_llm', 'review_llm'] as const;
 const defaults = reactive({ chat: '', image: '', video: '', speech: '', story_llm: '', direction_llm: '', review_llm: '' });
-const blueprintFlagKeys = ['blueprint_review', 'blueprint_thinking'] as const;
-const blueprintFlags = reactive({ blueprint_review: false, blueprint_thinking: false });
+const blueprintFlagDefaults = { blueprint_intent_review: true, blueprint_review: false, blueprint_thinking: false };
+const blueprintFlagKeys = Object.keys(blueprintFlagDefaults) as (keyof typeof blueprintFlagDefaults)[];
+const blueprintFlags = reactive({ ...blueprintFlagDefaults });
 const modelParams = ref<FilmSettingsPayload['model_params']>({});
 const catalogModels = reactive<Record<string, ModelRow[]>>({});
 const liveModels = reactive<Record<string, ModelRow[]>>({});
@@ -308,7 +309,7 @@ async function load() {
     defaults.video = data.defaults?.video || '';
     defaults.speech = data.defaults?.speech || '';
     for (const stage of blueprintStageKeys) defaults[stage] = data.defaults?.[stage] || '';
-    for (const flag of blueprintFlagKeys) blueprintFlags[flag] = data.defaults?.[flag] === true;
+    for (const flag of blueprintFlagKeys) blueprintFlags[flag] = data.defaults?.[flag] ?? blueprintFlagDefaults[flag];
     modelParams.value = data.model_params || {};
     for (const id of Object.keys(providers)) {
       if (providers[id].enabled === undefined) providers[id].enabled = true;

@@ -203,6 +203,7 @@ export type FilmSettingsPayload = {
     story_llm?: string;
     direction_llm?: string;
     review_llm?: string;
+    blueprint_intent_review?: boolean;
     blueprint_review?: boolean;
     blueprint_thinking?: boolean;
   };
