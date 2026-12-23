@@ -65,7 +65,10 @@ fn drop_unknown_props(pipeline: &mut Value) -> Vec<String> {
                 .pointer_mut(&format!("/spatial_intent/{marks}"))
                 .and_then(Value::as_array_mut);
             for mark in rows.into_iter().flatten() {
-                keep(mark.get_mut("hand_props"));
+                // Held things are told by the shot's text, never by a mark.
+                if let Some(mark) = mark.as_object_mut() {
+                    mark.remove("hand_props");
+                }
                 keep(mark.get_mut("worn_props"));
             }
         }
@@ -740,14 +743,14 @@ mod tests {
             "entity_registry": {"props": [{"prop_id": "PRP_CUP"}]},
             "shot_list": [{
                 "prop_ids": ["PRP_CUP", "PRP_NOODLES"],
-                "spatial_intent": {"entry_marks": [{"hand_props": ["PRP_CUP:left", "PRP_NOODLES"]}]}
+                "spatial_intent": {"entry_marks": [{"hand_props": ["PRP_CUP"], "worn_props": ["PRP_CUP", "PRP_NOODLES"]}]}
             }]
         });
         assert_eq!(drop_unknown_props(&mut state), ["PRP_NOODLES"]);
         assert_eq!(state["shot_list"][0]["prop_ids"], json!(["PRP_CUP"]));
         assert_eq!(
-            state["shot_list"][0]["spatial_intent"]["entry_marks"][0]["hand_props"],
-            json!(["PRP_CUP:left"])
+            state["shot_list"][0]["spatial_intent"]["entry_marks"][0],
+            json!({"worn_props": ["PRP_CUP"]})
         );
     }
 

@@ -45,6 +45,7 @@ pub fn direction_review_rules() -> &'static str {
 - Shot duration must be able to carry the dialogue and action in that shot.
 - dialogue_lines stay in speaking order. kind is dialogue or voiceover. dialogue has speaker_id. voiceover has no speaker_id. excerpt stays source trace and is not spoken.
 - prop_ids lists only props visible or held in that shot.
+- What someone holds in the shot text follows the script's pick-ups, put-downs and handovers in this and earlier lines.
 - Camera station, target, axis, entry/exit marks, and the performance/lighting prose in visual prompts must agree with the selected SceneSpace and the shot's visual action.
 - audio_prompt and dialogue_lines must agree about speech, ambience and intentional silence; there is no separate persisted audio_plan field.
 - A static frame description and a dynamic video action must not contradict each other.

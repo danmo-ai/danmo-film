@@ -1256,14 +1256,14 @@ mod tests {
     }
 
     #[test]
-    fn marked_posture_and_props_add_no_sentence_of_their_own() {
+    fn marked_posture_adds_no_sentence_of_its_own() {
         let mut pipe = pipe();
         pipe["shot_list"][0]["spatial"] = json!({
-            "entry": [{"character_id": "chr_liu", "posture": "sit", "hand_props": ["prp_box:right"]}],
-            "exit": [{"character_id": "chr_liu", "posture": "stand", "hand_props": []}]
+            "entry": [{"character_id": "chr_liu", "posture": "sit"}],
+            "exit": [{"character_id": "chr_liu", "posture": "stand"}]
         });
         let out = prompt_of(&pipe);
-        for derived in ["姿态", "坐着起身", "手里拿着"] {
+        for derived in ["姿态", "坐着起身"] {
             assert!(!out.contains(derived), "{out}");
         }
     }

@@ -746,12 +746,7 @@ const propRows = computed<EntityRef[]>(() => {
   const sceneId = props.preview?.scene_id ?? '';
   const ids = new Set<string>();
   for (const shot of artifactShots.value) {
-    for (const mark of shot.spatial_intent?.entry_marks ?? []) {
-      for (const item of [...(mark.hand_props ?? []), ...(mark.worn_props ?? [])]) {
-        const id = item.split(':')[0];
-        if (id) ids.add(id);
-      }
-    }
+    for (const id of shot.prop_ids ?? []) ids.add(id);
   }
   for (const prop of props.propsAssets ?? []) {
     if (sceneId && prop.scene_ids?.includes(sceneId)) ids.add(prop.id);

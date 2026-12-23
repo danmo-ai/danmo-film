@@ -2354,7 +2354,6 @@ fn derived_blocking(shot: &Value) -> Option<Value> {
                         "screen_side": row.get("screen_side").cloned().unwrap_or(json!("")),
                         "facing": row.get("facing").cloned().unwrap_or(json!("toward")),
                         "gaze_ref": row.get("gaze_ref").cloned().unwrap_or(Value::Null),
-                        "hand_props": row.get("hand_props").cloned().unwrap_or(json!([])),
                     })
                 })
                 .collect::<Vec<_>>()

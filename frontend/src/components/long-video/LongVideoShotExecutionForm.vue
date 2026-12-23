@@ -139,7 +139,6 @@
           <option v-for="option in postureOptions" :key="option.value" :value="option.value">{{ zh ? '出场' : 'Exit ' }}{{ option.label }}</option>
         </select>
         <input v-model="subject.gaze_ref" :placeholder="zh ? '视线目标 character:char_yyy 或 anchor_id' : 'Gaze target character:char_yyy or anchor_id'" />
-        <input v-model="subject.handPropsText" :placeholder="zh ? '手持物 prop_id:left|right|both，多个用逗号分隔' : 'Hand props prop_id:left, ...'" />
       </div>
       <div class="lv-shot-edit__row">
         <label><span>{{ zh ? '本镜入画角色 ID（逗号分隔）' : 'Entering character ids (comma separated)' }}</span><input v-model="spatial.entersText" /></label>
@@ -249,7 +248,6 @@ for (const cast of props.shot.cast_looks ?? []) {
     posture: entry?.posture ?? 'stand',
     exit_posture: exit?.posture ?? entry?.posture ?? 'stand',
     gaze_ref: entry?.gaze_ref ?? '',
-    handPropsText: (entry?.hand_props ?? []).join(', '),
     entry,
     exit,
   });

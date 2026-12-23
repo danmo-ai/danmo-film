@@ -490,6 +490,15 @@ impl Blueprint {
                 let id = scene.get("scene_id").and_then(Value::as_str).unwrap_or("");
                 scene_ids.iter().any(|item| item == id)
             });
+            // The opening hands of a scene would read as the hands of every shot.
+            for scene in scenes {
+                let cast = scene.get_mut("cast_state").and_then(Value::as_array_mut);
+                for row in cast.into_iter().flatten() {
+                    if let Some(row) = row.as_object_mut() {
+                        row.remove("hand_props");
+                    }
+                }
+            }
         }
         Ok(brief)
     }
@@ -1864,14 +1873,14 @@ mod tests {
     fn review_findings_become_repair_lines_for_shots_that_exist() {
         let pipeline = json!({"shot_list": [{"shot_id": "S001_SH01", "scene_id": "S001"}]});
         let reply = json!({"findings": [
-            {"shot_id": "S001_SH01", "problem": "the umbrella is missing", "fix": "name it in hand_props"},
+            {"shot_id": "S001_SH01", "problem": "the umbrella is missing", "fix": "name it in prop_ids"},
             {"shot_id": "S009_SH09", "problem": "no such shot"},
             {"shot_id": "S001_SH01", "problem": "  "}
         ]});
         let lines = review_findings(&pipeline, &reply);
         assert_eq!(
             lines,
-            ["S001_SH01: the umbrella is missing (fix: name it in hand_props)"]
+            ["S001_SH01: the umbrella is missing (fix: name it in prop_ids)"]
         );
         assert_eq!(
             route_findings(&pipeline, &["S001".into()], &lines),
