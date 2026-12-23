@@ -51,7 +51,22 @@ fn location_name(pipeline: &Value, space: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// The set a space is shot on: the one it names, else one known by its place name.
+/// How many of the set's fixtures the space carries under the same id and name.
+fn carried(set: &Value, space: &Value) -> usize {
+    rows(set, "fixtures")
+        .iter()
+        .filter(|fixture| {
+            rows(space, "entities").iter().any(|row| {
+                text(row, "entity_id") == text(fixture, "entity_id")
+                    && key_of(text(row, "name")) == key_of(text(fixture, "name"))
+            })
+        })
+        .count()
+}
+
+/// The set a space is shot on: the one it names, else one known by its place
+/// name, else the one whose fixtures it mostly carries. Headings reword a place
+/// from episode to episode, the dressing stays.
 fn set_of<'a>(manifest: &'a Value, pipeline: &Value, space: &Value) -> Option<&'a Value> {
     let sets = rows(manifest, "sets");
     let named = text(space, "world_set_id");
@@ -60,12 +75,20 @@ fn set_of<'a>(manifest: &'a Value, pipeline: &Value, space: &Value) -> Option<&'
     }
     let names = [location_name(pipeline, space), text(space, "name").to_string()]
         .map(|name| key_of(&name));
-    sets.iter().find(|set| {
+    let by_name = sets.iter().find(|set| {
         std::iter::once(set.get("name"))
             .flatten()
             .chain(rows(set, "location_names"))
             .filter_map(Value::as_str)
             .any(|known| names.iter().any(|name| !name.is_empty() && *name == key_of(known)))
+    });
+    by_name.or_else(|| {
+        sets.iter()
+            .map(|set| (carried(set, space), set))
+            // One shared piece (a bed, a desk) is common to unrelated rooms.
+            .filter(|(count, set)| *count >= 2 && count * 2 >= rows(set, "fixtures").len())
+            .max_by_key(|(count, _)| *count)
+            .map(|(_, set)| set)
     })
 }
 
@@ -203,7 +226,7 @@ fn describe(manifest: &Value) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "## Permanent sets of this series' world\nThese places already exist. When a scene happens in one of them, write its space.json with that world_set_id, keep each fixture's entity_id and geometry, place marks and cameras around them, and add only what the set lacks.\n{listed}\n\n"
+        "## Permanent sets of this series' world\nThese places already exist, and a script may word one of them differently. When a scene happens in one of them, name its location as the set is named and give its space.json the field \"world_set_id\" next to \"space_id\", for example {{\"space_id\":\"SPC_S001\",\"world_set_id\":\"<id from the list>\",...}}. Keep each fixture's entity_id and geometry, place marks and cameras around them, and add only what the set lacks.\n{listed}\n\n"
     )
 }
 
@@ -366,6 +389,23 @@ pub fn sets(world_id: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reworded_place_is_known_by_its_dressing() {
+        let fixture = |id: &str, name: &str| json!({"entity_id": id, "name": name,
+            "position": {"x": 1, "y": 0, "z": 0}});
+        let manifest = json!({"sets": [{"set_id": "set_ward", "name": "病房",
+            "fixtures": [fixture("bed", "病床"), fixture("iv", "输液架"), fixture("chair", "陪护椅")]}]});
+        let mut pipeline = json!({"scene_spaces": [
+            {"space_id": "a", "name": "住院病房", "entities": [fixture("bed", "病床"), fixture("iv", "输液架")]},
+            {"space_id": "b", "name": "宿舍", "entities": [fixture("bed", "病床")]},
+        ]});
+        assert!(overlay(&mut pipeline, &manifest));
+        let spaces = pipeline["scene_spaces"].as_array().unwrap();
+        assert_eq!(spaces[0]["world_set_id"], "set_ward");
+        assert_eq!(spaces[0]["entities"].as_array().unwrap().len(), 3);
+        assert!(spaces[1].get("world_set_id").is_none());
+    }
 
     fn entity(id: &str, name: &str, x: f64) -> Value {
         json!({"entity_id": id, "name": name, "kind": "prop",

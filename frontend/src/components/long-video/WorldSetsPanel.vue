@@ -26,7 +26,19 @@ const busy = ref(false);
 const error = ref('');
 
 const setName = (id: string) => sets.value.find((set) => set.set_id === id)?.name || id;
-const pickedCount = computed(() => (items.value ?? []).filter((item) => item.picked.length || !item.set_id).length);
+// Fixtures the chosen set already has are not additions.
+function additions(item: DraftItem) {
+  const known = sets.value.find((set) => set.set_id === item.set_id)?.fixtures ?? [];
+  return item.new_fixtures.filter(
+    (row) => !known.some((fixture) => fixture.entity_id === row.entity_id || (row.name && fixture.name === row.name)),
+  );
+}
+
+const chosen = computed(() =>
+  (items.value ?? [])
+    .map((item) => ({ item, ids: additions(item).map((row) => row.entity_id).filter((id) => item.picked.includes(id)) }))
+    .filter(({ item, ids }) => ids.length || !item.set_id),
+);
 
 function fail(cause: unknown) {
   error.value = cause instanceof Error ? cause.message : String(cause);
@@ -72,20 +84,19 @@ async function propose() {
 }
 
 async function confirm() {
-  const chosen = (items.value ?? []).filter((item) => item.picked.length || !item.set_id);
-  if (!chosen.length) return;
+  if (!chosen.value.length) return;
   busy.value = true;
   error.value = '';
   try {
     const result = await api.longVideo.confirmWorldProposal(
       episodeId.value,
-      chosen.map((item) => ({
+      chosen.value.map(({ item, ids }) => ({
         space_id: item.space_id,
         set_id: item.set_id,
         name: item.name,
         description: item.description,
         parent_id: item.parent_id,
-        entity_ids: item.picked,
+        entity_ids: ids,
       })),
     );
     toast.success(copy(
@@ -149,13 +160,13 @@ onMounted(load);
             <input v-model="item.description" class="dq-input world-sets__grow" :placeholder="copy('片场描述（供后续分集查找）', 'Description, used by later episodes')" />
           </template>
         </div>
-        <label v-for="row in item.new_fixtures" :key="row.entity_id" class="world-sets__fixture">
+        <label v-for="row in additions(item)" :key="row.entity_id" class="world-sets__fixture">
           <input v-model="item.picked" type="checkbox" :value="row.entity_id" />
           {{ row.name || row.entity_id }}
         </label>
       </fieldset>
       <div v-if="items.length" class="world-sets__row">
-        <DqButton type="primary" size="sm" :disabled="!pickedCount" :loading="busy" @click="confirm">
+        <DqButton type="primary" size="sm" :disabled="!chosen.length" :loading="busy" @click="confirm">
           {{ copy('确认写入世界', 'Add to world') }}
         </DqButton>
         <span class="world-sets__muted">{{ copy('世界只增不改；不勾选的陈设只留在本集。', 'The world only grows; unticked fixtures stay with this episode.') }}</span>
