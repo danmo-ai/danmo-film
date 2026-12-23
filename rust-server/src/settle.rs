@@ -18,6 +18,7 @@ const TURN_GAP_SEC: f64 = 30.0;
 /// Returns the prop ids it removed because no entity registers them.
 pub fn settle(pipeline: &mut Value, script: &str) -> Vec<String> {
     fill_defaults(pipeline);
+    crate::staging::derive(pipeline);
     let dropped = drop_unknown_props(pipeline);
     lock_spaces(pipeline);
     bind_cast(pipeline);
@@ -647,6 +648,15 @@ fn solve_cameras(pipeline: &mut Value) {
             previous = None;
             continue;
         };
+        // A staged shot's camera was placed with its marks.
+        if shot
+            .pointer("/spatial_intent/camera_station_id")
+            .and_then(Value::as_str)
+            .is_some_and(|station| station.starts_with(crate::staging::DERIVED))
+        {
+            previous = compiled(shot, &spaces);
+            continue;
+        }
         let holds = |candidate: &Value| {
             previous
                 .as_ref()

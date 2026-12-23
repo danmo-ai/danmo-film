@@ -180,11 +180,26 @@ pub fn files_listing(workspace: &Path, keep: impl Fn(&str) -> bool) -> String {
         .iter()
         .filter_map(|path| {
             let relative = path.strip_prefix(workspace).ok()?.to_str()?.to_string();
-            let content = library::read_json(path).ok()?;
+            let mut content = library::read_json(path).ok()?;
+            drop_derived_anchors(&mut content);
             keep(&relative).then(|| format!("{relative}: {content}"))
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn drop_derived_anchors(value: &mut Value) {
+    let anchors = match value.get_mut("body") {
+        Some(body) => body.get_mut("anchors"),
+        None => value.get_mut("anchors"),
+    };
+    if let Some(rows) = anchors.and_then(Value::as_array_mut) {
+        rows.retain(|row| {
+            row.get("anchor_id")
+                .and_then(Value::as_str)
+                .is_none_or(|id| !id.starts_with(crate::staging::DERIVED))
+        });
+    }
 }
 
 fn collect_json(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -216,7 +231,10 @@ pub fn is_story_path(path: &str, scope: &[String]) -> bool {
     };
     let parts = rest.split('/').collect::<Vec<_>>();
     let story_file = match parts.as_slice() {
-        [_, name] => matches!(*name, "breakdown.json" | "analysis.json" | "space.json"),
+        [_, name] => matches!(
+            *name,
+            "breakdown.json" | "analysis.json" | "space.json" | "staging.json"
+        ),
         [_, "beats", _, "beat.json"] => true,
         _ => false,
     };
@@ -666,9 +684,13 @@ mod tests {
             "entity_registry": {"props": [{"prop_id": "PRP_CUP"}, {"prop_id": "PRP_KEY"}]},
             "shot_list": [{"shot_id": "S1_SH01", "prop_ids": ["PRP_KEY"]}]
         });
-        let reply = json!({"shots": [{"shot_id": "S1_SH01", "props_in_text": ["PRP_CUP", "PRP_GHOST"]}]});
+        let reply =
+            json!({"shots": [{"shot_id": "S1_SH01", "props_in_text": ["PRP_CUP", "PRP_GHOST"]}]});
         apply_shots(&mut pipeline, &reply, &["S1_SH01".to_string()]);
-        assert_eq!(pipeline["shot_list"][0]["prop_ids"], json!(["PRP_KEY", "PRP_CUP"]));
+        assert_eq!(
+            pipeline["shot_list"][0]["prop_ids"],
+            json!(["PRP_KEY", "PRP_CUP"])
+        );
     }
 
     #[test]
@@ -691,7 +713,10 @@ mod tests {
         let mut reply = json!({"files": [shot("a", 196), shot("b", 195)]});
         number_shots(&mut reply, "S1", &mut 0);
         assert_eq!(reply["files"][0]["content"]["source_start_line"], 195);
-        assert!(reply["files"][0]["path"].as_str().unwrap().contains("S1_SH01"));
+        assert!(reply["files"][0]["path"]
+            .as_str()
+            .unwrap()
+            .contains("S1_SH01"));
     }
 
     fn templates() -> String {

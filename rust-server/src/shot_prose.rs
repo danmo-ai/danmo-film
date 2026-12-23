@@ -18,15 +18,16 @@ fn text<'a>(row: &'a Value, key: &str) -> &'a str {
 }
 
 fn rows<'a>(owner: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
-    owner.get(key).and_then(Value::as_array).into_iter().flatten()
+    owner
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
 }
 
 impl Names {
     pub fn from_pipeline(pipeline: &Value) -> Self {
-        let registry = pipeline
-            .get("entity_registry")
-            .cloned()
-            .unwrap_or_default();
+        let registry = pipeline.get("entity_registry").cloned().unwrap_or_default();
         let mut names = Vec::new();
         for (collection, id_key) in [
             ("characters", "character_id"),
@@ -223,7 +224,10 @@ mod tests {
             ("CLK_LIN_HOME坐在桌边", "林夏坐在桌边"),
             ("林夏的CLK_LIN_HOME袖口", "林夏的居家装袖口"),
             ("CHR_LIN推开PRP_BOWLS", "林夏推开两只碗"),
-            ("桌上的碗(PRP_BOWL)，（PRP_BOWL）冒热气", "桌上的碗，碗冒热气"),
+            (
+                "桌上的碗(PRP_BOWL)，（PRP_BOWL）冒热气",
+                "桌上的碗，碗冒热气",
+            ),
             ("型号XPRP_BOWL_2保持原样", "型号XPRP_BOWL_2保持原样"),
         ] {
             assert_eq!(names.replace_ids(source), expected, "{source}");

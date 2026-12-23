@@ -2031,6 +2031,25 @@ fn check_scene_space(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    if crate::staging::is_staged(artifact) {
+        for problem in crate::staging::problems(artifact, space) {
+            push(
+                findings,
+                "structural.scene_staging",
+                &format!("artifacts/scenes/{scene_id}/staging.json"),
+                &format!("scene_artifacts.{scene_id}.staging"),
+                "blocker",
+                &format!("staging of scene {scene_id}: {problem}"),
+                "everyone in the scene starts on or walks to a character_mark of the set",
+                "needs_llm",
+                "authored",
+                "correct staging.json, or add the named mark to the set",
+                &[],
+                &[],
+            );
+        }
+        return;
+    }
     for kind in ["camera_station", "camera_target"] {
         if !anchors
             .iter()

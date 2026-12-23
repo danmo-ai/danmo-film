@@ -1576,6 +1576,7 @@ export interface PrevizWorldSummary {
 export interface WorldFixture {
   entity_id: string;
   name?: string;
+  kind?: string;
 }
 
 export interface WorldSet {

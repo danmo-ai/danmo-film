@@ -38,6 +38,7 @@ mod shot_framing;
 mod shot_prose;
 mod speech;
 mod stage_calls;
+mod staging;
 mod stills;
 mod story_context;
 mod takes;
@@ -48,8 +49,8 @@ mod video_capabilities;
 mod video_plan;
 mod video_prompt;
 mod voices;
-mod world_sets;
 mod workbench;
+mod world_sets;
 
 use std::{net::SocketAddr, sync::Arc};
 
