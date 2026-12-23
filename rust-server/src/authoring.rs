@@ -472,6 +472,7 @@ impl Blueprint {
             })?;
             self.note_rejected(Stage::Story, &applied.rejected);
         }
+        self.complete_sets()?;
         crate::artifacts::normalize_duplicate_beat_ids(&self.workspace)?;
         Ok(())
     }
@@ -485,7 +486,28 @@ impl Blueprint {
             stage_calls::is_story_path(path, scope)
         })?;
         self.note_rejected(stage, &applied.rejected);
+        self.complete_sets()?;
         crate::artifacts::normalize_duplicate_beat_ids(&self.workspace)?;
+        Ok(())
+    }
+
+    /// Completes each staged set with the marks its scenes name.
+    fn complete_sets(&self) -> Result<(), String> {
+        let pipeline = self.load()?;
+        for scene_id in self.scene_ids() {
+            let path = self.workspace.join(self.space_path(&pipeline, &scene_id));
+            let staging = self
+                .workspace
+                .join(format!("artifacts/scenes/{scene_id}/staging.json"));
+            let (Ok(staging), Ok(mut space)) = (read_json(&staging), read_json(&path)) else {
+                continue;
+            };
+            let added = crate::staging::add_missing_marks(&staging, &mut space);
+            if !added.is_empty() {
+                tracing::warn!(%scene_id, ?added, "added marks the staging names");
+                write_json(&path, &space)?;
+            }
+        }
         Ok(())
     }
 

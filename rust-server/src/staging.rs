@@ -45,15 +45,33 @@ type State = BTreeMap<String, Value>;
 
 const CARRIED: &[&str] = &["anchor_id", "posture", "gaze_ref", "worn_props"];
 
+/// The set only knows standing, sitting and lying; the shot's text keeps the
+/// finer action, such as crouching or kneeling.
+fn pose(word: &str) -> &'static str {
+    match word {
+        "sit" => "sit",
+        "lie" | "prone" | "lie_prone" | "lying" => "lie",
+        _ => "stand",
+    }
+}
+
+fn posed(mut row: Value) -> Value {
+    if let Some(word) = row.get("posture").and_then(Value::as_str) {
+        row["posture"] = json!(pose(word));
+    }
+    row
+}
+
 fn start_of(artifact: &Value) -> State {
     rows(&artifact["staging"], "positions")
         .iter()
-        .map(|row| (text(row, "character_id").to_string(), row.clone()))
+        .map(|row| (text(row, "character_id").to_string(), posed(row.clone())))
         .filter(|(id, _)| !id.is_empty())
         .collect()
 }
 
 fn apply_move(state: &mut State, step: &Value) {
+    let step = &posed(step.clone());
     let id = text(step, "character_id").to_string();
     if step["exit"] == true {
         state.remove(&id);
@@ -265,18 +283,9 @@ fn plan_of(shot: &Value, space: &Value, state: &State, previous: Option<Ground>)
 /// One camera setup: two stations and two aims, as anchors.
 fn setup(shot: &Value, space: &Value, plan: &Plan, swing: f64, reach: f64) -> (Vec<Value>, Value) {
     let id = text(shot, "shot_id");
-    let room = rows(space, "entities")
-        .iter()
-        .find(|row| text(row, "kind") == "wall")
-        .and_then(|row| {
-            Some([
-                row["position"]["x"].as_f64()?,
-                row["position"]["y"].as_f64()?,
-            ])
-        })
-        .unwrap_or([0.0, 0.0]);
     let centre = if plan.subjects.is_empty() {
-        room
+        // Where people stand is inside the room; a wall's own position is not.
+        middle(&marked(space))
     } else {
         middle(&plan.subjects)
     };
@@ -481,6 +490,36 @@ pub fn derive(pipeline: &mut Value) {
     }
 }
 
+fn marked(space: &Value) -> Vec<Ground> {
+    rows(space, "anchors")
+        .iter()
+        .filter(|row| text(row, "kind") == "character_mark")
+        .filter_map(|row| spot(space, text(row, "anchor_id")))
+        .collect()
+}
+
+/// Adds to the set every mark the staging names and the set lacks, beside the
+/// marks it has, and returns their ids. A scene written on its own cannot edit
+/// a shared set, so a missing name must not stop the episode.
+pub fn add_missing_marks(staging: &Value, space: &mut Value) -> Vec<String> {
+    let centre = middle(&marked(space));
+    let Some(anchors) = space.get_mut("anchors").and_then(Value::as_array_mut) else {
+        return Vec::new();
+    };
+    let mut added = Vec::new();
+    for row in rows(staging, "positions").iter().chain(rows(staging, "moves")) {
+        let id = text(row, "anchor_id");
+        if id.is_empty() || anchors.iter().any(|known| text(known, "anchor_id") == id) {
+            continue;
+        }
+        let x = centre[0] + 0.7 * (added.len() + 1) as f64;
+        anchors.push(json!({"anchor_id": id, "kind": "character_mark",
+            "name": id.trim_start_matches("mark_"), "position": {"x": x, "y": centre[1], "z": 0.0}}));
+        added.push(id.to_string());
+    }
+    added
+}
+
 /// What is wrong with a scene's staging, in words a repair can act on.
 pub fn problems(artifact: &Value, space: &Value) -> Vec<String> {
     let marks = rows(space, "anchors")
@@ -498,10 +537,6 @@ pub fn problems(artifact: &Value, space: &Value) -> Vec<String> {
     let staging = &artifact["staging"];
     let mut out = Vec::new();
     let check = |row: &Value, out: &mut Vec<String>| {
-        let posture = text(row, "posture");
-        if !matches!(posture, "" | "stand" | "sit" | "lie") {
-            out.push(format!("posture must be stand, sit or lie, not {posture}"));
-        }
         let anchor = text(row, "anchor_id");
         if !anchor.is_empty() && !marks.contains(&anchor) {
             out.push(format!("{anchor} is not a character_mark of the set"));
@@ -698,6 +733,17 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert!(spatial.is_empty(), "{spatial:#?}");
+    }
+
+    #[test]
+    fn a_missing_mark_joins_the_set_and_finer_poses_are_accepted() {
+        let mut space = json!({"anchors": [mark("bed", 0.0, 0.0)]});
+        let staging = json!({"positions": [{"character_id": "a", "anchor_id": "bed", "posture": "crouch"}],
+            "moves": [{"beat_id": "B1", "character_id": "a", "anchor_id": "mark_lounge"}]});
+        assert_eq!(add_missing_marks(&staging, &mut space), ["mark_lounge"]);
+        let artifact = json!({"staging": staging, "analysis": {"beats": [{"beat_id": "B1"}]}});
+        assert!(problems(&artifact, &space).is_empty());
+        assert_eq!(start_of(&artifact)["a"]["posture"], "stand");
     }
 
     #[test]
