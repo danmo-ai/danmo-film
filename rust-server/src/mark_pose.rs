@@ -117,7 +117,8 @@ fn support_under(space: &Value, position: [f64; 2]) -> Option<&Value> {
         .and_then(Value::as_array)?
         .iter()
         .filter(|entity| {
-            entity.get("support").and_then(Value::as_bool) == Some(true) && covers(entity, position)
+            entity.get("support").and_then(Value::as_bool) == Some(true)
+                && covers(entity, position)
         })
         .max_by(|left, right| top(left).total_cmp(&top(right)))
 }

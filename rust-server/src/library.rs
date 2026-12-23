@@ -1021,11 +1021,7 @@ fn compose_character_look_body(look: &Value) -> String {
         return body;
     }
     let mut parts = Vec::new();
-    for (key, label) in [
-        ("hair", "发型："),
-        ("wardrobe", "服装："),
-        ("accessories", "随身物："),
-    ] {
+    for (key, label) in [("hair", "发型："), ("wardrobe", "服装："), ("accessories", "随身物：")] {
         let value = value_text(look, key);
         if !value.is_empty() {
             parts.push(format!("{label}{value}"));
@@ -1052,11 +1048,7 @@ pub fn roster_from_pipeline(pipe: &Value) -> (Vec<Value>, Vec<Value>) {
             continue;
         }
         let raw_scope = first_value_text(&entity, &["scope"]);
-        let scope = if raw_scope.is_empty() {
-            "episode".to_string()
-        } else {
-            raw_scope
-        };
+        let scope = if raw_scope.is_empty() { "episode".to_string() } else { raw_scope };
         let decision = first_value_text(&entity, &["decision"]);
         let mut looks = Vec::new();
         for look in entity
@@ -1096,11 +1088,7 @@ pub fn roster_from_pipeline(pipe: &Value) -> (Vec<Value>, Vec<Value>) {
         let default_look_id = {
             let stored = value_text(&entity, "default_look_id");
             if stored.is_empty() {
-                looks[0]
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string()
+                looks[0].get("id").and_then(Value::as_str).unwrap_or("").to_string()
             } else {
                 stored
             }
@@ -1111,11 +1099,7 @@ pub fn roster_from_pipeline(pipe: &Value) -> (Vec<Value>, Vec<Value>) {
         let role = value_text(&entity, "role");
         out.insert(
             "role".into(),
-            json!(if role.is_empty() {
-                "supporting".to_string()
-            } else {
-                role
-            }),
+            json!(if role.is_empty() { "supporting".to_string() } else { role }),
         );
         for key in [
             "aliases",
@@ -1153,11 +1137,7 @@ pub fn roster_from_pipeline(pipe: &Value) -> (Vec<Value>, Vec<Value>) {
             continue;
         }
         let raw_scope = first_value_text(&entity, &["scope"]);
-        let scope = if raw_scope.is_empty() {
-            "episode".to_string()
-        } else {
-            raw_scope
-        };
+        let scope = if raw_scope.is_empty() { "episode".to_string() } else { raw_scope };
         let decision = first_value_text(&entity, &["decision"]);
         let mut looks = Vec::new();
         for look in entity
@@ -1203,11 +1183,7 @@ pub fn roster_from_pipeline(pipe: &Value) -> (Vec<Value>, Vec<Value>) {
         let default_look_id = {
             let stored = value_text(&entity, "default_look_id");
             if stored.is_empty() {
-                looks[0]
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string()
+                looks[0].get("id").and_then(Value::as_str).unwrap_or("").to_string()
             } else {
                 stored
             }
@@ -1302,11 +1278,7 @@ fn preserve_prior_look_media(incoming: &mut Value, prior: Option<&Value>, copy_e
     let Some(look) = incoming.as_object_mut() else {
         return;
     };
-    let look_id = look
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let look_id = look.get("id").and_then(Value::as_str).unwrap_or("").to_string();
     let Some(old) = prior_looks
         .iter()
         .find(|row| row.get("id").and_then(Value::as_str) == Some(look_id.as_str()))
@@ -1337,10 +1309,7 @@ fn preserve_prior_look_media(incoming: &mut Value, prior: Option<&Value>, copy_e
     }
 }
 
-fn lookup_row<'a>(
-    rows: &'a [Value],
-    id_field: &str,
-) -> std::collections::BTreeMap<String, &'a Value> {
+fn lookup_row<'a>(rows: &'a [Value], id_field: &str) -> std::collections::BTreeMap<String, &'a Value> {
     let mut out = std::collections::BTreeMap::new();
     for row in rows {
         let id = value_text(row, id_field);
@@ -1437,13 +1406,7 @@ fn attach_roster_to_state(
             let mut member = Map::new();
             member.insert("character_id".into(), json!(master_id));
             member.insert("source".into(), json!("series"));
-            member.insert(
-                "default_look_id".into(),
-                incoming
-                    .get("default_look_id")
-                    .cloned()
-                    .unwrap_or(json!("")),
-            );
+            member.insert("default_look_id".into(), incoming.get("default_look_id").cloned().unwrap_or(json!("")));
             if !episode_looks.is_empty() {
                 member.insert("episode_looks".into(), json!(episode_looks));
             }
@@ -1479,10 +1442,7 @@ fn attach_roster_to_state(
                 }
             }
         }
-        let default_look = incoming
-            .get("default_look_id")
-            .cloned()
-            .unwrap_or(json!(""));
+        let default_look = incoming.get("default_look_id").cloned().unwrap_or(json!(""));
         characters_out.push(incoming);
         cast_out.push(json!({
             "character_id": incoming_id,
@@ -1535,13 +1495,7 @@ fn attach_roster_to_state(
             let mut member = Map::new();
             member.insert("scene_id".into(), json!(master_id));
             member.insert("source".into(), json!("series"));
-            member.insert(
-                "default_look_id".into(),
-                incoming
-                    .get("default_look_id")
-                    .cloned()
-                    .unwrap_or(json!("")),
-            );
+            member.insert("default_look_id".into(), incoming.get("default_look_id").cloned().unwrap_or(json!("")));
             if !episode_looks.is_empty() {
                 member.insert("episode_looks".into(), json!(episode_looks));
             }
@@ -1566,10 +1520,7 @@ fn attach_roster_to_state(
                 }
             }
         }
-        let default_look = incoming
-            .get("default_look_id")
-            .cloned()
-            .unwrap_or(json!(""));
+        let default_look = incoming.get("default_look_id").cloned().unwrap_or(json!(""));
         scenes_out.push(incoming);
         scene_cast_out.push(json!({
             "scene_id": incoming_id,
@@ -1594,10 +1545,7 @@ pub fn workbench_entities(episode_id: &str) -> Result<Value, String> {
         find_episode(episode_id)?.ok_or_else(|| "long video episode not found".to_string())?;
     let detail = episode_detail(&file);
     let state = detail.get("state").cloned().unwrap_or(json!({}));
-    let series_id = detail
-        .get("series_id")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let series_id = detail.get("series_id").and_then(Value::as_str).unwrap_or("");
     let (series_chars, series_scenes, series_props) = if series_id.is_empty() {
         Default::default()
     } else {
@@ -1631,10 +1579,7 @@ pub fn workbench_entities(episode_id: &str) -> Result<Value, String> {
             .flatten()
             .filter_map(|(alias, target)| {
                 let target = target.as_str()?;
-                let mut row = rows
-                    .iter()
-                    .find(|row| value_text(row, "id") == target)?
-                    .clone();
+                let mut row = rows.iter().find(|row| value_text(row, "id") == target)?.clone();
                 row["id"] = json!(alias);
                 (alias != target).then_some(row)
             })
@@ -2376,7 +2321,7 @@ mod tests {
                 "looks": [{"id": "clk_series", "label": "守夜", "body": "外套"}]
             })],
             vec![],
-            vec![],
+            vec![]
         );
         attach_roster_to_state(&mut state, &pipe, Some(&series));
         assert_eq!(state["characters"].as_array().unwrap().len(), 1);
@@ -2384,10 +2329,7 @@ mod tests {
         assert_eq!(state["cast"].as_array().unwrap().len(), 2);
         assert_eq!(state["cast"][1]["character_id"], "chr_series");
         assert_eq!(state["cast"][1]["source"], "series");
-        assert_eq!(
-            state["cast"][1]["episode_looks"].as_array().unwrap().len(),
-            1
-        );
+        assert_eq!(state["cast"][1]["episode_looks"].as_array().unwrap().len(), 1);
         assert_eq!(state["cast"][1]["episode_looks"][0]["id"], "clk_ep_extra");
         assert_eq!(state["character_links"]["周敏"], "chr_series");
         assert_eq!(state["scene_cast"][0]["scene_id"], "loc_ep");
