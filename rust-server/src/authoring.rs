@@ -169,7 +169,7 @@ pub(crate) fn story_goal_scoped(
     profile: &str,
 ) -> String {
     let goal = format!(
-        "Set up the shared story of this episode in one reply: artifacts/story.json; every character, look, location, location look and prop file; for every writable scene a breakdown.json holding only its state sheet (story_time, weather, light, atmosphere, set_dressing, location_id, location_look_id, space_id and cast_state), with time, looks and carried props following on from scene to scene; and one space.json per place. Scenes in the same place share one set: write its space.json in the first of them with space_id SPC_<that scene id>, and give the later ones that space_id without writing another. A set holds every character_mark, camera station and target its scenes use, and an entity box for each piece of furniture someone sits, lies or works at. Set director_profile_id={profile}. The episode target is {target} seconds. Do not write analysis.json, beats, occurrences or shot files; one call per scene writes the scene's story next.{}",
+        "Set up the shared story of this episode in one reply: artifacts/story.json; every character, look, location, location look and prop file; for every writable scene a breakdown.json holding only its state sheet (story_time, weather, light, atmosphere, set_dressing, location_id, location_look_id, space_id and cast_state), with time, looks and carried props following on from scene to scene; and one space.json per place. Scenes in the same place share one set: write its space.json in the first of them with space_id SPC_<that scene id>, and give the later ones that space_id without writing another. A set holds every character_mark, camera station and target its scenes use (a later scene that reuses it usually brings other characters: give each of them a mark too), and an entity box for each piece of furniture someone sits, lies or works at. Set director_profile_id={profile}. The episode target is {target} seconds. Do not write analysis.json, beats, occurrences or shot files; one call per scene writes the scene's story next.{}",
         scope_rule(scene_ids, "story")
     );
     with_instruction(goal, instruction)
@@ -183,7 +183,7 @@ fn story_scene_goal(instruction: &str, scene_id: &str, seconds: f64, opening: bo
     };
     let turns = (seconds / 25.0).ceil().max(1.0);
     let goal = format!(
-        "Write the story of scene {scene_id} only: its analysis.json, including the director's plan for the scene on the set in space.json (axis, blocking, emotional_arc, size_rhythm), and every beats/<beat_id>/beat.json, with beat ids {scene_id}_B001 upward. If its breakdown.json has no dialogue_occurrences or action_occurrences yet, add them to it; otherwise leave that file alone. Use the registry ids of the story setup. This scene runs about {seconds:.0} seconds of the episode: give it at least {turns} hook or turn beats, one near its start and no stretch over 25 seconds without one, splitting a long stretch into several beats.{opening} Write no other file."
+        "Write the story of scene {scene_id} only: its analysis.json, including the director's plan for the scene on the set in space.json (axis, blocking, emotional_arc, size_rhythm), and every beats/<beat_id>/beat.json, with beat ids {scene_id}_B001 upward. If its breakdown.json has no dialogue_occurrences or action_occurrences yet, add them to it; otherwise leave that file alone. Use the registry ids of the story setup. This scene runs about {seconds:.0} seconds of the episode: give it at least {turns} hook or turn beats, one near its start and no stretch over 25 seconds without one (only those two beat types count; a reveal does not), splitting a long stretch into several beats.{opening} Write no other file."
     );
     with_instruction(goal, instruction)
 }
@@ -224,7 +224,7 @@ fn part_task(part: &Part, opening: bool) -> String {
         ""
     };
     format!(
-        "Scene {}. Screen time per beat, in seconds: {plan}. Keep this part's shot durations summing to about {seconds:.0}s with at most {} shots, each long enough to speak its lines. A hook or turn beat gets its own shot at the start of that beat.{opening}",
+        "Scene {}. Screen time per beat, in seconds: {plan}. Keep this part's shot durations summing to about {seconds:.0}s with at most {} shots, each long enough to speak its lines. A hook or turn beat gets its own shot at the start of that beat. This one reply holds the shots of every beat listed above, through the last one.{opening}",
         part.scene_id,
         (seconds / 2.0).ceil().max(1.0)
     )
