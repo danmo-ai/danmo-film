@@ -31,6 +31,8 @@ pub struct AuthoringOptions {
     /// Let the model think before answering; unset follows
     /// `defaults.blueprint_thinking`.
     pub thinking: Option<bool>,
+    /// Keep the stages a failed run of the same inputs already finished.
+    pub resume: bool,
     pub prepare: PrepareOptions,
 }
 
@@ -46,6 +48,7 @@ impl AuthoringOptions {
                     .collect::<Vec<_>>()
             });
         Self {
+            resume: body.get("resume").and_then(Value::as_bool).unwrap_or(false),
             instruction: body
                 .get("instruction")
                 .and_then(Value::as_str)
@@ -790,10 +793,6 @@ impl Blueprint {
                 if !positions.is_empty() {
                     row["screen_positions"] = json!(positions);
                 }
-                let states = crate::video_prompt::state_language(shot, pipeline, true);
-                if !states.is_empty() {
-                    row["states"] = json!(states);
-                }
                 row.to_string()
             })
             .collect::<Vec<_>>()
@@ -1163,6 +1162,60 @@ fn remove_shots(workspace: &Path, scene_ids: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// How far a run got before it stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Done {
+    Nothing,
+    Story,
+    Intent,
+    Execution,
+}
+
+const CHECKPOINT: &str = "checkpoint.json";
+
+/// Everything the finished stages were written from. A checkpoint made from
+/// anything else must not be continued.
+fn checkpoint_key(prepared: &PreparedPipeline, instruction: &str) -> Value {
+    let field = |key: &str| prepared.pipeline.get(key).cloned().unwrap_or_default();
+    json!({
+        "source_hash": field("source_hash"),
+        "contract_version": field("contract_version"),
+        "target_duration_sec": field("target_duration_sec"),
+        "director_profile_id": prepared.pipeline.pointer("/story_map/director_profile_id"),
+        "story_scene_ids": prepared.story_scene_ids,
+        "changed_scene_ids": prepared.changed_scene_ids,
+        "instruction": instruction,
+    })
+}
+
+fn read_checkpoint(workspace: &Path, key: &Value) -> Done {
+    let Ok(saved) = read_json(&workspace.join(CHECKPOINT)) else {
+        return Done::Nothing;
+    };
+    if saved.get("key") != Some(key) {
+        return Done::Nothing;
+    }
+    match saved.get("done").and_then(Value::as_str) {
+        Some("story") => Done::Story,
+        Some("intent") => Done::Intent,
+        Some("execution") => Done::Execution,
+        _ => Done::Nothing,
+    }
+}
+
+fn write_checkpoint(workspace: &Path, key: &Value, done: Done) -> Result<(), String> {
+    let done = match done {
+        Done::Nothing => "nothing",
+        Done::Story => "story",
+        Done::Intent => "intent",
+        Done::Execution => "execution",
+    };
+    write_json(
+        &workspace.join(CHECKPOINT),
+        &json!({"key": key, "done": done}),
+    )
+}
+
 async fn author_episode(
     episode_id: &str,
     options: &AuthoringOptions,
@@ -1196,14 +1249,23 @@ async fn author_episode(
         .and_then(Value::as_str)
         .unwrap_or("default")
         .to_string();
-    // A reused workspace must not hand a rewritten scene its previous story.
-    for scene_id in &prepared.story_scene_ids {
-        let stale = workspace.join("artifacts/scenes").join(scene_id);
-        if stale.exists() {
-            std::fs::remove_dir_all(&stale).map_err(|error| error.to_string())?;
+    let key = checkpoint_key(&prepared, &options.instruction);
+    let done = if options.resume {
+        read_checkpoint(&workspace, &key)
+    } else {
+        Done::Nothing
+    };
+    if done == Done::Nothing {
+        write_checkpoint(&workspace, &key, done)?;
+        // A reused workspace must not hand a rewritten scene its previous story.
+        for scene_id in &prepared.story_scene_ids {
+            let stale = workspace.join("artifacts/scenes").join(scene_id);
+            if stale.exists() {
+                std::fs::remove_dir_all(&stale).map_err(|error| error.to_string())?;
+            }
         }
+        crate::artifacts::write_workspace(&workspace, &prepared.pipeline)?;
     }
-    crate::artifacts::write_workspace(&workspace, &prepared.pipeline)?;
     story_context::write_workspace_catalog(&workspace, episode_id, &prepared.catalog)?;
 
     if prepared.no_content_changes && options.instruction.is_empty() {
@@ -1250,7 +1312,9 @@ async fn author_episode(
     let mut repairs = Vec::new();
     let mut reviews = serde_json::Map::new();
 
-    if !run.prepared.story_scene_ids.is_empty() || !options.instruction.is_empty() {
+    let story_wanted =
+        !run.prepared.story_scene_ids.is_empty() || !options.instruction.is_empty();
+    if done < Done::Story && story_wanted {
         report_progress(progress, "story_scenes", 0.1);
         run.author_story(&options.instruction).await?;
         if run.close_gate(Stage::Story).await? {
@@ -1284,23 +1348,30 @@ async fn author_episode(
         ));
     }
 
-    report_progress(progress, "direction_scenes", 0.46);
-    run.author_intent().await?;
-    let reviewed = film_settings::blueprint_flag_or("blueprint_intent_review", true)
-        && run.review_intent().await?;
-    if run.close_gate(Stage::Intent).await? || reviewed {
-        repairs.push("direction_intent");
+    if done < Done::Intent {
+        write_checkpoint(&run.workspace, &key, Done::Story)?;
+        report_progress(progress, "direction_scenes", 0.46);
+        run.author_intent().await?;
+        let reviewed = film_settings::blueprint_flag_or("blueprint_intent_review", true)
+            && run.review_intent().await?;
+        if run.close_gate(Stage::Intent).await? || reviewed {
+            repairs.push("direction_intent");
+        }
+        write_checkpoint(&run.workspace, &key, Done::Intent)?;
     }
 
-    report_progress(progress, "direction_execution", 0.64);
     let targets = run.target_shots(&run.load()?);
     if targets.is_empty() {
         return Err("direction produced no shots".into());
     }
-    run.write_execution(&direction_execution_goal_scoped(&run.profile), &targets)
-        .await?;
-    if run.close_gate(Stage::Execution).await? {
-        repairs.push("direction_execution");
+    if done < Done::Execution {
+        report_progress(progress, "direction_execution", 0.64);
+        run.write_execution(&direction_execution_goal_scoped(&run.profile), &targets)
+            .await?;
+        if run.close_gate(Stage::Execution).await? {
+            repairs.push("direction_execution");
+        }
+        write_checkpoint(&run.workspace, &key, Done::Execution)?;
     }
 
     if review {
@@ -1370,6 +1441,7 @@ async fn author_episode(
                 .unwrap_or(0)
         ));
     }
+    let _ = std::fs::remove_file(run.workspace.join(CHECKPOINT));
     Ok(json!({"repair_turns": repairs, "reviews": reviews}))
 }
 
@@ -1475,7 +1547,10 @@ fn direction_gate_blockers(
     let mut pipeline = crate::artifacts::load_workspace(workspace)?;
     apply_source_lock(&mut pipeline, source_lock);
     if !execution {
-        crate::settle::settle(&mut pipeline, script);
+        let dropped = crate::settle::settle(&mut pipeline, script);
+        if !dropped.is_empty() {
+            tracing::warn!(?dropped, "shot intent named unregistered props; ids removed");
+        }
     }
     compile_spatial(&mut pipeline)?;
     crate::artifacts::write_workspace(workspace, &pipeline)?;
@@ -1763,6 +1838,19 @@ pub fn store_script(episode_id: &str, script: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_checkpoint_resumes_only_the_inputs_it_was_written_from() {
+        let dir = std::env::temp_dir().join(format!("checkpoint-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = json!({"source_hash": "a", "instruction": ""});
+        assert_eq!(read_checkpoint(&dir, &key), Done::Nothing);
+        write_checkpoint(&dir, &key, Done::Intent).unwrap();
+        assert_eq!(read_checkpoint(&dir, &key), Done::Intent);
+        let edited = json!({"source_hash": "b", "instruction": ""});
+        assert_eq!(read_checkpoint(&dir, &edited), Done::Nothing);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn review_findings_become_repair_lines_for_shots_that_exist() {

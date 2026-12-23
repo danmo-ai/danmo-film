@@ -1565,6 +1565,10 @@ pub async fn retry_job(
             .unwrap_or("");
         return start_previz_job(&state, episode_id, text("group_id"), output_size).map(Json);
     }
+    let mut request = request;
+    if let Some(object) = request.as_object_mut() {
+        object.insert("resume".into(), json!(true));
+    }
     let started = start_authoring_job(&state, episode_id, &request, true).await?;
     Ok(started.1)
 }
