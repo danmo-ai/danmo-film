@@ -24,7 +24,7 @@ pub const EXECUTION_FIELDS: &[&str] = &[
 
 const FILES_REPLY: &str = "Reply with one JSON object and nothing else: {\"files\":[{\"path\":\"…\",\"content\":{…}}],\"delete\":[\"path\"]}. `path` is a template path with its placeholders filled. A file that already exists is patched: send only what changes; nested objects merge, arrays are replaced whole, and null removes a field. In space.json alone, `entities` and `anchors` are merged by their id, so send just the rows you add or change. `delete` is optional. Line numbers, durations, lens, ratios and coordinates are JSON numbers, not strings. Write compact JSON without indentation.";
 const FINDINGS_REPLY: &str = "Reply with one JSON object and nothing else: {\"findings\":[{\"shot_id\":\"…\",\"problem\":\"…\",\"fix\":\"…\"}]}. An empty list means the shots are sound. Write compact JSON without indentation.";
-const SHOTS_REPLY: &str = "Reply with one JSON object and nothing else: {\"shots\":[{\"shot_id\":\"…\",\"start_visual\":\"…\",\"end_visual\":\"…\",\"video_prompt\":\"…\",\"audio_prompt\":\"…\",\"negative_prompt\":\"…\",\"composition\":\"…\",\"performance\":[{\"character_id\":\"…\",\"action\":\"…\",\"emotion\":\"…\",\"subtext\":\"…\"}]}]}. Include only the shots you were asked for. Write compact JSON without indentation.";
+const SHOTS_REPLY: &str = "Reply with one JSON object and nothing else: {\"shots\":[{\"shot_id\":\"…\",\"prop_ids\":[\"…\"],\"start_visual\":\"…\",\"end_visual\":\"…\",\"video_prompt\":\"…\",\"audio_prompt\":\"…\",\"negative_prompt\":\"…\",\"composition\":\"…\",\"performance\":[{\"character_id\":\"…\",\"action\":\"…\",\"emotion\":\"…\",\"subtext\":\"…\"}]}]}. Include only the shots you were asked for. Write compact JSON without indentation.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -525,6 +525,13 @@ pub fn apply_shots(pipeline: &mut Value, reply: &Value, ids: &[String]) -> usize
         .filter(|(id, _)| ids.iter().any(|item| item == id))
         .collect::<std::collections::BTreeMap<_, _>>();
     let names = shot_prose::Names::from_pipeline(pipeline);
+    let registered = pipeline
+        .pointer("/entity_registry/props")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some(row.get("prop_id")?.as_str()?.to_string()))
+        .collect::<std::collections::BTreeSet<_>>();
     let mut patched = 0;
     for shot in pipeline
         .get_mut("shot_list")
@@ -544,10 +551,48 @@ pub fn apply_shots(pipeline: &mut Value, reply: &Value, ids: &[String]) -> usize
                 shot[*field] = value.clone();
             }
         }
+        add_props(shot, patch, &registered);
         shot_prose::clean(shot, &names);
         patched += 1;
     }
     patched
+}
+
+/// A call that writes a shot's text may name a registered prop its structure
+/// left out, so the prop keeps its reference image. It cannot remove one.
+fn add_props(shot: &mut Value, patch: &Value, registered: &std::collections::BTreeSet<String>) {
+    let mut listed = shot["prop_ids"].as_array().cloned().unwrap_or_default();
+    let before = listed.len();
+    for id in patch["prop_ids"].as_array().into_iter().flatten() {
+        if id.as_str().is_some_and(|id| registered.contains(id)) && !listed.contains(id) {
+            listed.push(id.clone());
+        }
+    }
+    if listed.len() > before {
+        shot["prop_ids"] = Value::Array(listed);
+    }
+}
+
+/// Shots a repair adds are named by the model; an id without its scene would
+/// collide with the same id in another scene.
+pub fn scope_shot_ids(reply: &mut Value, scene_id: &str) {
+    let prefix = format!("{scene_id}_");
+    let files = reply.get_mut("files").and_then(Value::as_array_mut);
+    for file in files.into_iter().flatten() {
+        let path = file.get("path").and_then(Value::as_str).unwrap_or("");
+        let parts = path.trim().split('/').collect::<Vec<_>>();
+        let [head @ .., "shots", old, "shot.json"] = parts.as_slice() else {
+            continue;
+        };
+        if old.starts_with(&prefix) {
+            continue;
+        }
+        let path = format!("{}/shots/{prefix}{old}/shot.json", head.join("/"));
+        file["path"] = json!(path);
+        if let Some(content) = file.get_mut("content").and_then(Value::as_object_mut) {
+            content.remove("shot_id");
+        }
+    }
 }
 
 /// The listed fields of an object, skipping the ones it lacks.
@@ -614,6 +659,26 @@ impl Caller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_call_adds_registered_props_and_removes_none() {
+        let mut pipeline = json!({
+            "entity_registry": {"props": [{"prop_id": "PRP_CUP"}, {"prop_id": "PRP_KEY"}]},
+            "shot_list": [{"shot_id": "S1_SH01", "prop_ids": ["PRP_KEY"]}]
+        });
+        let reply = json!({"shots": [{"shot_id": "S1_SH01", "prop_ids": ["PRP_CUP", "PRP_GHOST"]}]});
+        apply_shots(&mut pipeline, &reply, &["S1_SH01".to_string()]);
+        assert_eq!(pipeline["shot_list"][0]["prop_ids"], json!(["PRP_KEY", "PRP_CUP"]));
+    }
+
+    #[test]
+    fn a_repair_shot_id_carries_its_scene() {
+        let path = |id: &str| format!("artifacts/scenes/S4/beats/S4_B001/shots/{id}/shot.json");
+        let mut reply = json!({"files": [{"path": path("SH001")}, {"path": path("S4_SH02")}]});
+        scope_shot_ids(&mut reply, "S4");
+        assert_eq!(reply["files"][0]["path"], path("S4_SH001"));
+        assert_eq!(reply["files"][1]["path"], path("S4_SH02"));
+    }
 
     #[test]
     fn shot_ids_follow_script_lines_not_writing_order() {

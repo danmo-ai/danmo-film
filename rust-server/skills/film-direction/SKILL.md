@@ -58,7 +58,7 @@ Do not report what the script leaves open, props that carry no story, or a frami
 
 ## Execution
 
-- Shot ids, coverage, dialogue, cast/props, shot size, camera angle/move, duration, spatial intent and transitions are locked. You write only the execution fields.
+- Shot ids, coverage, dialogue, cast, shot size, camera angle/move, duration, spatial intent and transitions are locked. You write the execution fields, and `prop_ids` for any registry prop your text shows or someone handles that the shot does not list yet. You cannot remove one.
 - `video_prompt` carries only what happens after `start_visual`: action, performance, sound-bearing moments and camera change. Do not restate the setting, positions or appearance already in `start_visual`.
 - Light, weather, sound and dressing come from the scene's state sheet in the story brief; do not invent others. Wardrobe follows the bound look.
 - The shot's own text is the only place the video model learns posture and what is in someone's hands: write them in `start_visual` where they show, and write a pick-up, put-down, sit or rise in `video_prompt`. Take hands from the script up to this shot's lines: something put down or handed over stays there until the script picks it up again.

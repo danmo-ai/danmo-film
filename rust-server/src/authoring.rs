@@ -702,6 +702,7 @@ impl Blueprint {
                 }
             };
             stage_calls::drop_execution_fields(&mut reply);
+            stage_calls::scope_shot_ids(&mut reply, scene_id);
             let pacing = lines.iter().any(|line| line.contains("hook/turn"));
             if pacing {
                 stage_calls::keep_beat_type_only(&mut reply);
