@@ -69,11 +69,14 @@ const BREAKDOWN_KEYS: &[&str] = &[
     "source_end_line",
     "story_time",
     "weather",
+    "light",
+    "atmosphere",
     "set_dressing",
     "location_id",
     "location_look_id",
     "space_id",
     "cast_present",
+    "cast_state",
     "dialogue_occurrences",
     "action_occurrences",
 ];
@@ -616,6 +619,7 @@ fn assemble_into(root: &Path, entity_root: &Path, pipeline: &mut Value) -> Resul
             }
         }
         inject_locked_scene_fields(&mut scenes, obj.get("scene_index"));
+        list_cast_present(&mut scenes);
         obj.insert("scene_artifacts".into(), Value::Object(scenes));
     }
 
@@ -1796,6 +1800,7 @@ fn space_document(space: &Value) -> Value {
                     "shape",
                     "position",
                     "dimensions",
+                    "support",
                 ],
             ))
             .collect::<Vec<_>>());
@@ -1817,6 +1822,27 @@ fn space_document(space: &Value) -> Value {
             .collect::<Vec<_>>());
     }
     doc
+}
+
+/// `cast_state` names everyone in the scene, so `cast_present` follows it.
+fn list_cast_present(scenes: &mut Map<String, Value>) {
+    for scene in scenes.values_mut() {
+        let Some(breakdown) = scene.get_mut("breakdown").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let ids = breakdown
+            .get("cast_state")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row.get("character_id")?.as_str())
+            .filter(|id| !id.is_empty())
+            .map(|id| json!(id))
+            .collect::<Vec<_>>();
+        if !ids.is_empty() {
+            breakdown.insert("cast_present".into(), Value::Array(ids));
+        }
+    }
 }
 
 fn shot_document(
@@ -2677,7 +2703,8 @@ mod tests {
         fs::create_dir_all(root.join("entities/characters")).expect("entities");
         write_json(
             &root.join("artifacts/scenes/S001/breakdown.json"),
-            &json!({"story_time": "夜", "location_id": "loc_1"}),
+            &json!({"story_time": "夜", "location_id": "loc_1",
+                "cast_state": [{"character_id": "chr_lin", "look_id": "clk_1", "hand_props": []}]}),
         )
         .expect("breakdown");
         write_json(
@@ -2709,6 +2736,7 @@ mod tests {
         let breakdown = &assembled["scene_artifacts"]["S001"]["breakdown"];
         assert_eq!(breakdown["scene_id"], "S001");
         assert_eq!(breakdown["heading"], "内景 房间 夜");
+        assert_eq!(breakdown["cast_present"], json!(["chr_lin"]));
         assert_eq!(breakdown["source_start_line"], 1);
         assert_eq!(
             assembled["scene_artifacts"]["S001"]["analysis"]["scene_id"],

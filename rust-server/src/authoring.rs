@@ -169,7 +169,7 @@ pub(crate) fn story_goal_scoped(
     profile: &str,
 ) -> String {
     let goal = format!(
-        "Set up the shared story of this episode in one reply: artifacts/story.json; every character, look, location, location look and prop file; for every writable scene a breakdown.json holding only story_time, weather, set_dressing, location_id, location_look_id, space_id and cast_present; and one space.json per place. Scenes in the same place share one set: write its space.json in the first of them with space_id SPC_<that scene id>, and give the later ones that space_id without writing another. A set holds every character_mark, camera station and target its scenes use, and an entity box for each piece of furniture someone sits, lies or works at. Set director_profile_id={profile}. The episode target is {target} seconds. Do not write analysis.json, beats, occurrences or shot files; one call per scene writes the scene's story next.{}",
+        "Set up the shared story of this episode in one reply: artifacts/story.json; every character, look, location, location look and prop file; for every writable scene a breakdown.json holding only its state sheet (story_time, weather, light, atmosphere, set_dressing, location_id, location_look_id, space_id and cast_state), with time, looks and carried props following on from scene to scene; and one space.json per place. Scenes in the same place share one set: write its space.json in the first of them with space_id SPC_<that scene id>, and give the later ones that space_id without writing another. A set holds every character_mark, camera station and target its scenes use, and an entity box for each piece of furniture someone sits, lies or works at. Set director_profile_id={profile}. The episode target is {target} seconds. Do not write analysis.json, beats, occurrences or shot files; one call per scene writes the scene's story next.{}",
         scope_rule(scene_ids, "story")
     );
     with_instruction(goal, instruction)
@@ -416,7 +416,7 @@ impl Blueprint {
             .cloned()
             .unwrap_or_default();
         let shared = format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             self.script_block(),
             block("Scene index (locked)", scene_index),
             block("Catalog", &self.prepared.catalog),
@@ -425,7 +425,8 @@ impl Blueprint {
                 stage_calls::files_listing(&self.workspace, |path| {
                     path == "artifacts/story.json" || path.starts_with("entities/")
                 })
-            )
+            ),
+            block("Scene state sheets", self.state_sheets(all.iter()))
         );
         let users = scenes
             .iter()
@@ -488,6 +489,30 @@ impl Blueprint {
             });
         }
         Ok(brief)
+    }
+
+    /// Every scene's time, light, looks and carried props, so a scene written
+    /// on its own still follows on from its neighbours.
+    fn state_sheets<'a>(&self, scene_ids: impl Iterator<Item = &'a String>) -> Value {
+        const KEYS: [&str; 8] = [
+            "scene_id",
+            "story_time",
+            "weather",
+            "light",
+            "atmosphere",
+            "set_dressing",
+            "location_id",
+            "cast_state",
+        ];
+        scene_ids
+            .filter_map(|id| {
+                let path = format!("artifacts/scenes/{id}/breakdown.json");
+                let sheet = read_json(&self.workspace.join(path)).ok()?;
+                let mut row = sheet.as_object()?.clone();
+                row.retain(|key, _| KEYS.contains(&key.as_str()));
+                Some(Value::Object(row))
+            })
+            .collect()
     }
 
     /// The file holding the set a scene is shot on; scenes may share one.
@@ -715,6 +740,10 @@ impl Blueprint {
                 let positions = crate::video_prompt::blocking_language(shot, pipeline, true);
                 if !positions.is_empty() {
                     row["screen_positions"] = json!(positions);
+                }
+                let states = crate::video_prompt::state_language(shot, pipeline, true);
+                if !states.is_empty() {
+                    row["states"] = json!(states);
                 }
                 row.to_string()
             })
@@ -1609,7 +1638,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("temp workspace");
         let workspace = temp.path();
         let mut pipeline = json!({
-            "schema_version":"t1", "contract_version":"t1:spatial-v1",
+            "schema_version":"t1", "contract_version":"t1:spatial-v2",
             "script_id":"script_test", "source_hash":"hash", "target_duration_sec":10,
             "scene_index":[{"scene_id":"S001","source_start_line":1,"source_end_line":1}],
             "scene_artifacts":{"S001":{

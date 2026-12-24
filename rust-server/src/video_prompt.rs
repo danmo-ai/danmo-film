@@ -284,6 +284,7 @@ pub fn compile_still(input: &CompileInput) -> CompiledPrompt {
     push_fact(&mut lines, "构图", text_field(shot, "composition"));
     push_fact(&mut lines, "出场人物", cast_summary(shot, pipe));
     push_fact(&mut lines, "站位", blocking_language(shot, pipe, false));
+    push_fact(&mut lines, "姿态", state_language(shot, pipe, false));
     push_fact(&mut lines, "表演", performance_language(shot, pipe));
     push_fact(&mut lines, "道具", prop_names(shot, pipe));
     push_fact(&mut lines, "画面", picture);
@@ -381,24 +382,32 @@ fn scene_locks(pipe: &Value, workbench: &Value, shots: &[&Value], style: &str) -
             &location_id,
         );
         let look = location.look(&text_field(shot, "location_look_id"));
-        let light = [look.text("base_lighting"), look.text("atmosphere")]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("，");
+        // A look is shared by scenes at different hours, so the scene's own
+        // light wins. Blueprints without one keep it on the look and staging.
+        let light = scene_fact("light");
+        let lit = if light.is_empty() {
+            let key_light = pipe
+                .pointer(&format!("/scene_artifacts/{scene_id}/staging/key_light"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let of_look = [look.text("base_lighting"), look.text("atmosphere")]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("，");
+            [("主光", key_light), ("光线", of_look)]
+        } else {
+            [("光线", light), ("气氛", scene_fact("atmosphere"))]
+        };
+        let [first, second] = lit;
         let parts = [
             ("地点", location.text("name")),
             ("时间", scene_fact("story_time")),
             ("天气", scene_fact("weather")),
-            (
-                "主光",
-                pipe.pointer(&format!("/scene_artifacts/{scene_id}/staging/key_light"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string(),
-            ),
-            ("光线", light),
+            first,
+            second,
             ("环境", look.text("body")),
             ("陈设", scene_fact("set_dressing")),
             ("画风", style.trim().to_string()),
@@ -582,6 +591,7 @@ fn shot_block(
         push_fact(&mut lines, "构图", text_field(shot, "composition"));
         push_fact(&mut lines, "出场人物", cast_summary(shot, pipe));
         push_fact(&mut lines, "站位", blocking_language(shot, pipe, true));
+        push_fact(&mut lines, "姿态", state_language(shot, pipe, true));
         push_fact(&mut lines, "表演", performance_language(shot, pipe));
         push_fact(&mut lines, "衔接", transition_language(shot));
         if let Some(rows) = shot.get("dialogue_lines").and_then(Value::as_array) {
@@ -826,19 +836,95 @@ fn cast_summary(shot: &Value, pipe: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// `hand_props` entries may name the hand as `prp_id:left`.
+fn prop_of(entry: &str) -> &str {
+    entry.split(':').next().unwrap_or(entry)
+}
+
+fn prop_name(pipe: &Value, id: &str) -> String {
+    registry_row(pipe, "props", "prop_id", id)
+        .map(|row| text_field(row, "name"))
+        .unwrap_or_default()
+}
+
 fn prop_names(shot: &Value, pipe: &Value) -> String {
     shot.get("prop_ids")
         .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(Value::as_str)
-                .filter_map(|id| registry_row(pipe, "props", "prop_id", id))
-                .map(|row| text_field(row, "name"))
-                .filter(|name| !name.is_empty())
-                .collect::<Vec<_>>()
-                .join("、")
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|id| prop_name(pipe, id))
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+/// How each character sits or lies and what is in their hands, which the video
+/// model cannot infer from the script lines of one shot.
+pub(crate) fn state_language(shot: &Value, pipe: &Value, moving: bool) -> String {
+    let marks = |end: &str| {
+        shot.pointer(&format!("/spatial/{end}"))
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    };
+    let exit = marks("exit");
+    // `lie` on the bare floor also stands for kneeling or lying face down, which
+    // have no mark posture of their own, so only a bed or seat makes it certain.
+    let posture = |mark: &Value| {
+        let posture = text_field(mark, "posture");
+        if posture == "lie" && text_field(mark, "support_name").is_empty() {
+            String::new()
+        } else {
+            posture
+        }
+    };
+    let held = |mark: &Value| {
+        mark.get("hand_props")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|entry| prop_name(pipe, prop_of(entry)))
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>()
+            .join("和")
+    };
+    marks("entry")
+        .iter()
+        .filter_map(|from| {
+            let id = text_field(from, "character_id");
+            let to = exit
+                .iter()
+                .find(|row| text_field(row, "character_id") == id)
+                .filter(|_| moving)
+                .unwrap_or(from);
+            let mut facts = Vec::new();
+            match (posture(from).as_str(), posture(to).as_str()) {
+                ("sit", "sit") => facts.push("坐着".to_string()),
+                ("lie", "lie") => facts.push("躺着".to_string()),
+                ("sit", "stand") => facts.push("从坐着起身".to_string()),
+                ("lie", "stand") => facts.push("从躺着起身".to_string()),
+                ("lie", "sit") => facts.push("从躺着坐起".to_string()),
+                (_, "sit") => facts.push("坐下".to_string()),
+                (_, "lie") => facts.push("躺下".to_string()),
+                _ => {}
+            }
+            let (before, after) = (held(from), held(to));
+            match (before.is_empty(), after.is_empty()) {
+                _ if before == after && !before.is_empty() => {
+                    facts.push(format!("手里拿着{before}"))
+                }
+                _ if before == after => {}
+                (false, true) => facts.push(format!("开始时手里拿着{before}，随后放下")),
+                (true, false) => facts.push(format!("拿起{after}")),
+                _ => facts.push(format!("手里从{before}换成{after}")),
+            }
+            let name = character_name(pipe, &id);
+            (!name.is_empty() && !facts.is_empty()).then(|| format!("{name}{}", facts.join("，")))
         })
-        .unwrap_or_default()
+        .collect::<Vec<_>>()
+        .join("；")
 }
 
 fn screen_side_label(side: &str) -> &'static str {
@@ -1174,6 +1260,61 @@ mod tests {
         };
         assert_eq!(locks("S001_SH01").len(), 2);
         assert_eq!(locks("S001_SH01"), locks("S001_SH02"));
+    }
+
+    fn prompt_of(pipe: &Value) -> String {
+        compile(&CompileInput {
+            pipe,
+            group: &json!({"state": {"shot_ids": ["S001_SH01"]}}),
+            workbench: &json!({}),
+            dialect: Dialect::Plain,
+            style: "",
+            references: &[],
+            generate_audio: true,
+            portrait: false,
+            first_frame: false,
+        })
+        .prompt
+    }
+
+    #[test]
+    fn the_scene_light_wins_over_the_shared_location_look() {
+        let mut pipe = pipe();
+        pipe["scene_artifacts"]["S001"]["breakdown"]["light"] = json!("上午顶光，明亮");
+        pipe["scene_artifacts"]["S001"]["breakdown"]["atmosphere"] = json!("人声嘈杂");
+        let out = prompt_of(&pipe);
+        assert!(out.contains("光线 上午顶光，明亮"));
+        assert!(out.contains("气氛 人声嘈杂"));
+        for stale in ["冷白顶灯", "压抑安静", "大屏红光从右侧打来"] {
+            assert!(!out.contains(stale), "kept {stale}: {out}");
+        }
+    }
+
+    #[test]
+    fn posture_and_held_props_reach_the_model() {
+        let mut pipe = pipe();
+        pipe["shot_list"][0]["spatial"] = json!({
+            "entry": [{"character_id": "chr_liu", "posture": "sit", "hand_props": ["prp_box:right"]}],
+            "exit": [{"character_id": "chr_liu", "posture": "stand", "hand_props": []}]
+        });
+        let out = prompt_of(&pipe);
+        assert!(
+            out.contains("刘明从坐着起身，开始时手里拿着工具箱，随后放下"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn lying_is_stated_only_on_something_that_holds_the_body() {
+        let mut pipe = pipe();
+        let floor = json!({"character_id": "chr_liu", "posture": "lie", "support_name": ""});
+        pipe["shot_list"][0]["spatial"] = json!({"entry": [floor], "exit": [floor]});
+        let out = prompt_of(&pipe);
+        assert!(!out.contains("躺"), "{out}");
+        let bed = json!({"character_id": "chr_liu", "posture": "lie", "support_name": "床"});
+        pipe["shot_list"][0]["spatial"] = json!({"entry": [bed], "exit": [bed]});
+        let out = prompt_of(&pipe);
+        assert!(out.contains("刘明躺着"), "{out}");
     }
 
     #[test]

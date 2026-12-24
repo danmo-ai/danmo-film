@@ -3,8 +3,6 @@
 
 use serde_json::{json, Value};
 
-/// A supporting surface is a bed or a seat, not a cabinet top or a door.
-const MAX_SUPPORT_HEIGHT: f64 = 1.2;
 const CHAIR_SEAT_HEIGHT: f64 = 0.45;
 
 pub fn posture_of(mark: &Value) -> Result<&'static str, String> {
@@ -109,14 +107,14 @@ fn gaze_point(space: &Value, marks: &[Value], reference: &str) -> Option<[f64; 2
         .map(|row| plane(&row["position"]))
 }
 
+/// The set says what a body can rest on: nothing about a name or a height does.
 fn support_under(space: &Value, position: [f64; 2]) -> Option<&Value> {
     space
         .get("entities")
         .and_then(Value::as_array)?
         .iter()
         .filter(|entity| {
-            entity.get("kind").and_then(Value::as_str) != Some("wall")
-                && top(entity) <= MAX_SUPPORT_HEIGHT
+            entity.get("support").and_then(Value::as_bool) == Some(true)
                 && covers(entity, position)
         })
         .max_by(|left, right| top(left).total_cmp(&top(right)))
@@ -176,7 +174,7 @@ mod tests {
     fn space() -> Value {
         json!({
             "entities": [
-                {"entity_id": "bed", "name": "病床", "kind": "prop", "position": {"x": 0.0, "y": 0.0, "z": 0.0}, "dimensions": {"x": 1.0, "y": 2.0, "z": 0.55}},
+                {"entity_id": "bed", "name": "病床", "kind": "prop", "support": true, "position": {"x": 0.0, "y": 0.0, "z": 0.0}, "dimensions": {"x": 1.0, "y": 2.0, "z": 0.55}},
                 {"entity_id": "door", "kind": "prop", "position": {"x": 3.0, "y": 0.0, "z": 0.0}, "dimensions": {"x": 0.9, "y": 0.1, "z": 2.1}}
             ],
             "anchors": [{"anchor_id": "mark_far", "position": {"x": 0.0, "y": 5.0, "z": 0.0}}]
@@ -205,7 +203,7 @@ mod tests {
 
     #[test]
     fn a_turned_bed_moves_its_footprint_and_long_axis() {
-        let bed = json!({"entity_id": "bed", "position": {"x": 0.0, "y": 0.0, "z": 0.0}, "dimensions": {"x": 1.0, "y": 2.0, "z": 0.55}, "yaw_deg": 90.0});
+        let bed = json!({"entity_id": "bed", "name": "床", "support": true, "position": {"x": 0.0, "y": 0.0, "z": 0.0}, "dimensions": {"x": 1.0, "y": 2.0, "z": 0.55}, "yaw_deg": 90.0});
         assert!(covers(&bed, [0.9, 0.0]));
         assert!(!covers(&bed, [0.0, 0.9]));
         let space = json!({"entities": [bed]});
@@ -221,6 +219,23 @@ mod tests {
         .unwrap();
         assert_eq!(compiled["support_z"], 0.55);
         assert!(compiled["heading"]["x"].as_f64().unwrap().abs() > 0.99);
+    }
+
+    #[test]
+    fn only_what_the_set_marks_as_support_holds_the_body() {
+        let engine = json!({"entities": [{"entity_id": "engine", "name": "柴油机", "kind": "prop", "position": {"x": 0.0, "y": 0.0, "z": 0.0}, "dimensions": {"x": 2.5, "y": 1.5, "z": 1.2}}]});
+        let mut compiled = json!({"position": {"x": 0.0, "y": 0.0, "z": 0.0}});
+        let camera = json!({"x": 0.0, "y": -4.0, "z": 1.5});
+        pose_mark(
+            &mut compiled,
+            &json!({"posture": "lie"}),
+            &engine,
+            &[],
+            &camera,
+        )
+        .unwrap();
+        assert_eq!(compiled["support_name"], "");
+        assert_eq!(compiled["support_z"], 0.0);
     }
 
     #[test]

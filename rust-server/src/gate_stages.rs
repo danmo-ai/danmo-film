@@ -418,6 +418,12 @@ pub fn compile_spatial(pipeline: &mut Value) -> Result<Value, String> {
             }
         }
     }
+    carry_hand_props(pipeline);
+    let shots = pipeline
+        .get("shot_list")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let table = shots
         .iter()
         .map(|shot| {
@@ -448,6 +454,108 @@ pub fn fill_compiled_spatial(pipeline: &mut Value) {
         }
         if let Err(error) = compile_shot(shot, &spaces) {
             shot["spatial_compile_error"] = serde_json::json!(error);
+        }
+    }
+    carry_hand_props(pipeline);
+}
+
+/// What each character holds runs on from shot to shot. A mark that names
+/// `hand_props` changes it; one that does not keeps what the scene's
+/// `cast_state` or the previous shot left in their hands. The result lands in
+/// the compiled geometry, so the authored marks stay as written, and a held
+/// prop joins the shot's `prop_ids` because it is in the picture.
+fn carry_hand_props(pipeline: &mut Value) {
+    let scenes = pipeline.get("scene_artifacts").cloned().unwrap_or_default();
+    let Some(shots) = pipeline.get_mut("shot_list").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut held = std::collections::BTreeMap::<(String, String), Value>::new();
+    for shot in shots {
+        let mut in_hand = Vec::new();
+        let scene_id = shot
+            .get("scene_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let intent = shot.get("spatial_intent").cloned().unwrap_or_default();
+        let opening = |character_id: &str| {
+            scenes
+                .pointer(&format!("/{scene_id}/breakdown/cast_state"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|row| row.get("character_id").and_then(Value::as_str) == Some(character_id))
+                .and_then(|row| row.get("hand_props"))
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!([]))
+        };
+        for (end, field, subject_key) in [
+            ("entry", "entry_marks", "hand_props"),
+            ("exit", "exit_marks", "exit_hand_props"),
+        ] {
+            let Some(marks) = shot
+                .pointer_mut(&format!("/spatial/{end}"))
+                .and_then(Value::as_array_mut)
+            else {
+                continue;
+            };
+            let mut carried = Vec::new();
+            for mark in marks {
+                let id = mark
+                    .get("character_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                // Without exit marks the exit is a copy of the entry, so only
+                // what was written at this end counts as a change.
+                let written = intent
+                    .get(field)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .find(|row| row.get("character_id").and_then(Value::as_str) == Some(&id))
+                    .and_then(|row| row.get("hand_props"))
+                    .cloned();
+                let now = held
+                    .entry((scene_id.clone(), id.clone()))
+                    .or_insert_with(|| opening(&id));
+                if let Some(written) = written {
+                    *now = written;
+                }
+                mark["hand_props"] = now.clone();
+                let entries = now.as_array().into_iter().flatten();
+                in_hand.extend(
+                    entries
+                        .filter_map(Value::as_str)
+                        .map(|entry| entry.split(':').next().unwrap_or(entry).to_string()),
+                );
+                carried.push((id, now.clone()));
+            }
+            let subjects = shot
+                .pointer_mut("/blocking/subjects")
+                .and_then(Value::as_array_mut);
+            for subject in subjects.into_iter().flatten() {
+                let id = subject.get("character_id").and_then(Value::as_str);
+                if let Some((_, props)) = carried.iter().find(|(row, _)| Some(row.as_str()) == id) {
+                    subject[subject_key] = props.clone();
+                }
+            }
+        }
+        if !in_hand.is_empty() {
+            let Some(shot) = shot.as_object_mut() else {
+                continue;
+            };
+            let listed = shot
+                .entry("prop_ids")
+                .or_insert_with(|| serde_json::json!([]));
+            let Some(listed) = listed.as_array_mut() else {
+                continue;
+            };
+            for id in in_hand {
+                if !listed.iter().any(|row| row.as_str() == Some(id.as_str())) {
+                    listed.push(serde_json::json!(id));
+                }
+            }
         }
     }
 }
@@ -1449,7 +1557,7 @@ fn check_shot_cast_and_presence(
                 }
                 if let Some(props) = mark.get("hand_props").and_then(Value::as_array) {
                     for prop in props.iter().filter_map(Value::as_str) {
-                        if !prop_ids.contains(&prop) {
+                        if !prop_ids.contains(&prop.split(':').next().unwrap_or(prop)) {
                             findings.push(finding(
                                 &format!("GATE_direction_hand_prop_{index}_{field}_{mark_index}"),
                                 "referential.hand_prop",
@@ -2260,6 +2368,54 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("missing"));
+    }
+
+    #[test]
+    fn hand_props_run_on_from_the_scene_state_until_a_mark_changes_them() {
+        let mark = |props: Value| {
+            let mut mark = json!({"character_id":"chr_a","anchor_id":"mark"});
+            if !props.is_null() {
+                mark["hand_props"] = props;
+            }
+            mark
+        };
+        let shot = |entry: Value, exit: Value| {
+            json!({
+                "shot_id": "S001_SH01", "scene_id": "S001", "shot_size": "medium",
+                "spatial_intent": {
+                    "space_id":"sp_room","camera_station_id":"cam","camera_target_id":"target",
+                    "entry_marks":[mark(entry)], "exit_marks":[mark(exit)]
+                }
+            })
+        };
+        let mut pipeline = json!({
+            "scene_spaces": [{
+                "space_id": "sp_room", "units": "m", "up_axis": "z",
+                "anchors": [
+                    {"anchor_id":"cam","kind":"camera_station","position":{"x":0.0,"y":-6.0,"z":1.5}},
+                    {"anchor_id":"target","kind":"camera_target","position":{"x":0.0,"y":0.0,"z":1.3}},
+                    {"anchor_id":"mark","kind":"character_mark","position":{"x":0.0,"y":0.0,"z":0.0}}
+                ]
+            }],
+            "scene_artifacts": {"S001": {"breakdown": {"cast_state": [
+                {"character_id":"chr_a","look_id":"clk_a","hand_props":["prp_hat"]}
+            ]}}},
+            "shot_list": [
+                shot(Value::Null, Value::Null),
+                shot(Value::Null, json!([])),
+                shot(Value::Null, Value::Null)
+            ]
+        });
+        compile_spatial(&mut pipeline).expect("compile result");
+        let held = |index: usize, key: &str| {
+            pipeline["shot_list"][index]["blocking"]["subjects"][0][key].clone()
+        };
+        assert_eq!(held(0, "hand_props"), json!(["prp_hat"]));
+        assert_eq!(held(1, "hand_props"), json!(["prp_hat"]));
+        assert_eq!(held(1, "exit_hand_props"), json!([]));
+        assert_eq!(held(2, "hand_props"), json!([]));
+        assert_eq!(pipeline["shot_list"][0]["prop_ids"], json!(["prp_hat"]));
+        assert!(pipeline["shot_list"][2].get("prop_ids").is_none());
     }
 
     #[test]
