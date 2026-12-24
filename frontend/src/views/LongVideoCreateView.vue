@@ -5139,8 +5139,11 @@ function applyServerEpisode(
     defaultLongVideoEpisode(detail.state),
     uiLocale.value.startsWith('zh') ? 'zh' : 'en',
   );
+  // The server copy carries no open tab, so reloading the open episode keeps the current one.
+  const openTab = episode.value?.episode_id === detail.id ? episode.value.editor_tab : undefined;
   setEpisodeWithChapterSync({
     ...base,
+    editor_tab: openTab ?? base.editor_tab,
     episode_id: detail.id,
     title: detail.title || detail.state.title,
     series_id: detail.state.series_id,
