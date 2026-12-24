@@ -316,6 +316,7 @@ fn still_request(sources: &Sources, workbench: &Value, style: &str, size: &str) 
         generate_audio: false,
         portrait: is_portrait(size),
         first_frame: false,
+        guide_video: false,
     });
     StillRequest {
         prompt: compiled.prompt,
@@ -639,7 +640,11 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         }
     };
 
-    let guide = state_text(input.group, "guide_video_asset_ref").map(str::to_string);
+    let bound = state_text(input.group, "guide_video_asset_ref").map(str::to_string);
+    if bound.is_some() && !cap.reference_video {
+        warnings.push("该模型不接收参考视频，白模视频未发送".into());
+    }
+    let guide = bound.filter(|_| cap.reference_video);
     let tail_video = state_text(input.group, "continuation_video_asset_ref");
     let tail_frame = state_text(input.group, "continuation_frame_asset_ref");
     let depends_on = state_text(input.group, "depends_on_group_id");
@@ -715,6 +720,25 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
     if let Some(still) = still.filter(|_| keeps_references && still_approved) {
         push_reference(&mut refs.images, still.to_string(), RefKind::Still, "", "");
     }
+    let blockouts = input
+        .group
+        .pointer("/state/guide_stills")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if guide.is_none() && !blockouts.is_empty() {
+        if first_frame.is_some() {
+            warnings.push("以首帧生成时不发送白模静帧".into());
+        } else if !cap.reference_image {
+            warnings.push("该模型不接收参考图，白模静帧未发送".into());
+        } else {
+            for row in blockouts {
+                let asset = row["asset_ref"].as_str().unwrap_or("");
+                let label = blockout_label(input.pipe, input.group, row);
+                push_reference(&mut refs.images, asset.to_string(), RefKind::Blockout, "", &label);
+            }
+        }
+    }
     if !refs.missing_cast.is_empty() {
         blockers.push(format!(
             "出场角色缺少参考图：{}",
@@ -739,6 +763,7 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
             .map(|row| match row.kind {
                 RefKind::Scene => format!("场景“{}”", row.label),
                 RefKind::Prop => format!("道具“{}”", row.label),
+                RefKind::Blockout => "白模静帧".to_string(),
                 _ => "补充参考图".to_string(),
             })
             .collect::<Vec<_>>();
@@ -796,6 +821,7 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         generate_audio,
         portrait: is_portrait(input.output_size),
         first_frame: first_frame.is_some(),
+        guide_video: guide.is_some() && !extends_video,
     });
     if compiled.prompt.is_empty() {
         blockers.push("镜头组没有可用的提示词".into());
@@ -842,6 +868,41 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         attempts,
         max_attempts: input.max_attempts,
         still_stale,
+    }
+}
+
+/// Which shots a white-model frame covers and which gray figure is whom.
+fn blockout_label(pipe: &Value, group: &Value, row: &Value) -> String {
+    let numbers = row["shots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .map(|number| number as usize)
+        .collect::<Vec<_>>();
+    let shots = group_shots(pipe, group);
+    let figures = numbers
+        .first()
+        .and_then(|number| shots.get(number.checked_sub(1)?))
+        .map(|shot| crate::previz_prompt::cast_shades(pipe, &shot["spatial"]))
+        .unwrap_or_default()
+        .iter()
+        .map(|cast| {
+            let id = cast["character_id"].as_str().unwrap_or("");
+            let name = video_prompt::character_name(pipe, id);
+            format!("{}人偶是{name}", cast["label"].as_str().unwrap_or(""))
+        })
+        .collect::<Vec<_>>()
+        .join("，");
+    let which = numbers
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join("、");
+    if figures.is_empty() {
+        format!("镜头 {which} ")
+    } else {
+        format!("镜头 {which}（{figures}）")
     }
 }
 
@@ -1040,6 +1101,22 @@ mod tests {
             relayed.request.first_frame_image.as_deref(),
             Some("fas_tail")
         );
+    }
+
+    #[test]
+    fn a_white_model_goes_out_in_the_form_the_model_can_read() {
+        let state = json!({"guide_video_asset_ref": "fas_guide",
+            "guide_stills": [{"asset_ref": "fas_block", "shots": [1]}]});
+        let video = plan_from(&pipe("fas_cast", ""), "volcengine_video", "doubao-seedance-2-0", "720x1280", &state);
+        assert_eq!(video.request.reference_video_url.as_deref(), Some("fas_guide"));
+        assert!(video.request.prompt.contains("灰模预演"));
+        assert!(!video.request.reference_image_urls.contains(&"fas_block".to_string()));
+
+        let stills = json!({"guide_stills": state["guide_stills"]});
+        let still = plan_from(&pipe("fas_cast", ""), "volcengine_video", "doubao-seedance-2-0", "720x1280", &stills);
+        assert!(still.request.reference_video_url.is_none());
+        assert!(still.request.reference_image_urls.contains(&"fas_block".to_string()));
+        assert!(still.request.prompt.contains("镜头 1 的灰模站位图"), "{}", still.request.prompt);
     }
 
     #[test]

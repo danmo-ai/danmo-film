@@ -395,6 +395,7 @@ fn invalidate_downstream(episode_id: &str, reason: &str) -> Result<(), String> {
         if let Some(state) = group.get_mut("state").and_then(Value::as_object_mut) {
             state.insert("superseded_reason".into(), json!(reason));
             state.remove("guide_video_asset_ref");
+            state.remove("guide_stills");
             state.remove("guide_video_duration_sec");
             state.remove("guide_video_source_hash");
             state.remove("guide_source_hash");

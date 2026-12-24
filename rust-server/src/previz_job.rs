@@ -6,7 +6,9 @@ use crate::{
     assets,
     jobs::JobStore,
     library::{find_episode, write_json},
-    media_runtime::{bind_guide, compile_groups, set_guide_warnings},
+    media_runtime::{
+        bind_guide, compile_groups, set_guide_stills, set_guide_warnings, unbind_guide,
+    },
     previz_handoff::{live_group, prepare_group},
     previz_render::{render_group, validate_clip},
     production::production_snapshot,
@@ -75,9 +77,11 @@ fn render_and_bind(
     jobs.advance(job_id, "render", 0.1);
     let watcher = (jobs.clone(), job_id.to_string());
     let reported = std::cell::Cell::new(0.0);
+    let still_only = prepared["groups"][0]["previz_tier"] != "video";
     let rendered = render_group(
         &prepared,
         group_id,
+        still_only,
         |share| {
             // Each advance appends to the job log, so report in tenths.
             if share - reported.get() >= 0.1 {
@@ -105,22 +109,40 @@ fn render_and_bind(
                 .unwrap_or(""),
         )
     };
-    validate_clip(&live_packet, group_id)?;
-    write_json(&path("validation"), &rendered)?;
-    let bytes = std::fs::read(path("output_video")).map_err(|error| error.to_string())?;
     let metadata = json!({
         "previz_world_id": live_packet.pointer("/world/world_id").cloned().unwrap_or(json!("")),
         "previz_cut_count": live_packet["groups"][0]["editorial_cut_count"],
         "shot_group_id": group_id,
     });
-    let asset_id = assets::create_from_bytes_with_metadata(
-        "video",
-        "video/mp4",
-        "film-previz",
-        &bytes,
-        metadata,
-    )?;
-    bind_guide(episode_id, group_id, &asset_id)?;
+    let mut stills = Vec::new();
+    for still in rendered["stills"].as_array().into_iter().flatten() {
+        let bytes = std::fs::read(still["path"].as_str().unwrap_or(""))
+            .map_err(|error| format!("白模静帧缺失：{error}"))?;
+        let asset_id = assets::create_from_bytes_with_metadata(
+            "image",
+            "image/png",
+            "film-previz",
+            &bytes,
+            metadata.clone(),
+        )?;
+        stills.push(json!({"asset_ref": asset_id, "shots": still["shots"]}));
+    }
+    if still_only {
+        unbind_guide(episode_id, group_id)?;
+    } else {
+        validate_clip(&live_packet, group_id)?;
+        write_json(&path("validation"), &rendered)?;
+        let bytes = std::fs::read(path("output_video")).map_err(|error| error.to_string())?;
+        let asset_id = assets::create_from_bytes_with_metadata(
+            "video",
+            "video/mp4",
+            "film-previz",
+            &bytes,
+            metadata,
+        )?;
+        bind_guide(episode_id, group_id, &asset_id)?;
+    }
+    set_guide_stills(episode_id, group_id, &Value::Array(stills))?;
     let mut warnings = live_packet["groups"][0]["warnings"]
         .as_array()
         .cloned()

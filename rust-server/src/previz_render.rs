@@ -21,6 +21,7 @@ const TOLERANCE: f64 = 1.0 / 24.0 + 0.01;
 pub fn render_group(
     handoff: &Value,
     group_id: &str,
+    still_only: bool,
     progress: impl Fn(f64),
     cancelled: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<Value, String> {
@@ -63,12 +64,16 @@ pub fn render_group(
         shot_config: &shot_config,
         group_id,
         workdir: &workdir,
+        still_only,
     };
     let segments = group
         .get("segments")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    if still_only {
+        return render_stills(&render, &segments, &workdir, group_id, progress, cancelled);
+    }
     let mut projections = Vec::new();
     if segments.len() > 1 {
         let parts = workdir.join("segments");
@@ -162,28 +167,30 @@ pub fn render_group(
     std::fs::rename(&temp_video, &output_video).map_err(|error| error.to_string())?;
     // start.png and end.png stay; the frame sequence is only encoder input.
     let _ = std::fs::remove_dir_all(&frames_dir);
+    let openings = if segments.len() > 1 {
+        (0..segments.len())
+            .map(|index| {
+                workdir
+                    .join("segments")
+                    .join(index.to_string())
+                    .join("start.png")
+            })
+            .collect()
+    } else {
+        vec![workdir.join("start.png")]
+    };
     let (projection, warnings) = if projections.is_empty() {
         let projection = read_json(&projection_path).unwrap_or(json!({}));
         let warnings = projection.get("warnings").cloned().unwrap_or(json!([]));
         (projection, warnings)
     } else {
-        let warnings = projections
-            .iter()
-            .enumerate()
-            .flat_map(|(index, row)| {
-                row.get("warnings")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(move |text| format!("镜头 {}：{text}", index + 1))
-            })
-            .collect::<Vec<_>>();
+        let warnings = shot_warnings(&projections);
         (json!({ "segments": projections }), json!(warnings))
     };
     Ok(json!({
         "group_id": group_id,
         "output_video": output_video,
+        "stills": camera_setups(&segments, &openings),
         "start_frame": group.get("start_frame").cloned().unwrap_or(json!("")),
         "end_frame": group.get("end_frame").cloned().unwrap_or(json!("")),
         "validation": group.get("validation").cloned().unwrap_or(json!("")),
@@ -199,12 +206,90 @@ pub fn render_group(
     }))
 }
 
+fn shot_warnings(projections: &[Value]) -> Vec<String> {
+    projections
+        .iter()
+        .enumerate()
+        .flat_map(|(index, row)| {
+            row.get("warnings")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(move |text| format!("镜头 {}：{text}", index + 1))
+        })
+        .collect()
+}
+
+/// The opening frame of each different camera setup and the shots it stands for.
+fn camera_setups(segments: &[Value], openings: &[PathBuf]) -> Vec<Value> {
+    let mut seen = Vec::<(Value, Vec<usize>, &PathBuf)>::new();
+    for (index, opening) in openings.iter().enumerate() {
+        let segment = segments.get(index).cloned().unwrap_or_default();
+        let key = json!([
+            segment["spatial"]["camera"]["start"],
+            segment["spatial"]["entry"],
+            segment["shot_size"]
+        ]);
+        match seen.iter_mut().find(|row| row.0 == key && !key[0].is_null()) {
+            Some(row) => row.1.push(index + 1),
+            None => seen.push((key, vec![index + 1], opening)),
+        }
+    }
+    seen.into_iter()
+        .map(|(_, shots, path)| json!({"path": path, "shots": shots}))
+        .collect()
+}
+
+/// One frame per shot and no video, for groups whose people and camera hold still.
+fn render_stills(
+    render: &Render,
+    segments: &[Value],
+    workdir: &Path,
+    group_id: &str,
+    progress: impl Fn(f64),
+    cancelled: Arc<impl Fn() -> bool + Send + Sync + 'static>,
+) -> Result<Value, String> {
+    let mut openings = Vec::new();
+    let mut projections = Vec::new();
+    let count = segments.len().max(1);
+    for index in 0..count {
+        let many = segments.len() > 1;
+        let part = if many {
+            workdir.join("segments").join(index.to_string())
+        } else {
+            workdir.to_path_buf()
+        };
+        std::fs::create_dir_all(part.join("frames")).map_err(|error| error.to_string())?;
+        let _ = std::fs::remove_file(part.join("start.png"));
+        let cancel = cancelled.clone();
+        render
+            .run(&part, many.then_some(index), 1, move || cancel(), |_| {})
+            .map_err(|error| format!("镜头 {}：{error}", index + 1))?;
+        let opening = part.join("start.png");
+        if !opening.is_file() {
+            return Err(format!("{group_id}: 镜头 {} 没有渲出静帧", index + 1));
+        }
+        openings.push(opening);
+        projections.push(read_json(&part.join("projection.json")).unwrap_or(json!({})));
+        progress((index + 1) as f64 / count as f64);
+    }
+    Ok(json!({
+        "group_id": group_id,
+        "stills": camera_setups(segments, &openings),
+        "warnings": shot_warnings(&projections),
+        "projection": { "segments": projections },
+        "blender": render.blender,
+    }))
+}
+
 struct Render<'a> {
     blender: &'a Path,
     script: &'a Path,
     shot_config: &'a Path,
     group_id: &'a str,
     workdir: &'a Path,
+    still_only: bool,
 }
 
 impl Render<'_> {
@@ -226,6 +311,9 @@ impl Render<'_> {
             .arg(self.group_id)
             .args(segment.map(|index| index.to_string()))
             .current_dir(self.workdir);
+        if self.still_only {
+            command.env("PREVIZ_STILL", "1");
+        }
         let log_path = workdir.join("blender.log");
         let mut reason = String::new();
         // Software GL renders a 720x1280 frame in well under a second; this is

@@ -415,6 +415,10 @@ export interface MediaGroupPreview {
   /** Findings from the white-model render that produced the bound guide clip. */
   guide_video_warnings?: string[];
   spatial_control_level?: 'L0' | 'L1' | 'L2' | 'L3';
+  /** How much white model the group is worth. */
+  previz_tier?: 'none' | 'still' | 'video';
+  /** White-model opening frames, one per camera setup. */
+  guide_stills?: { asset_ref: string; shots: number[] }[];
   warnings?: string[];
 }
 

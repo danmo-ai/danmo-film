@@ -45,6 +45,8 @@ pub enum RefKind {
     Frame,
     /// Approved still of the first shot in a group of shots.
     Still,
+    /// White-model frame; the label says which shots and which figure is who.
+    Blockout,
     Scene,
     Character,
     Prop,
@@ -58,8 +60,9 @@ impl RefKind {
             Self::Frame | Self::Still => 0,
             Self::Character => 1,
             Self::Scene => 2,
-            Self::Prop => 3,
-            Self::Extra => 4,
+            Self::Blockout => 3,
+            Self::Prop => 4,
+            Self::Extra => 5,
         }
     }
 
@@ -67,11 +70,12 @@ impl RefKind {
         match self {
             Self::Frame | Self::Still => 0,
             // Make's multi-subject reference LoRA expects the background last.
-            Self::Scene if dialect == Dialect::Make => 5,
+            Self::Scene if dialect == Dialect::Make => 6,
             Self::Scene => 1,
             Self::Character => 2,
             Self::Prop => 3,
-            Self::Extra => 4,
+            Self::Blockout => 4,
+            Self::Extra => 5,
         }
     }
 }
@@ -91,7 +95,11 @@ impl Reference {
         let role = match self.kind {
             RefKind::Scene => "location",
             RefKind::Character => "look",
-            RefKind::Frame | RefKind::Still | RefKind::Prop | RefKind::Extra => "entity",
+            RefKind::Frame
+            | RefKind::Still
+            | RefKind::Blockout
+            | RefKind::Prop
+            | RefKind::Extra => "entity",
         };
         json!({
             "asset_ref": self.asset_id,
@@ -139,6 +147,9 @@ fn reference_lines(refs: &[Reference], dialect: Dialect) -> Vec<String> {
                 RefKind::Still => {
                     format!("{tag}：镜头 1 开场的构图参考，之后的镜头按各自描述取景。")
                 }
+                RefKind::Blockout => format!(
+                    "{tag}：{label}的灰模站位图，只决定机位、人物的左右前后和朝向；灰色人偶和空白场景的外观不采用。"
+                ),
                 RefKind::Scene => format!(
                     "{tag}：场景“{label}”，只决定空间结构、陈设和光线基调，不要照搬图里的人物。"
                 ),
@@ -166,6 +177,8 @@ pub struct CompileInput<'a> {
     pub portrait: bool,
     /// The video starts from a supplied frame instead of reference images.
     pub first_frame: bool,
+    /// A white-model clip of the group goes along as the reference video.
+    pub guide_video: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -197,6 +210,11 @@ pub fn compile(input: &CompileInput) -> CompiledPrompt {
     if input.first_frame {
         sections.push(
             "以给定首帧为起点，人物长相、服装、场景和构图保持一致，只按下面的描述运动。".into(),
+        );
+    }
+    if input.guide_video {
+        sections.push(
+            "参考视频是本组的灰模预演：只按它的机位、人物左右前后、朝向、走位和节奏；灰色人偶和空白场景的外观不采用，外观以参考图和下面的描述为准。".into(),
         );
     }
     sections.push(body);
@@ -1107,6 +1125,7 @@ mod tests {
             generate_audio,
             portrait: false,
             first_frame: false,
+            guide_video: false,
         })
     }
 
@@ -1238,6 +1257,7 @@ mod tests {
             generate_audio: true,
             portrait: false,
             first_frame: false,
+            guide_video: false,
         })
         .prompt
     }
@@ -1285,6 +1305,7 @@ mod tests {
             generate_audio: true,
             portrait: true,
             first_frame: false,
+            guide_video: false,
         })
         .prompt;
         assert!(out.contains("角色锁定：刘明（值班制服）——圆脸；灰色便装夹克；妆容：淡妆"));
@@ -1306,6 +1327,7 @@ mod tests {
             generate_audio: false,
             portrait: false,
             first_frame: false,
+            guide_video: false,
         });
         for expected in [
             "刘明举起案卷",
