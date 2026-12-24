@@ -26,7 +26,6 @@
       </header>
       <nav v-if="!embedded" class="lv-episode-nav" :aria-label="$tt('video.longVideoEditorTabsAria')">
         <LongVideoEditorTabs
-          variant="rail"
           :model-value="editorTab"
           :workflow-stages="longVideoWorkflow.stages"
           :cast-count="effectiveCharacters.length"
@@ -58,8 +57,7 @@
               <strong>{{ episodeDisplayTitle || $tt('video.longVideoEpisodeTab', { n: episode.episode_number || 1 }) }}</strong>
             </div>
             <LongVideoEditorTabs
-              variant="rail"
-              :model-value="editorTab"
+                  :model-value="editorTab"
               :workflow-stages="longVideoWorkflow.stages"
               :cast-count="effectiveCharacters.length"
               :scene-entity-count="effectiveScenes.length"
@@ -3042,11 +3040,8 @@ function storyboardShotsFromResponse(
       performance_plans: s.performance_plans,
       lighting: s.lighting,
       audio_plan: s.audio_plan,
-      audio_mode: s.audio_mode ?? s.audio_plan?.mode ?? s.render_plan?.audio.mode,
-      render_plan: s.render_plan,
-      plan_version: s.plan_version ?? s.render_plan?.plan_version,
-      input_manifest_hash: s.input_manifest_hash ?? s.render_plan?.input_manifest_hash,
-      artifact_version: s.artifact_version,
+      audio_mode: s.audio_mode ?? s.audio_plan?.mode,
+      input_manifest_hash: s.input_manifest_hash,
       continuity_notes: s.continuity_notes?.trim() || undefined,
       duration_sec:
         typeof s.duration_sec === 'number' && s.duration_sec > 0
@@ -4880,8 +4875,8 @@ async function runOmniGroupGeneration(scopeShotIds?: string[], opts?: { retry?: 
         continue;
       }
       if (run.view.status === 'generating' || run.view.status === 'media_ready' || run.view.status === 'accepted') {
-        // A submitted group is already owned by a job (or an adopted legacy
-        // task). Mirror its state instead of double-billing after a reload.
+        // A submitted group is already owned by a job. Mirror its state
+        // instead of double-billing after a reload.
         run.taskId = run.view.group_id;
         run.done = run.view.status === 'media_ready' || run.view.status === 'accepted';
         continue;

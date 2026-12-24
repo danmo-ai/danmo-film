@@ -8,7 +8,7 @@
         <p>{{ $tt('video.novelWorkspaceLead') }}</p>
       </div>
       <div class="novel-workspace__header-tools">
-        <DqButton size="sm" :loading="refreshing" :disabled="busy || Boolean(incompatible)" @click="refresh(true)">{{ $tt('gallery.refresh') }}</DqButton>
+        <DqButton size="sm" :loading="refreshing" :disabled="busy" @click="refresh(true)">{{ $tt('gallery.refresh') }}</DqButton>
         <div class="novel-workspace__progress" :aria-label="$tt('video.filmWorkflowProgress')">
           <strong>{{ completedStageCount }}<span>/5</span></strong>
           <span>{{ copy('工作流就绪', 'Stages ready') }}</span>
@@ -16,7 +16,6 @@
       </div>
     </header>
 
-    <DqAlert v-if="incompatible" type="error" :closable="false" :title="$tt('video.novelLegacyIncompatible')" />
     <DqAlert v-else-if="loadError && !hasWorkspaceData" type="error" :closable="false" :title="$tt('video.longVideoSeriesLoadFailed')">
       <p class="novel-workspace__alert-detail">{{ loadError }}</p>
       <DqButton size="sm" :loading="refreshing" @click="initialize">{{ $tt('video.filmRetry') }}</DqButton>
@@ -24,7 +23,7 @@
     <DqAlert v-else-if="error" type="error" :closable="false" :title="error" role="alert" />
     <DqAlert v-else-if="notice" type="success" closable :title="notice" @close="notice = ''" />
 
-    <div v-if="!incompatible" class="novel-workspace__shell">
+    <div class="novel-workspace__shell">
       <aside class="novel-workspace__rail" :aria-label="$tt('video.filmWorkflowProgress')">
         <div class="novel-workspace__rail-head">
           <span>{{ copy('改编流程', 'Adaptation flow') }}</span>
@@ -235,7 +234,6 @@ const router = useRouter();
 const { locale } = useI18n();
 const seriesId = computed(() => String(route.params.seriesId || ''));
 const seriesTitle = ref('');
-const incompatible = ref(false);
 const refreshing = ref(false);
 const busy = ref(false);
 const loadError = ref('');

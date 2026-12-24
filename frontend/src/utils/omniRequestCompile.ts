@@ -3,9 +3,6 @@
  * ShotGroup is the only video generation unit. The server recompiles and
  * verifies every request from the locked package; this module exists for
  * preview, cost audit and fail-loud client-side validation only.
- *
- * Legacy per-shot slot modes (t2v/i2v/flf/r2v/v2v, first/last-frame chains,
- * animatics, draft double-run models) are removed — no compatibility path.
  */
 
 export type OmniGenerationSemantic = 'omni_multishot' | 'reference_group' | 'audio_driven' | 'keyframed_shot' | 'video_extend';
@@ -296,6 +293,7 @@ export type EdlTrackKind = 'video' | 'dialogue' | 'voiceover' | 'ambience' | 'mu
 
 export interface EdlClip {
   clip_id: string;
+  group_id?: string;
   asset_ref: string;
   take_ref?: string;
   source_in_sec: number;
@@ -307,6 +305,7 @@ export interface EdlClip {
   lineage_refs?: string[];
   fade_in_sec?: number;
   fade_out_sec?: number;
+  muted?: boolean;
 }
 
 export interface EdlCue {

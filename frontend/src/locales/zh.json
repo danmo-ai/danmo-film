@@ -1591,7 +1591,6 @@
     "filmUpdatedAt": "最近编辑 · {time}",
     "filmOpenProject": "继续创作",
     "novelAdaptEntry": "改编小说",
-    "novelLegacyIncompatible": "旧版数据，与 v4 不兼容：请新建剧",
     "novelWorkspaceTitle": "小说改编工作区",
     "novelWorkspaceLead": "导入原著章节 → 0A 原著圣经 → 0B 大纲人工验收 → 0C 候选审校修复 → 锁本写入所选季。未锁候选只产生文本成本，不会触发媒体生成。",
     "novelStepSource": "章节导入",

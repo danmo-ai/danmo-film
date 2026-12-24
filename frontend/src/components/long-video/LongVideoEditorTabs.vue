@@ -1,8 +1,7 @@
 <template>
-  <div class="lv-editor-tabs-shell" :class="{ 'lv-editor-tabs-shell--rail': variant === 'rail' }">
+  <div class="lv-editor-tabs-shell lv-editor-tabs-shell--rail">
     <div
-      class="lv-editor-tabs"
-      :class="[`lv-editor-tabs--${variant}`]"
+      class="lv-editor-tabs lv-editor-tabs--rail"
       role="tablist"
       :aria-label="$tt('video.longVideoEditorTabsAria')"
       @keydown="onKeydown"
@@ -36,27 +35,22 @@ import { useI18n } from 'vue-i18n';
 import type { LongVideoEditorTab } from '@/types';
 import type { LongVideoWorkflowStage } from '@/utils/longVideoWorkflow';
 
-const props = withDefaults(
-  defineProps<{
-    modelValue: LongVideoEditorTab;
-    workflowStages?: LongVideoWorkflowStage[];
-    /** @deprecated The workflow has one rail presentation. */
-    variant?: 'rail';
-    castCount?: number;
-    sceneEntityCount?: number;
-    propCount?: number;
-    shotCount?: number;
-    scriptDone?: boolean;
-    castDone?: boolean;
-    scenesDone?: boolean;
-    propsDone?: boolean;
-    storyboardDone?: boolean;
-    deliveryDone?: boolean;
-    storyboardDisabled?: boolean;
-    storyboardDisabledReason?: string;
-  }>(),
-  { variant: 'rail' },
-);
+const props = defineProps<{
+  modelValue: LongVideoEditorTab;
+  workflowStages?: LongVideoWorkflowStage[];
+  castCount?: number;
+  sceneEntityCount?: number;
+  propCount?: number;
+  shotCount?: number;
+  scriptDone?: boolean;
+  castDone?: boolean;
+  scenesDone?: boolean;
+  propsDone?: boolean;
+  storyboardDone?: boolean;
+  deliveryDone?: boolean;
+  storyboardDisabled?: boolean;
+  storyboardDisabledReason?: string;
+}>();
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: LongVideoEditorTab): void;

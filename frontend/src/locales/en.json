@@ -1590,7 +1590,6 @@
     "filmUpdatedAt": "Edited {time}",
     "filmOpenProject": "Continue",
     "novelAdaptEntry": "Adapt novel",
-    "novelLegacyIncompatible": "Legacy data, incompatible with v4: create a new series",
     "novelWorkspaceTitle": "Novel Adaptation Workspace",
     "novelWorkspaceLead": "Import chapters → 0A source bible → 0B human-approved outline → 0C candidates with audit/repair → lock and write into a season. Unlocked candidates only incur text costs; no media generation.",
     "novelStepSource": "Chapters",

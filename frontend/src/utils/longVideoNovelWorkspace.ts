@@ -61,7 +61,7 @@ export function stateNumber(aggregate: ProductionRecord | null | undefined, key:
   return Number.isFinite(number) && number >= 0 ? number : 0;
 }
 
-/** Server lists are newest-first; timestamps also make synthetic/legacy rows deterministic. */
+/** Newest aggregate by update time, then id. */
 export function latestNovelAggregate(rows: ProductionRecord[]): ProductionRecord | null {
   return [...rows].sort((a, b) => {
     const time = serverDate(b.updated_at).getTime() - serverDate(a.updated_at).getTime();

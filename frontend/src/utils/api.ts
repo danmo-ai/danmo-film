@@ -503,9 +503,8 @@ export function withAccessApiKey(url: string): string {
 }
 
 /**
- * Async handle from a media submit body. Film always returns `job_id`; the
- * provider task id is kept as a fallback for older responses and direct
- * provider calls. Poll/wait through `api.jobs.*` when a job id is present.
+ * Async handle from a media submit body. Film always returns `job_id`;
+ * poll/wait through `api.jobs.*`.
  */
 export function jobIdFromSubmitResponse(res: unknown): string {
   if (res == null || typeof res !== 'object') return '';

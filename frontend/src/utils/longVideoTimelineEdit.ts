@@ -6,24 +6,10 @@ import type {
   EdlTrackKind,
 } from './omniRequestCompile';
 
-/** Editing fields already present in the server EDL but not in its older TS mirror. */
-export type EditableClip = EdlClip & {
-  group_id?: string;
-  muted?: boolean;
-  fade_in_sec?: number;
-  fade_out_sec?: number;
-};
-
+export type EditableClip = EdlClip;
 export type EditableCue = EdlCue;
-
-export type EditableTrack = Omit<EdlTrack, 'clips' | 'cues'> & {
-  clips?: EditableClip[];
-  cues?: EditableCue[];
-};
-
-export type EditableTimeline = Omit<EdlTimeline, 'tracks'> & {
-  tracks: EditableTrack[];
-};
+export type EditableTrack = EdlTrack;
+export type EditableTimeline = EdlTimeline;
 
 export interface ClipTrim {
   source_in_sec?: number;
