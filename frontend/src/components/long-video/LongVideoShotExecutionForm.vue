@@ -111,7 +111,30 @@
       </p>
     </fieldset>
 
-    <fieldset class="lv-shot-edit__seam">
+    <fieldset v-if="staged" class="lv-shot-edit__seam">
+      <legend>{{ zh ? '拍谁、从哪侧' : 'Who and from which side' }}</legend>
+      <div class="lv-shot-edit__cast">
+        <label v-for="person in people" :key="person.id">
+          <input v-model="framed" type="checkbox" :value="person.id" />
+          <span>{{ person.name }}</span>
+        </label>
+      </div>
+      <label>
+        <span>{{ zh ? '从哪侧拍' : 'Side' }}</span>
+        <DqSelect v-model="side" size="sm" :disabled="sideFixed">
+          <DqOption :label="zh ? '正面' : 'Front'" value="front" />
+          <DqOption :label="zh ? '侧面' : 'Profile'" value="profile" />
+          <DqOption :label="zh ? '背后（过肩）' : 'Back (over the shoulder)'" value="back" />
+        </DqSelect>
+      </label>
+      <p class="lv-shot-edit__note">
+        {{ zh
+          ? '本场站位和走位来自场面调度，机位由系统按景别、侧面和运镜计算。全景会带上场内所有人；两人以上同框时固定从轴线一侧拍。'
+          : 'Positions and movement come from the scene staging; the camera is computed from the size, side and move. Wide shots include everyone, and two or more in frame are always filmed from one side of the line.' }}
+      </p>
+    </fieldset>
+
+    <fieldset v-else class="lv-shot-edit__seam">
       <legend>{{ zh ? '空间与机位（SceneSpace 锚点）' : 'Space and camera (SceneSpace anchors)' }}</legend>
       <div class="lv-shot-edit__row">
         <label><span>{{ zh ? '空间 ID' : 'Space id' }}</span><input v-model="spatial.space_id" placeholder="sp_loc_xxx" /></label>
@@ -253,6 +276,26 @@ for (const cast of props.shot.cast_looks ?? []) {
   });
 }
 
+// Derived camera anchors mark a shot whose scene has staging.
+const staged = (props.shot.spatial_intent?.camera_station_id ?? '').startsWith('V_');
+const framed = ref<string[]>([...(props.shot.spatial_intent?.framed ?? [])]);
+const side = ref(props.shot.spatial_intent?.side || 'front');
+const sideFixed = computed(() => framed.value.length > 1 || ['wide', 'extreme_wide'].includes(draft.shot_size));
+const people = ref<{ id: string; name: string }[]>(framed.value.map((id) => ({ id, name: id })));
+
+async function loadPeople() {
+  const pipe = (await api.gen.scriptParseGetPipeline(props.episodeId)).script_pipeline;
+  const staging = pipe?.scene_artifacts?.[props.shot.scene_id ?? '']?.staging;
+  const ids = new Set([
+    ...(staging?.positions ?? []).map((row) => row.character_id),
+    ...(staging?.moves ?? []).map((row) => row.character_id),
+    ...framed.value,
+  ]);
+  const names = new Map((pipe?.entity_registry?.characters ?? []).map((row) => [row.character_id, row.name]));
+  people.value = [...ids].map((id) => ({ id, name: names.get(id) || id }));
+}
+if (staged) void loadPeople().catch((e) => { error.value = e instanceof Error ? e.message : String(e); });
+
 function continuityPayload(): Pick<ShotProductionEditPayload, 'transition_in' | 'spatial_intent'> {
   const transition: ShotTransition = {
     kind: (seam.kind || 'hard_cut') as ShotTransition['kind'],
@@ -261,6 +304,12 @@ function continuityPayload(): Pick<ShotProductionEditPayload, 'transition_in' | 
     handoff: seam.handoff.trim(),
   };
   if (seam.group_merge) transition.group_merge = seam.group_merge as ShotTransition['group_merge'];
+  if (staged) {
+    return {
+      transition_in: transition,
+      spatial_intent: { ...props.shot.spatial_intent!, framed: framed.value, side: side.value },
+    };
+  }
   const { entry_marks, exit_marks } = marksFromDrafts(spatial.subjects);
   const intent: ShotSpatialIntent = {
     space_id: spatial.space_id.trim(),
@@ -317,6 +366,9 @@ async function save() {
 .lv-shot-edit input,
 .lv-shot-edit select,
 .lv-shot-edit textarea { width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--film-radius-sm); background: var(--panel); color: var(--ink); font: inherit; resize: vertical; }
+.lv-shot-edit__cast { display: flex; flex-wrap: wrap; gap: 12px; }
+.lv-shot-edit .lv-shot-edit__cast label { display: flex; align-items: center; gap: 6px; }
+.lv-shot-edit .lv-shot-edit__cast input { width: auto; }
 .lv-shot-edit__note { margin: 0; color: var(--dq-label-tertiary); font-size: var(--film-text-2xs); line-height: 1.6; }
 .lv-shot-edit__error { margin: 0; color: var(--dq-danger); font-size: var(--film-text-xs); }
 .lv-shot-edit__actions { display: flex; justify-content: flex-end; gap: 8px; }

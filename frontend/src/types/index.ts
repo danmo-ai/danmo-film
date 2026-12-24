@@ -637,6 +637,9 @@ export interface CharacterMarkIntent {
   worn_props?: string[];
 }
 export interface ShotSpatialIntent {
+  /** Character ids in frame, and the side the camera takes, in staged scenes. */
+  framed?: string[];
+  side?: string;
   space_id: string;
   camera_station_id: string;
   camera_target_id: string;
@@ -980,6 +983,7 @@ export interface ScriptSceneAnalysis {
 }
 
 export interface ScriptSceneArtifact {
+  staging?: { positions?: { character_id: string }[]; moves?: { character_id: string }[] };
   scene_id: string;
   breakdown?: ScriptSceneBreakdown;
   analysis?: ScriptSceneAnalysis;

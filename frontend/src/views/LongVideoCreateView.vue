@@ -104,6 +104,7 @@
             :beat-regenerating-index="beatRegeneratingIndex"
             :generating-storyboard="isStoryboardGenerating"
             :parse-error="scriptParseError"
+            :failed-run-error="failedRun?.error ?? ''"
             :parse-blocked="scriptParseHardBlocked"
             :parse-blocked-reason="scriptParseHardBlockedReason"
             :script-pipeline="activeScriptPipeline"
@@ -564,7 +565,6 @@ import {
 } from '@/utils/scriptParseError';
 import {
   chapterAnalysisFromPipeline,
-  resumeStageFromPipeline,
   rerunClearsBlueprintApproval,
 } from '@/utils/scriptPipeline';
 import { continuityBridgeForParse } from '@/utils/longVideoTimeline';
@@ -750,6 +750,20 @@ const galleryPickSceneRef = ref<{ si: number; li: number } | null>(null);
 const consistencyWarnings = ref<Record<number, string>>({});
 const consistencyChecking = ref(false);
 const scriptParseError = ref('');
+/** The episode's last blueprint job, kept while it is a failed one. */
+const failedRun = ref<{ id: string; error: string } | null>(null);
+
+async function refreshFailedRun() {
+  const episodeId = episode.value?.episode_id;
+  if (!episodeId) {
+    failedRun.value = null;
+    return;
+  }
+  const { jobs } = await api.jobs.list({ episode_id: episodeId, kind: 'parse', limit: 1 });
+  if (episodeId !== episode.value?.episode_id) return;
+  const last = jobs[0];
+  failedRun.value = last?.status === 'failed' ? { id: last.id, error: last.error ?? '' } : null;
+}
 const scriptParseProgressPhase = ref('');
 const scriptParseProgressMessage = ref('');
 const beatRegeneratingIndex = ref<number | null>(null);
@@ -2447,7 +2461,7 @@ function onScriptTextChange(text: string) {
   longVideoEpisode.patchEpisode({ script_text: text });
 }
 
-type RunConfirmKind = 'parse' | 'expand' | 'resume' | 'rerun' | 'repair';
+type RunConfirmKind = 'parse' | 'expand' | 'rerun' | 'repair';
 
 const runConfirmKind = ref<RunConfirmKind>('parse');
 const runConfirmStage = ref('');
@@ -2465,7 +2479,6 @@ const runConfirmTitle = computed(() => {
   const titles: Record<RunConfirmKind, string> = {
     parse: $tt('video.filmRunParseTitle'),
     expand: $tt('video.filmRunExpandTitle'),
-    resume: $tt('video.filmRunResumeTitle'),
     rerun: $tt('video.filmRunRerunTitle', { stage: runConfirmStage.value }),
     repair: $tt('video.filmRunRepairTitle'),
   };
@@ -2473,7 +2486,7 @@ const runConfirmTitle = computed(() => {
 });
 
 const runConfirmActionLabel = computed(() =>
-  runConfirmKind.value === 'resume' || runConfirmKind.value === 'rerun'
+  runConfirmKind.value === 'rerun'
     ? $tt('video.filmRunRetryAction')
     : $tt('video.filmRunConfirmAction'),
 );
@@ -2483,8 +2496,8 @@ function buildRunPreviewRequest(instruction: string): Record<string, unknown> {
   const kind = runConfirmKind.value;
   const stage = runConfirmStage.value;
   // Fresh blueprint parse/re-parse must not seed from this episode's prior pipeline;
-  // series roster is still injected. Resume / rerun / repair keep existing_pipeline.
-  const keepExisting = kind === 'rerun' || kind === 'resume' || kind === 'repair';
+  // series roster is still injected. Rerun / repair keep existing_pipeline.
+  const keepExisting = kind === 'rerun' || kind === 'repair';
   return {
     script_text: scriptText.value.trim(),
     title: (lv?.chapter_title || '').trim(),
@@ -2583,8 +2596,6 @@ async function onRunConfirm(instruction: string) {
   runConfirmation.close();
   if (kind === 'parse') {
     await runScriptParsePipeline(instruction);
-  } else if (kind === 'resume') {
-    await executeResumePipeline(instruction);
   } else if (kind === 'rerun' && pendingRerunPayload.value) {
     await executeRerunPipelineStage(pendingRerunPayload.value, instruction);
   } else if (kind === 'repair' && pendingRepairPayload.value) {
@@ -2770,9 +2781,11 @@ async function rejectEpisodeBlueprint() {
   openRunConfirmation('parse');
 }
 
-function rerunEpisodeBlueprint() {
+async function rerunEpisodeBlueprint() {
   blueprintReviewItem.value = null;
-  openRunConfirmation('resume');
+  await refreshFailedRun();
+  if (failedRun.value) await onResumePipeline();
+  else openRunConfirmation('parse');
 }
 
 async function onApprovePipelineBlueprint() {
@@ -3227,24 +3240,32 @@ async function runScriptParsePipeline(instruction = '') {
     scriptParseProgressPhase.value = '';
     scriptParseProgressMessage.value = '';
     isChapterAnalyzing.value = false;
+    await refreshFailedRun();
   }
 }
 
+// Retrying the job keeps its request, so the server continues from its checkpoint.
 async function onResumePipeline() {
-  if (pipelineBusy()) return;
-  const pipe = activeScriptPipeline.value;
-  const stage = resumeStageFromPipeline(pipe);
-  if (!pipe || !stage) return;
-  openRunConfirmation('resume', stage);
-}
-
-async function executeResumePipeline(instruction = '') {
-  const pipe = activeScriptPipeline.value;
-  const stage = resumeStageFromPipeline(pipe);
-  if (!pipe || !stage) return;
+  const job = failedRun.value;
+  const episodeId = episode.value?.episode_id;
+  if (pipelineBusy() || !job || !episodeId) return;
   scriptParseError.value = '';
-  // Every run goes through the full blueprint; resume re-enters at the saved checkpoint.
-  await runScriptParsePipeline(instruction);
+  isChapterAnalyzing.value = true;
+  try {
+    const started = (await api.jobs.retry(job.id)) as { job_id?: string };
+    if (started.job_id) await waitForProductionJob(started.job_id);
+    const result = await api.gen.scriptParseGetPipeline(episodeId);
+    await applyPipelineResult(result, { mergeCharacters: true, applyShots: true });
+    toast.success($tt('video.longVideoPipeParseOk'));
+  } catch (error: unknown) {
+    scriptParseError.value = error instanceof Error ? error.message : String(error);
+    toast.error(scriptParseError.value);
+  } finally {
+    scriptParseProgressPhase.value = '';
+    scriptParseProgressMessage.value = '';
+    isChapterAnalyzing.value = false;
+    await refreshFailedRun();
+  }
 }
 
 async function onRerunPipelineStage(payload: { stage: string; sceneId?: string; sceneIds?: string[]; shotId?: string }) {
@@ -4602,6 +4623,12 @@ const omniPreviewForSelection = computed<MediaGroupPreview | null>(() => {
   if (!shotId) return null;
   return omniGroupPreviews.value.find((g) => g.shot_ids.includes(shotId)) ?? null;
 });
+
+watch(
+  () => episode.value?.episode_id,
+  () => void refreshFailedRun().catch(() => { failedRun.value = null; }),
+  { immediate: true },
+);
 
 watch(
   [() => episode.value?.episode_id, blueprintApproved, () => editorTab.value],

@@ -982,9 +982,6 @@ function defaultSpace(scene: LongVideoScene): SceneSpace {
     space_id: `sp_${scene.id}`, location_id: scene.id, name: scene.name, units: 'm', up_axis: 'z', entities: [],
     anchors: [
       { anchor_id: 'ground_origin', name: uiLocale.value === 'zh' ? '地面原点' : 'Ground origin', position: { x: 0, y: 0, z: 0 } },
-      { anchor_id: 'cam_main', name: uiLocale.value === 'zh' ? '主摄影机位' : 'Main camera', position: { x: 0, y: -2, z: 1.6 } },
-      { anchor_id: 'cam_reverse', name: uiLocale.value === 'zh' ? '同轴反打机位' : 'Same-side reverse camera', position: { x: -0.8, y: -1.2, z: 1.55 } },
-      { anchor_id: 'target_main', name: uiLocale.value === 'zh' ? '主拍摄目标' : 'Main target', position: { x: 0, y: 0, z: 1.2 } },
       { anchor_id: 'mark_character_a', name: uiLocale.value === 'zh' ? '人物甲站位' : 'Character A mark', position: { x: -0.5, y: 0, z: 0 } },
       { anchor_id: 'mark_character_b', name: uiLocale.value === 'zh' ? '人物乙站位' : 'Character B mark', position: { x: 0.5, y: 0, z: 0 } },
     ],

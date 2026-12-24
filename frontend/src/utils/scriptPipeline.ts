@@ -54,14 +54,6 @@ export function chapterAnalysisFromPipeline(
   };
 }
 
-/** Next stage to resume after a failed/partial run. */
-export function resumeStageFromPipeline(pipe: ScriptPipeline | null | undefined): string | null {
-  if (!pipe?.workflow) return null;
-  if (pipe.workflow.status !== 'failed' && !pipe.workflow.error) return null;
-  const stage = pipe.workflow.stage || 'story_scenes';
-  return stage;
-}
-
 const STAGE_ORDER: Record<string, number> = {
   source: 0, story_scenes: 1, story_review: 2, story_repair: 3,
   direction_scenes: 4, direction_intent: 4, direction_execution: 5, direction_review: 6, direction_repair: 7, blueprint: 8, completed: 9,
