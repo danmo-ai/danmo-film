@@ -179,6 +179,7 @@ fn handoff_group(
         ));
     }
     let segments = segments(pipe, &shots);
+    let tier = tier(&shots);
     let workdir = previz_dir.join("shots").join(group_id);
     let guide = preview
         .get("guide_video_asset_ref")
@@ -217,6 +218,7 @@ fn handoff_group(
         "cast": named_cast(pipe, &shot["spatial"]),
         "spatial_control_level": preview.get("spatial_control_level").cloned().unwrap_or(json!("L0")),
         "editorial_cut_count": shots.len(),
+        "previz_tier": tier,
         "segments": segments,
         "duration_sec": duration,
         "duration_frames": frames,
@@ -257,6 +259,47 @@ fn segments(pipe: &Value, shots: &[&Value]) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// Below this a change of position is a shift of weight, not a walk.
+const WALK_MIN: f64 = 0.15;
+
+/// How much white model a group is worth: `video` when the camera or someone
+/// moves, `still` when two or more people share a fixed frame, else `none`.
+pub fn tier(shots: &[&Value]) -> &'static str {
+    let mut tier = "none";
+    for shot in shots {
+        let spatial = &shot["spatial"];
+        let moves = matches!(
+            spatial["camera"]["movement"].as_str(),
+            Some("push_in" | "pull_out" | "pan" | "track")
+        );
+        let rows = |key: &str| spatial[key].as_array().map(Vec::as_slice).unwrap_or_default();
+        let at = |row: &Value| {
+            (
+                row["position"]["x"].as_f64().unwrap_or(0.0),
+                row["position"]["y"].as_f64().unwrap_or(0.0),
+            )
+        };
+        let walks = rows("entry").iter().any(|start| {
+            rows("exit")
+                .iter()
+                .filter(|end| end["character_id"] == start["character_id"])
+                .any(|end| (at(end).0 - at(start).0).hypot(at(end).1 - at(start).1) > WALK_MIN)
+        });
+        if moves || walks {
+            return "video";
+        }
+        let cast = rows("entry")
+            .iter()
+            .chain(rows("exit"))
+            .filter_map(|row| row["character_id"].as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        if cast.len() > 1 {
+            tier = "still";
+        }
+    }
+    tier
 }
 
 /// Shades plus the names the renderer uses in its findings.

@@ -502,7 +502,9 @@ def main():
         labels = build_space(space)
 
     spatial = group.get("spatial") or {}
-    frames = int(group.get("duration_frames") or 1)
+    # A still is the opening frame of the shot, before anyone moves.
+    still = os.environ.get("PREVIZ_STILL") == "1"
+    frames = 1 if still else int(group.get("duration_frames") or 1)
     fps = int(packet.get("fps") or 24)
     proxies = place_cast(spatial, group.get("cast") or [], frames)
 

@@ -269,7 +269,10 @@ fn shot_lines(pipe: &Value, space: &Value, shot: &Value, shot_id: &str) -> Vec<S
         }];
         let look = |mark: &Value| {
             let gaze = text_field(mark, "gaze_ref");
-            if gaze.is_empty() {
+            let faces = text_field(mark, "faces_id");
+            if gaze.is_empty() && !faces.is_empty() {
+                format!("面向{}", name_of(pipe, &faces))
+            } else if gaze.is_empty() {
                 "面向镜头".to_string()
             } else {
                 format!("看向{}", gaze_target(pipe, space, &gaze))

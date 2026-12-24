@@ -37,10 +37,13 @@ pub fn pose_mark(
         ("sit", None) => floor + CHAIR_SEAT_HEIGHT,
         _ => floor,
     };
-    let gaze = authored
-        .get("gaze_ref")
-        .and_then(Value::as_str)
-        .and_then(|reference| gaze_point(space, marks, reference));
+    // `faces` is whom a staged character turns to when the text names nothing.
+    let gaze = ["gaze_ref", "faces"].iter().find_map(|key| {
+        authored
+            .get(*key)
+            .and_then(Value::as_str)
+            .and_then(|reference| gaze_point(space, marks, reference))
+    });
     let toward = gaze.unwrap_or_else(|| plane(camera));
     let mut heading = direction(position, toward);
     // A lying body follows the bed, head towards what it looks at or away from camera.
@@ -66,6 +69,9 @@ pub fn pose_mark(
     let stated = authored.get("posture").and_then(Value::as_str);
     if stated.is_some_and(|text| !text.is_empty()) {
         compiled["posture"] = json!(posture);
+    }
+    if gaze.is_some() && authored["gaze_ref"].as_str().unwrap_or("").is_empty() {
+        compiled["faces_id"] = authored["faces_id"].clone();
     }
     compiled["support_z"] = json!(support_z);
     compiled["support_name"] = json!(support

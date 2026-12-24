@@ -93,8 +93,24 @@ fn apply_move(state: &mut State, step: &Value) {
     }
 }
 
+/// The mark of whoever stands closest, which is who a character turns to.
+fn nearest_other(space: &Value, state: &State, id: &str) -> Option<(String, String)> {
+    let at = spot(space, text(state.get(id)?, "anchor_id"))?;
+    let far = |p: Ground| (p[0] - at[0]).hypot(p[1] - at[1]);
+    state
+        .iter()
+        .filter(|(other, _)| other.as_str() != id)
+        .filter_map(|(other, row)| {
+            let anchor = text(row, "anchor_id");
+            Some((other, anchor, spot(space, anchor)?))
+        })
+        .filter(|(_, _, spot)| far(*spot) > 0.05)
+        .min_by(|a, b| far(a.2).total_cmp(&far(b.2)))
+        .map(|(other, anchor, _)| (other.clone(), anchor.to_string()))
+}
+
 /// The marks and cast of one shot, from the state before and after it.
-fn place(shot: &mut Value, before: &State, after: &State) {
+fn place(shot: &mut Value, space: &Value, before: &State, after: &State) {
     let intent = shot["spatial_intent"].clone();
     let size = text(shot, "shot_size").to_string();
     let present = |id: &str| before.contains_key(id) || after.contains_key(id);
@@ -131,6 +147,10 @@ fn place(shot: &mut Value, before: &State, after: &State) {
             if let Some(value) = row.get(*key) {
                 mark[*key] = value.clone();
             }
+        }
+        if let Some((other, anchor)) = nearest_other(space, first, id) {
+            mark["faces"] = json!(anchor);
+            mark["faces_id"] = json!(other);
         }
         Some(mark)
     };
@@ -480,7 +500,7 @@ pub fn derive(pipeline: &mut Value) {
             }
             *played = last + 1;
         }
-        place(shot, &before, state);
+        place(shot, &spaces[at], &before, state);
         let plan = plan_of(shot, &spaces[at], &before, *normal);
         *normal = Some(plan.normal);
         *previous = film(shot, &mut spaces[at], &plan, previous.as_ref());
@@ -744,6 +764,20 @@ mod tests {
         let artifact = json!({"staging": staging, "analysis": {"beats": [{"beat_id": "B1"}]}});
         assert!(problems(&artifact, &space).is_empty());
         assert_eq!(start_of(&artifact)["a"]["posture"], "stand");
+    }
+
+    #[test]
+    fn people_face_each_other_and_a_walk_asks_for_video() {
+        let mut pipeline = episode(json!([
+            shot("SH1", "B1", "medium", &["a", "b"]),
+            shot("SH2", "B1", "close", &["a"]),
+            shot("SH3", "B2", "wide", &[]),
+        ]));
+        let shots = compiled(&mut pipeline);
+        let heading = |index: usize| shots[0]["spatial"]["entry"][index]["heading"]["x"].as_f64().unwrap();
+        assert!(heading(0) > 0.9 && heading(1) < -0.9);
+        let tier = |index: usize| crate::previz_handoff::tier(&[&shots[index]]);
+        assert_eq!([tier(0), tier(1), tier(2)], ["still", "none", "video"]);
     }
 
     #[test]

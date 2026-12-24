@@ -130,7 +130,12 @@ pub fn group_summary(record: &Value) -> Value {
         "generation_semantic": state("semantic").unwrap_or(json!("t2v")),
         "control_mode": state("control_mode").unwrap_or(json!("reference")),
         "status": record.get("status").cloned().unwrap_or(json!("")),
-        "spatial_control_level": if guide.is_empty() { "L0" } else { "L2" },
+        "spatial_control_level": match (guide.is_empty(), state("guide_stills")) {
+            (false, _) => "L2",
+            (true, Some(Value::Array(rows))) if !rows.is_empty() => "L1",
+            _ => "L0",
+        },
+        "guide_stills": state("guide_stills").filter(Value::is_array).unwrap_or(json!([])),
         "guide_video_asset_ref": guide,
         "guide_video_stale": state("guide_video_stale").unwrap_or(json!(false)),
     })
@@ -252,6 +257,8 @@ pub fn bind_guide(episode_id: &str, group_id: &str, asset_id: &str) -> Result<Va
     group["state"]["guide_video_stale"] = json!(false);
     group["state"]["guide_video_duration_sec"] = json!(duration);
     group["state"]["guide_video_warnings"] = json!([]);
+    // Stills from an earlier render would contradict a clip uploaded by hand.
+    group["state"]["guide_stills"] = json!([]);
     group["updated_at"] = json!(now_stamp());
     write_record(episode_id, &group)?;
     Ok(json!({
@@ -268,11 +275,19 @@ pub fn unbind_guide(episode_id: &str, group_id: &str) -> Result<Value, String> {
     if let Some(state) = group.get_mut("state").and_then(Value::as_object_mut) {
         state.remove("guide_video_asset_ref");
         state.remove("guide_video_warnings");
+        state.remove("guide_stills");
         state.insert("guide_video_stale".into(), json!(false));
     }
     group["updated_at"] = json!(now_stamp());
     write_record(episode_id, &group)?;
     Ok(json!({ "group_id": group_id, "guide_video_asset_ref": "" }))
+}
+
+/// The white-model frames of the render, one per camera setup.
+pub fn set_guide_stills(episode_id: &str, group_id: &str, stills: &Value) -> Result<(), String> {
+    let mut group = require_live_group(episode_id, group_id)?;
+    group["state"]["guide_stills"] = stills.clone();
+    write_record(episode_id, &group)
 }
 
 /// Findings from the render that produced the bound clip.
@@ -333,6 +348,9 @@ fn has_work(group: &Value) -> bool {
         || ["still_asset_ref", "guide_video_asset_ref"]
             .iter()
             .any(|key| state[*key].as_str().is_some_and(|id| !id.is_empty()))
+        || state["guide_stills"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
 }
 
 /// Brings the groups in line with the model and series setting. Groups with
@@ -475,6 +493,12 @@ fn preview_one(
     let shot_ids = summary["shot_ids"].as_array().cloned().unwrap_or_default();
     let (previz, previz_error) = previz_prompt_of(pipe, &summary, output_size);
     let shot_specs = shot_specs(pipe, &shot_ids);
+    let members = shot_ids
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|id| crate::video_prompt::shot_by_id(pipe, id))
+        .collect::<Vec<_>>();
+    let previz_tier = crate::previz_handoff::tier(&members);
     let (shots, packages, mut warnings) = group_artifacts(pipe, &shot_ids);
     let planned = planner.map(|planner| planner.plan(pipe, record));
     let scene_prompt;
@@ -522,6 +546,7 @@ fn preview_one(
                 generate_audio: true,
                 portrait: false,
                 first_frame: false,
+                guide_video: false,
             })
             .prompt;
             (false, false, error.clone(), Value::Null)
@@ -542,6 +567,7 @@ fn preview_one(
         "attempts": attempts,
         "max_attempts": max_attempts,
         "shot_specs": shot_specs,
+        "previz_tier": previz_tier,
         "shots": shots,
         "packages": packages,
         "warnings": warnings,

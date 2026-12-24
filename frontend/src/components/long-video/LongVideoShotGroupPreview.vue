@@ -115,8 +115,9 @@
       <section class="lv-shot-group-preview__section">
         <header class="lv-shot-group-preview__section-head">
           <h4>{{ zh ? '白模参考' : 'Blockout reference' }}</h4>
-          <span>{{ guideAssetId ? (zh ? '已绑定 1 条' : '1 clip bound') : (zh ? '未绑定' : 'Not bound') }}</span>
+          <span>{{ guideSummary }}</span>
         </header>
+        <p v-if="tierHint" class="lv-guide-tier">{{ tierHint }}</p>
         <input ref="guideInput" type="file" accept="video/*" class="lv-shot-group-preview__file" @change="onGuideSelected" />
         <div class="lv-ref-entities">
           <article class="lv-ref-entity lv-ref-entity--guide">
@@ -125,8 +126,8 @@
               <span v-else>{{ zh ? '白模' : '3D' }}</span>
             </div>
             <div class="lv-ref-copy">
-              <strong>{{ zh ? '白模参考视频' : 'Blockout reference video' }}</strong>
-              <span>{{ guideAssetId ? (zh ? '运动 / 站位 / 节奏引导' : 'Motion / blocking / pacing guide') : (zh ? '生成白模，或上传已有视频' : 'Render a blockout, or upload an existing clip') }}</span>
+              <strong>{{ zh ? '白模参考' : 'Blockout' }}</strong>
+              <span>{{ guideAssetId ? (zh ? '运动 / 站位 / 节奏引导' : 'Motion / blocking / pacing guide') : guideStills.length ? (zh ? '机位 / 左右 / 朝向引导' : 'Camera / left-right / facing guide') : (zh ? '生成白模，或上传已有视频' : 'Render a blockout, or upload an existing clip') }}</span>
             </div>
             <DqButton size="sm" type="text" :loading="guideBusy" @click="onGeneratePreviz">
               {{ renderStatus?.group === preview.group_id ? renderStatus.label : (zh ? '生成白模' : 'Render blockout') }}
@@ -134,19 +135,25 @@
             <DqButton size="sm" type="text" :loading="guideBusy" @click="guideInput?.click()">
               {{ guideAssetId ? (zh ? '更换' : 'Replace') : (zh ? '绑定' : 'Bind') }}
             </DqButton>
-            <DqButton v-if="guideAssetId" size="sm" type="text" :loading="guideBusy" @click="onGuideRemove">
+            <DqButton v-if="guideAssetId || guideStills.length" size="sm" type="text" :loading="guideBusy" @click="onGuideRemove">
               {{ zh ? '删除' : 'Remove' }}
             </DqButton>
           </article>
           <div v-if="guideAssetId" class="lv-guide-preview">
             <video :src="previewURL(guideAssetId)" controls playsinline preload="metadata"></video>
           </div>
+          <div v-if="guideStills.length" class="lv-guide-stills">
+            <figure v-for="still in guideStills" :key="still.asset_ref">
+              <img :src="previewURL(still.asset_ref)" :alt="stillCaption(still.shots)" loading="lazy" />
+              <figcaption>{{ stillCaption(still.shots) }}</figcaption>
+            </figure>
+          </div>
         </div>
         <p v-if="guideStale" class="lv-shot-group-preview__error">
           {{ zh ? '这条白模来自上一版剪辑，与当前镜头组不一致，请重新渲染并更换绑定。' : 'This blockout was rendered from an earlier cut. Re-render and replace it before using it as a guide.' }}
         </p>
         <p v-if="guideError" class="lv-shot-group-preview__error">{{ guideError }}</p>
-        <ul v-if="guideAssetId && preview.guide_video_warnings?.length" class="lv-guide-warnings">
+        <ul v-if="(guideAssetId || guideStills.length) && preview.guide_video_warnings?.length" class="lv-guide-warnings">
           <li v-for="warning in preview.guide_video_warnings" :key="warning">{{ warning }}</li>
         </ul>
       </section>
@@ -412,6 +419,27 @@ const guideError = ref('');
 const renderStatus = ref<{ group: string; label: string } | null>(null);
 // The server flags a clip rendered from another cut; bind/unbind stays manual.
 const guideStale = computed(() => props.preview?.guide_video_stale === true);
+const guideStills = computed(() => props.preview?.guide_stills ?? []);
+const guideSummary = computed(() => {
+  if (guideAssetId.value) return zh.value ? '已绑定视频' : 'Clip bound';
+  const count = guideStills.value.length;
+  if (count) return zh.value ? `${count} 张静帧` : `${count} still${count > 1 ? 's' : ''}`;
+  return zh.value ? '未绑定' : 'Not bound';
+});
+const tierHint = computed(() => {
+  switch (props.preview?.previz_tier) {
+    case 'video':
+      return zh.value ? '本组有走位或运镜，生成白模视频。' : 'Someone or the camera moves, so this renders a clip.';
+    case 'still':
+      return zh.value ? '本组多人、固定机位，每个机位生成一张静帧。' : 'Several people in a fixed frame, so this renders one still per setup.';
+    case 'none':
+      return zh.value ? '本组单人固定镜头，一般不需要白模。' : 'One person in a fixed frame rarely needs a blockout.';
+    default:
+      return '';
+  }
+});
+const stillCaption = (shots: number[]) =>
+  zh.value ? `镜头 ${shots.join('、')}` : `Shot ${shots.join(', ')}`;
 const activePromptTab = ref<'video' | 'previz'>('video');
 const activePromptText = computed(() =>
   (activePromptTab.value === 'previz' ? props.preview?.previz_prompt : props.preview?.scene_prompt) ?? '',
@@ -459,7 +487,7 @@ async function onGeneratePreviz() {
       await new Promise((resolve) => setTimeout(resolve, 1500));
     }
     emit('saved');
-    toast.success(zh.value ? '白模视频已生成并绑定' : 'Blockout video rendered and bound');
+    toast.success(zh.value ? '白模已生成并绑定' : 'Blockout rendered and bound');
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     guideError.value = props.preview?.group_id === groupID ? message : `${groupID}: ${message}`;
@@ -507,13 +535,14 @@ async function onGuideSelected(event: Event) {
 // Unbind only the reference: the uploaded clip stays in the Film gallery, and
 // the next compile drops it from the locked manifest.
 async function onGuideRemove() {
-  if (!props.episodeId || !props.preview?.group_id || !guideAssetId.value) return;
+  if (!props.episodeId || !props.preview?.group_id) return;
+  if (!guideAssetId.value && !guideStills.value.length) return;
   try {
     // dq confirm rejects with 'cancel' when the operator dismisses the dialog.
     await confirm(
       zh.value
-        ? '删除本组绑定的白模参考视频？删除后需要重新编译才能提交生成，资产库中的视频文件会保留。'
-        : 'Remove the blockout guide bound to this group? The group must be recompiled before submit. The uploaded asset stays in the gallery.',
+        ? '删除本组绑定的白模参考？删除后需要重新编译才能提交生成，资产库中的文件会保留。'
+        : 'Remove the blockout bound to this group? The group must be recompiled before submit. The assets stay in the gallery.',
       zh.value ? '删除白模参考' : 'Remove blockout reference',
       { type: 'warning' },
     );
@@ -859,6 +888,11 @@ async function runSemanticReview() {
 .lv-shot-group-preview__section-head span { color: var(--dq-label-tertiary); font-size: var(--film-text-xs); }
 .lv-ref-entities { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
 .lv-guide-preview { grid-column: 1 / -1; }
+.lv-guide-tier { margin: 0; font-size: var(--film-text-xs); color: var(--dq-label-secondary); }
+.lv-guide-stills { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.lv-guide-stills figure { margin: 0; }
+.lv-guide-stills img { display: block; height: 220px; border-radius: var(--film-radius-md); }
+.lv-guide-stills figcaption { font-size: var(--film-text-2xs); color: var(--dq-label-secondary); }
 .lv-guide-warnings { margin: 0; padding-left: 18px; font-size: var(--film-text-xs); line-height: 1.6; color: var(--dq-warning); }
 /* The blockout card is a full-width row of its own section: title/subtitle stay
    readable instead of being squeezed out by the thumbnail and action buttons. */
