@@ -18,7 +18,7 @@ const client: TimelineProductionClient = {
     return {
       timeline: serverTimeline,
       timeline_ref: { kind: 'production.episode_timeline', artifact_id: 'timeline', hash: 'sha256:server' },
-      timeline_hash: 'timeline-hash', render_status: 'rendered', render_dirty: false,
+      timeline_ref_hash: 'sha256:server', render_status: 'rendered', render_dirty: false,
       final_review_invalid: false, final_review_ref: { hash: 'review' },
     };
   },
@@ -46,4 +46,9 @@ await reviewEditor.load();
 await reviewEditor.finalReview({ confirmed: true, approved_by: 'editor' });
 assert.deepEqual(reviewEditor.finalReviewRef.value, reviewRef, 'keep the immutable server review ref, not a placeholder');
 assert.equal(reviewEditor.status.value, 'final_approved');
+editor.applyEdit((current) => ({ ...current, fps: 30 }));
+assert.equal(editor.renderDirty.value, true);
+editor.undo();
+assert.equal(editor.renderDirty.value, false, 'undoing to the saved timeline keeps its render');
+assert.equal(editor.status.value, 'final_approved');
 console.log('useLongVideoTimelineEditor.unit: ok');

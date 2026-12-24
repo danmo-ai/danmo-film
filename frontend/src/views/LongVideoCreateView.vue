@@ -277,6 +277,9 @@
             :output-height="outputSizePixels.height"
             :final-asset-id="episode.final_asset_id"
             :model-ref="omniVideoModelRef"
+            :group-previews="omniGroupPreviews"
+            :scene-headings="sceneHeadings"
+            :character-names="characterNameMap"
             :music-notes="shotMusicNotes"
             @rendered="onDeliveryRendered"
             @status-change="onDeliveryStatusChange"
@@ -4362,6 +4365,7 @@ async function refreshProductionState() {
 }
 
 /** Direction-layer BGM suggestions for the delivery music-bed selector. */
+const characterNameMap = computed(() => new Map(effectiveCharacters.value.map((row) => [row.id, row.name])));
 const shotMusicNotes = computed(() =>
   shots.value.flatMap((shot) => {
     const note = shot.audio_plan?.music_note?.trim();
