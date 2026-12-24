@@ -474,13 +474,12 @@ mod tests {
         let mut pipe = json!({
             "scene_spaces": [{"space_id": "sp", "units": "m", "up_axis": "z", "entities": [], "anchors": [mark("bed", -1.0), mark("door", 2.0)]}],
             "scene_artifacts": {"S1": {"breakdown": {"space_id": "sp"}, "analysis": {"beats": [{"beat_id": "B1"}]},
-                "staging": {"axis": "kept", "positions": [{"character_id": "a", "anchor_id": "bed"}], "moves": []}}},
+                "staging": {"positions": [{"character_id": "a", "anchor_id": "bed"}], "moves": []}}},
             "shot_list": [{"shot_id": "SH1", "scene_id": "S1", "source_beat_ids": ["B1"], "shot_size": "medium", "spatial_intent": {}}],
         });
         let at_door = json!({"positions": [{"character_id": "a", "anchor_id": "door"}], "moves": []});
         stage_scene(&mut pipe, "S1", &at_door).unwrap();
         assert_eq!(pipe["shot_list"][0]["spatial_intent"]["entry_marks"][0]["anchor_id"], "door");
-        assert_eq!(pipe["scene_artifacts"]["S1"]["staging"]["axis"], "kept");
         let nowhere = json!({"positions": [{"character_id": "a", "anchor_id": "roof"}], "moves": []});
         assert!(stage_scene(&mut pipe, "S1", &nowhere).unwrap_err().contains("roof"));
     }

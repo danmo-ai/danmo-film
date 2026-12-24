@@ -404,32 +404,14 @@ fn scene_locks(pipe: &Value, workbench: &Value, shots: &[&Value], style: &str) -
             &location_id,
         );
         let look = location.look(&text_field(shot, "location_look_id"));
-        // A look is shared by scenes at different hours, so the scene's own
-        // light wins. Blueprints without one keep it on the look and staging.
-        let light = scene_fact("light");
-        let lit = if light.is_empty() {
-            let key_light = pipe
-                .pointer(&format!("/scene_artifacts/{scene_id}/staging/key_light"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let of_look = [look.text("base_lighting"), look.text("atmosphere")]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("，");
-            [("主光", key_light), ("光线", of_look)]
-        } else {
-            [("光线", light), ("气氛", scene_fact("atmosphere"))]
-        };
-        let [first, second] = lit;
+        // A look is shared by scenes at different hours, so light and
+        // atmosphere come from the scene, never the look.
         let parts = [
             ("地点", location.text("name")),
             ("时间", scene_fact("story_time")),
             ("天气", scene_fact("weather")),
-            first,
-            second,
+            ("光线", scene_fact("light")),
+            ("气氛", scene_fact("atmosphere")),
             ("环境", look.text("body")),
             ("陈设", scene_fact("set_dressing")),
             ("画风", style.trim().to_string()),
@@ -1068,8 +1050,7 @@ mod tests {
                 "props": [{"prop_id": "prp_box", "name": "工具箱", "body": "掉漆红色铁皮箱"}]
             },
             "scene_artifacts": {"S001": {
-                "breakdown": {"story_time": "深夜", "weather": "暴雨", "set_dressing": "散落案卷"},
-                "staging": {"key_light": "大屏红光从右侧打来"}
+                "breakdown": {"story_time": "深夜", "weather": "暴雨", "set_dressing": "散落案卷", "light": "大屏红光从右侧打来", "atmosphere": "压抑安静"}
             }},
             "shot_list": [{
                 "shot_id": "S001_SH01", "scene_id": "S001", "location_id": "loc_hall", "location_look_id": "llk_night",
@@ -1173,10 +1154,10 @@ mod tests {
                 "地点 指挥大厅",
                 "时间 深夜",
                 "天气 暴雨",
-                "光线 冷白顶灯，压抑安静",
+                "光线 大屏红光从右侧打来",
+                "气氛 压抑安静",
                 "环境 弧形大屏墙",
                 "陈设 散落案卷",
-                "主光 大屏红光从右侧打来",
                 "画风 写实刑侦",
                 "方脸左眉有痣",
                 "发型：寸头",
@@ -1311,7 +1292,7 @@ mod tests {
         assert!(out.contains("角色锁定：刘明（值班制服）——圆脸；灰色便装夹克；妆容：淡妆"));
         assert!(!out.contains("藏蓝制服"));
         assert!(out.contains("竖屏构图"));
-        assert!(out.contains("光线 红色应急灯，压抑安静"));
+        assert!(!out.contains("红色应急灯"));
     }
 
     #[test]

@@ -48,13 +48,14 @@ fn clip_asset(clip: &Value) -> Result<&str, String> {
         .ok_or_else(|| "EDL clip has no asset".to_string())
 }
 
-/// `(source_in, length)`; clips written before trimming carry only a duration.
+/// `(source_in, length)`.
 fn clip_range(clip: &Value) -> Result<(f64, f64), String> {
     let source_in = number(clip, "source_in_sec");
-    let length = match clip.get("source_out_sec").and_then(Value::as_f64) {
-        Some(source_out) => source_out - source_in,
-        None => number(clip, "duration_sec"),
-    };
+    let source_out = clip
+        .get("source_out_sec")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| "EDL clip has no source_out_sec".to_string())?;
+    let length = source_out - source_in;
     if length <= 0.0 {
         return Err("EDL clip has no positive length".into());
     }
@@ -325,8 +326,7 @@ pub fn render(
             && clip
                 .get("native_audio")
                 .and_then(Value::as_bool)
-                // Clips written before trimming kept the take's own sound.
-                .unwrap_or_else(|| clip.get("source_in_sec").is_none());
+                .unwrap_or(false);
         add(
             Some((&path, source_in)),
             length,

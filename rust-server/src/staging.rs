@@ -32,8 +32,7 @@ fn ids(value: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// A scene that states its positions is staged; older ones keep the marks and
-/// camera anchors their shots were written with.
+/// A scene that states where everyone starts is staged.
 pub fn is_staged(artifact: &Value) -> bool {
     artifact
         .pointer("/staging/positions")
@@ -589,7 +588,6 @@ pub fn problems(artifact: &Value, space: &Value) -> Vec<String> {
     }
     let cast = artifact
         .pointer("/breakdown/cast_present")
-        .or_else(|| artifact.pointer("/breakdown/cast_present_ids"))
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();

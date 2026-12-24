@@ -18,21 +18,11 @@ pub fn production_snapshot(episode_id: &str) -> Result<Value, String> {
     if let Some(obj) = state.as_object_mut() {
         obj.remove("workflow");
     }
-    let mut status = agg
+    let status = agg
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if status == "awaiting_blueprint"
-        && workflow.get("shots_approved").and_then(Value::as_bool) == Some(true)
-    {
-        status = "blueprint_approved".into();
-    }
-    // Earlier builds overwrote the production status on final review, which
-    // locked the episode out of every later edit.
-    if status == "final_approved" {
-        status = "blueprint_approved".into();
-    }
     Ok(json!({
         "production_id": agg.get("id").cloned().unwrap_or(json!("")),
         "episode_id": agg.get("episode_id").cloned().unwrap_or(json!(episode_id)),
