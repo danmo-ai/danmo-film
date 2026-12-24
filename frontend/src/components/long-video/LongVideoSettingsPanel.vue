@@ -222,6 +222,17 @@
             @update:model-value="$emit('update:speechCharsPerSec', String($event ?? ''))"
           />
         </DqPrefRow>
+        <DqPrefRow :label="$tt('video.longVideoShotGrouping')">
+          <DqSelect
+            size="sm"
+            class="lv-settings-group__control"
+            :model-value="shotGrouping || 'auto'"
+            @update:model-value="$emit('update:shotGrouping', $event === 'auto' ? '' : String($event))"
+          >
+            <DqOption value="auto" :label="$tt('video.longVideoShotGroupingAuto')" />
+            <DqOption value="off" :label="$tt('video.longVideoShotGroupingOff')" />
+          </DqSelect>
+        </DqPrefRow>
         <DqPrefRow :label="$tt('video.longVideoPreviewFirst')">
           <DqSelect
             size="sm"
@@ -333,6 +344,7 @@ const props = withDefaults(
     scriptParseLlmModel?: string;
     scriptParseLlmModelOptions?: Array<{ value: string; label: string }>;
     speechCharsPerSec?: string | number;
+  shotGrouping?: string;
   previewFirst?: string;
   maxTakeAttempts?: string | number;
     /** Shared read-only previz world bound to the series. */
@@ -369,6 +381,7 @@ defineEmits<{
   (e: 'update:audioModel', value: string): void;
   (e: 'update:scriptParseLlmModel', value: string): void;
   (e: 'update:speechCharsPerSec', value: string): void;
+  (e: 'update:shotGrouping', value: string): void;
   (e: 'update:previewFirst', value: string): void;
   (e: 'update:maxTakeAttempts', value: string): void;
   (e: 'update:worldId', value: string): void;

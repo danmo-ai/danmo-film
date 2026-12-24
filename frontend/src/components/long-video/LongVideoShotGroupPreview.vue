@@ -46,8 +46,8 @@
           <span
             class="lv-shot-group-preview__chip"
             :title="zh
-              ? '一个生成组只对应一个连续编辑镜头；延续尾帧会使用上一组最后一帧，尾段延展会截取上一组最后 2 秒视频。'
-              : 'One generation group is one continuous editorial shot; continue-tail uses the previous group final frame, and extend-tail uses its final 2 seconds.'"
+              ? '一个生成组是一个或几个相邻镜头；延续尾帧会使用上一组最后一帧，尾段延展会截取上一组最后 2 秒视频。'
+              : 'One generation group is one or a few adjacent shots; continue-tail uses the previous group final frame, and extend-tail uses its final 2 seconds.'"
           >
             {{ $tt('video.longVideoOmniControlLabel') }}：{{ controlLabel }}
           </span>
@@ -83,8 +83,8 @@
         <p>{{ $tt('video.longVideoOmniAudioHint') }}</p>
         <p>
           {{ zh
-            ? '一个生成组只对应一个连续机位。参考图负责身份与外观，白模视频负责运动、站位与节奏；空间等级 L2 仍是引导而非硬保证。'
-            : 'One generation group is one continuous camera take. Images govern identity and appearance; guide videos govern motion, blocking and pacing. L2 remains guidance, not a guarantee.' }}
+            ? '组内镜头按时间顺序硬切，一次生成。参考图负责身份与外观，白模视频负责运动、站位与节奏；空间等级 L2 仍是引导而非硬保证。'
+            : 'Shots in a group are cut in order and generated together. Images govern identity and appearance; guide videos govern motion, blocking and pacing. L2 remains guidance, not a guarantee.' }}
         </p>
       </details>
 
@@ -488,7 +488,7 @@ async function onGuideSelected(event: Event) {
     }
     const uploaded = (await api.gen.uploadAsset(file, {
       previz_world_id: handoff.world?.world_id ?? '',
-      previz_cut_count: 1,
+      previz_cut_count: props.preview.shot_ids.length,
       shot_group_id: groupID,
     })) as { id?: string; asset_id?: string };
     const assetId = uploaded.id ?? uploaded.asset_id;

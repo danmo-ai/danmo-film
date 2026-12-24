@@ -110,7 +110,7 @@ fn render_and_bind(
     let bytes = std::fs::read(path("output_video")).map_err(|error| error.to_string())?;
     let metadata = json!({
         "previz_world_id": live_packet.pointer("/world/world_id").cloned().unwrap_or(json!("")),
-        "previz_cut_count": 1,
+        "previz_cut_count": live_packet["groups"][0]["editorial_cut_count"],
         "shot_group_id": group_id,
     });
     let asset_id = assets::create_from_bytes_with_metadata(
