@@ -305,7 +305,7 @@ def shake(t, rate, phase):
     return math.sin(math.tau * rate * t + phase) + 0.5 * math.sin(math.tau * rate * 2.3 * t + phase * 2.0)
 
 
-def place_camera(camera, data, spatial, frames, fps):
+def place_camera(camera, data, spatial, proxies, frames, fps):
     rig = spatial.get("camera") or {}
     start = rig.get("start") or {}
     end = rig.get("end") or start
@@ -314,11 +314,18 @@ def place_camera(camera, data, spatial, frames, fps):
     a_aim = Vector(vec(start.get("target"), (0, 0, 1.2)))
     b_aim = Vector(vec(end.get("target"), tuple(a_aim)))
     handheld = rig.get("movement") == "handheld"
+    subject = rig.get("subject_character_id")
+    followed = next((p["track"] for p in proxies if p["id"] == subject), None) if rig.get("movement") == "pan" else None
+    head = lambda index: Vector(followed[index]["head"])
     previous = None
     for frame in range(1, frames + 1):
         t = ease((frame - 1) / (frames - 1)) if frames > 1 else 0.0
         position = a_pos.lerp(b_pos, t)
         aim = a_aim.lerp(b_aim, t)
+        if followed:
+            # A walk has its own timing, so the pan turns with the head and only
+            # its place in the frame eases from the first aim to the last.
+            aim = head(frame - 1) + (a_aim - head(0)).lerp(b_aim - head(-1), t)
         if handheld:
             seconds = (frame - 1) / fps
             forward = (aim - position).normalized()
@@ -349,7 +356,7 @@ def project(scene, camera, point):
     }
 
 
-def check_projection(scene, camera, proxies, size):
+def check_projection(scene, camera, proxies, size, key):
     """Both ends of the shot must hold the framing the gate promised: a wide shot
     the whole cast, an insert or empty shot nobody, any other size someone."""
     wide = size in WIDE_SIZES
@@ -368,11 +375,12 @@ def check_projection(scene, camera, proxies, size):
             if wide and not feet["in_frame"]:
                 failures.append(f"{shown}里{proxy['name']}的脚不在画内")
             if not wide and not head["in_frame"] and not feet["in_frame"]:
-                missing.append(f"{shown}里{proxy['name']}不在画内")
+                missing.append((proxy["id"], f"{shown}里{proxy['name']}不在画内"))
         if size not in ("insert", "empty") and proxies and len(missing) == len(proxies):
-            failures.extend(missing)
-        elif size not in CLOSE_SIZES:
-            outside.extend(missing)
+            failures.extend(line for _, line in missing)
+        else:
+            # A tight frame holds its subject; the rest of the cast may be out of it.
+            outside.extend(line for who, line in missing if who in key)
     return rows, failures, outside
 
 
@@ -522,11 +530,15 @@ def main():
     except Exception:
         scene.render.engine = "CYCLES"
     style_render(scene)
-    place_camera(camera, camera_data, spatial, frames, fps)
+    place_camera(camera, camera_data, spatial, proxies, frames, fps)
 
     size = str(group.get("shot_size") or "")
     wide = size in WIDE_SIZES
-    projection, failures, outside = check_projection(scene, camera, proxies, size)
+    rig = spatial.get("camera") or {}
+    subject = rig.get("subject_character_id")
+    # Without a subject the server kept the authored frame, so anyone missing is news.
+    key = {subject, *(rig.get("speaker_character_ids") or [])} if subject else {p["id"] for p in proxies}
+    projection, failures, outside = check_projection(scene, camera, proxies, size, key)
     warnings = [] if failures else outside + review_motion(scene, camera, proxies, space, labels, wide, fps)
     projection_path = os.path.join(workdir, "projection.json")
     with open(projection_path, "w", encoding="utf-8") as handle:

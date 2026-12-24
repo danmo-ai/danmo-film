@@ -703,6 +703,15 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
             "exit_facing": "toward",
         })
     }).collect::<Vec<_>>();
+    let speakers = shot
+        .get("dialogue_lines")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|line| line.get("visibility").and_then(Value::as_str) != Some("off_camera"))
+        .filter_map(|line| line.get("speaker_id").and_then(Value::as_str))
+        .filter(|id| !id.is_empty())
+        .collect::<std::collections::BTreeSet<_>>();
     shot["spatial"] = serde_json::json!({
         "space_id": space_id,
         "camera": {
@@ -715,6 +724,7 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
             "follows_character_id": follows,
             "authored_lens_mm": lens,
             "subject_character_id": subject,
+            "speaker_character_ids": speakers,
             "frame_aspect": aspect,
         },
         "axis": axis, "entry": entry, "exit": exit,

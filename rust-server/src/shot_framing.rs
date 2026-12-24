@@ -66,22 +66,27 @@ pub fn reframe(
     if reach <= 0.01 {
         return None;
     }
-    // Distance at which `lens` holds `height`, and the lens that holds it from the station.
-    let wanted = height * lens * aspect / sensor;
-    let from_station = (reach * sensor / (height * aspect)).max(WIDEST_LENS);
-    let mut scale = wanted / reach;
-    if scale >= 1.0 || inside_set(space, along(aim, station, scale)) {
-        scale = 1.0;
-        lens = from_station;
-    }
-    let lens = lens.round();
-
     let shot_move = shot
         .get("camera_move")
         .and_then(Value::as_str)
         .unwrap_or("");
     let locked = shot_move == "static";
+    // A pan turns on the spot, so it stays on its station and zooms to size.
+    let pans = shot_move == "pan";
     let end_station = point(end.get("position")?);
+    // Distance at which `lens` holds `height`, and the lens that holds it from the station.
+    let wanted = height * lens * aspect / sensor;
+    let zoom = |reach: f64| (reach * sensor / (height * aspect)).max(WIDEST_LENS);
+    let mut scale = wanted / reach;
+    if pans {
+        scale = 1.0;
+        // Sized where the subject is closest, so the walk never crops them tighter.
+        lens = zoom(reach).min(zoom(distance(station, centre(end_subject, height))));
+    } else if scale >= 1.0 || inside_set(space, along(aim, station, scale)) {
+        scale = 1.0;
+        lens = zoom(reach);
+    }
+    let lens = lens.round();
     // A push or pull changes how much the end frame holds, so the head is placed
     // for that frame, not the opening one.
     let end_aim = if locked {
@@ -244,6 +249,25 @@ mod tests {
         spoken["dialogue_lines"] = json!([{"speaker_id": "b", "visibility": "on_camera"}]);
         let framed = run(&spoken, &pose(-4.0, -0.1), &marks, &marks).expect("framed");
         assert_eq!(framed.subject_id, "b");
+    }
+
+    #[test]
+    fn a_pan_turns_on_its_station_and_keeps_the_walker() {
+        for others in [vec![], vec![mark("b", -0.6)]] {
+            let entry = [vec![mark("a", 0.0)], others.clone()].concat();
+            let exit = [vec![mark("a", 2.0)], others].concat();
+            let mut panning = shot("medium");
+            panning["camera_move"] = json!("pan");
+            let framed = run(&panning, &pose(-4.0, 0.0), &entry, &exit).expect("framed");
+            assert_eq!(framed.start["position"], pose(-4.0, 0.0)["position"]);
+            assert_eq!(framed.end["position"], framed.start["position"]);
+            assert_ne!(framed.end["target"], framed.start["target"]);
+            assert!(head_visible(
+                &framed.start,
+                mark_pose::head_point(&entry[0])
+            ));
+            assert!(head_visible(&framed.end, mark_pose::head_point(&exit[0])));
+        }
     }
 
     #[test]

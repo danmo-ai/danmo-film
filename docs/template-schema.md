@@ -293,7 +293,7 @@ scaffold:
   negative_prompt: "{{optional}}"
 ```
 
-`shot_size` 只取 `extreme_wide`（大远景）、`wide`（全景）、`medium`（中景）、`medium_close`（中近景）、`close`（近景特写）、`extreme_close`（大特写）、`insert`（物件插入）、`empty`（空镜）。`extreme_wide` 和 `wide` 要求镜头两端所有在场角色都入画。`medium`、`medium_close`、`close`、`extreme_close` 由 server 按景别取景：对准本镜主体，沿机位到主体的直线推近，画面竖向分别容纳约 1.3、0.95、0.68、0.42 米；固定机位的主体会走出画面时保留原机位。编译结果里的 `camera.start/end` 是取景后的实际机位和焦距，`authored_lens_mm` 是分镜写的焦距。`camera_angle` 取 `eye`、`high`、`low`、`overhead`。`camera_move` 取 `static`、`push_in`、`pull_out`、`pan`、`track`、`handheld`，终点机位由 server 放。景别、角度和运镜在 intent 通过后锁定。
+`shot_size` 只取 `extreme_wide`（大远景）、`wide`（全景）、`medium`（中景）、`medium_close`（中近景）、`close`（近景特写）、`extreme_close`（大特写）、`insert`（物件插入）、`empty`（空镜）。`extreme_wide` 和 `wide` 要求镜头两端所有在场角色都入画。`medium`、`medium_close`、`close`、`extreme_close` 由 server 按景别取景：对准本镜主体，沿机位到主体的直线推近，画面竖向分别容纳约 1.3、0.95、0.68、0.42 米；固定机位的主体会走出画面时保留原机位。景别优先于人数：画面只对准主体，其他角色可以出画，白模只在主体或画内说话人出画时告警。`pan` 停在原机位只做转动，用变焦取景。编译结果里的 `camera.start/end` 是取景后的实际机位和焦距，`authored_lens_mm` 是分镜写的焦距。`camera_angle` 取 `eye`、`high`、`low`、`overhead`。`camera_move` 取 `static`、`push_in`、`pull_out`、`pan`、`track`、`handheld`，终点机位由 server 放。景别、角度和运镜在 intent 通过后锁定。
 
 道具在本镜的 `prp_id` 写进 `prop_ids`，不从 `cast_state` 或上一镜延续。拿着什么、何时拿起放下，按剧本写在镜头文字里；戴在身上的道具写在 `staging.json` 的 `worn_props`。
 
