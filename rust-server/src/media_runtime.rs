@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use crate::{
     assets,
     gate_stages::run_media_gate,
+    grouping::pack,
     library::{
         find_episode, find_record, list_episode_records, load_latest_pipeline, now_stamp,
         read_json, write_record,
@@ -88,6 +89,9 @@ pub fn preview_groups(
     style_anchor: &str,
 ) -> Result<Value, String> {
     ensure_groups(episode_id)?;
+    if require_blueprint_approved(episode_id).is_ok() {
+        sync_groups(episode_id, model_profile)?;
+    }
     let pipe = load_latest_pipeline(episode_id).unwrap_or(json!({}));
     let records = live_groups(episode_id)?;
     let planner = Planner::new(episode_id, &pipe, model_profile, output_size, style_anchor);
@@ -227,18 +231,21 @@ pub fn bind_guide(episode_id: &str, group_id: &str, asset_id: &str) -> Result<Va
             "guide video duration {duration:.3}s does not match group duration {expected_duration:.3}s"
         ));
     }
+    if let Some(bound_group) = asset.metadata.get("shot_group_id").and_then(Value::as_str) {
+        if !bound_group.is_empty() && bound_group != group_id {
+            return Err("guide video belongs to another shot group".into());
+        }
+    }
+    let shots = group["state"]["shot_ids"].as_array().map_or(1, Vec::len);
     if let Some(cut) = asset.metadata.get("previz_cut_count") {
         let count = cut
             .as_i64()
             .or_else(|| cut.as_f64().map(|value| value as i64))
             .unwrap_or(0);
-        if count != 1 {
-            return Err("guide video must contain exactly one continuous camera take".into());
-        }
-    }
-    if let Some(bound_group) = asset.metadata.get("shot_group_id").and_then(Value::as_str) {
-        if !bound_group.is_empty() && bound_group != group_id {
-            return Err("guide video belongs to another shot group".into());
+        if count != shots as i64 {
+            return Err(format!(
+                "guide video must contain the group's {shots} shots, not {count}"
+            ));
         }
     }
     group["state"]["guide_video_asset_ref"] = json!(asset_id);
@@ -300,50 +307,119 @@ fn blocking_summary(blocking: &Value) -> String {
         .join("；")
 }
 
+/// Compiles the shot groups when there are none.
 fn ensure_groups(episode_id: &str) -> Result<(), String> {
     if !live_groups(episode_id)?.is_empty() {
         return Ok(());
     }
-    let snap = production_snapshot(episode_id)?;
-    if snap.get("status").and_then(Value::as_str) != Some("blueprint_approved") {
+    if production_snapshot(episode_id)?
+        .get("status")
+        .and_then(Value::as_str)
+        != Some("blueprint_approved")
+    {
         return Err("shot groups are compiled only after blueprint approval".into());
     }
+    sync_groups(episode_id, "")
+}
+
+/// A group someone has already generated or approved something for keeps its shots.
+fn has_work(group: &Value) -> bool {
+    let state = &group["state"];
+    group["status"] == "accepted"
+        || state["take_refs"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+        || state["submit_count"].as_u64().unwrap_or(0) > 0
+        || ["still_asset_ref", "guide_video_asset_ref"]
+            .iter()
+            .any(|key| state[*key].as_str().is_some_and(|id| !id.is_empty()))
+}
+
+/// Brings the groups in line with the model and series setting. Groups with
+/// work stay as they are and the shots between them are packed again.
+fn sync_groups(episode_id: &str, model_profile: &str) -> Result<(), String> {
     let pipe = load_latest_pipeline(episode_id)?;
-    let shots = pipe
+    let shots: Vec<&Value> = pipe
         .get("shot_list")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .filter(|shot| !text_field(shot, "shot_id").is_empty())
+        .collect();
     if shots.is_empty() {
         return Err("compile.groups requires an approved shot list".into());
     }
+    let existing = live_groups(episode_id)?;
+    let shot_ids = |group: &Value| {
+        group["state"]["shot_ids"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let pinned: Vec<&Value> = existing.iter().filter(|group| has_work(group)).collect();
+    let taken: Vec<Value> = pinned.iter().flat_map(|group| shot_ids(group)).collect();
+    let limits = crate::video_plan::grouping_limits(episode_id, model_profile);
+
+    // Play order, as runs of free shots around the pinned groups.
+    let mut plan: Vec<(Vec<&Value>, Option<&Value>)> = Vec::new();
+    let mut free: Vec<&Value> = Vec::new();
+    for shot in &shots {
+        let id = &shot["shot_id"];
+        if !taken.contains(id) {
+            free.push(shot);
+            continue;
+        }
+        if let Some(group) = pinned
+            .iter()
+            .find(|group| shot_ids(group).first() == Some(id))
+        {
+            plan.extend(pack(&free, limits).into_iter().map(|row| (row, None)));
+            free.clear();
+            plan.push((vec![*shot], Some(group)));
+        }
+    }
+    plan.extend(pack(&free, limits).into_iter().map(|row| (row, None)));
+
     let episode =
         find_episode(episode_id)?.ok_or_else(|| "long video episode not found".to_string())?;
-    let series_id = episode
-        .value
-        .get("series_id")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let series_id = text_field(&episode.value, "series_id");
     let production_id = format!("prod_{episode_id}");
     let compile_id = uuid::Uuid::new_v4().simple().to_string();
     let mut previous = String::new();
-    for shot in shots {
-        let shot_id = shot.get("shot_id").and_then(Value::as_str).unwrap_or("");
-        if shot_id.is_empty() {
-            continue;
-        }
-        let group_id = format!("SG_{shot_id}");
-        let record_id = format!("{production_id}_group_{group_id}");
-        let duration = shot
-            .get("duration_sec")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
+    let mut kept = Vec::new();
+    for (members, pinned) in plan {
+        let first = members[0];
         let continues = matches!(
-            shot.pointer("/transition_in/continuity")
+            first
+                .pointer("/transition_in/continuity")
                 .and_then(Value::as_str),
             Some("pixel_frame" | "pixel_video")
         );
+        let group_id = match pinned {
+            Some(group) => group_public_id(group),
+            None => format!("SG_{}", text_field(first, "shot_id")),
+        };
         let upstream = std::mem::replace(&mut previous, group_id.clone());
+        let depends_on = (continues && !upstream.is_empty()).then_some(upstream);
+        kept.push(group_id.clone());
+
+        if let Some(group) = pinned {
+            if group["state"]["depends_on_group_id"].as_str() != depends_on.as_deref() {
+                let mut group = (*group).clone();
+                group["state"]["depends_on_group_id"] = json!(depends_on);
+                write_record(episode_id, &group)?;
+            }
+            continue;
+        }
+        let ids: Vec<&Value> = members.iter().map(|shot| &shot["shot_id"]).collect();
+        if existing.iter().any(|group| {
+            group_public_id(group) == group_id
+                && shot_ids(group).iter().eq(ids.iter().copied())
+                && group["state"]["depends_on_group_id"].as_str() == depends_on.as_deref()
+        }) {
+            continue;
+        }
+        let record_id = format!("{production_id}_group_{group_id}");
         let mut record = json!({
             "kind": "shot_group",
             "id": record_id,
@@ -354,12 +430,12 @@ fn ensure_groups(episode_id: &str) -> Result<(), String> {
                 "production_id": production_id,
                 "compile_id": compile_id,
                 "compiled_group_id": group_id,
-                "shot_ids": [shot_id],
-                "scene_id": shot.get("scene_id").cloned().unwrap_or(json!("")),
-                "duration_sec": duration,
-                "control_mode": shot.get("control_mode").cloned().unwrap_or(json!("reference")),
-                "input_manifest_hash": shot.get("input_manifest_hash").cloned().unwrap_or(json!("")),
-                "request_hash": shot.get("input_manifest_hash").cloned().unwrap_or(json!("")),
+                "shot_ids": ids,
+                "scene_id": first.get("scene_id").cloned().unwrap_or(json!("")),
+                "duration_sec": members.iter().map(|shot| crate::grouping::duration(shot)).sum::<f64>(),
+                "control_mode": first.get("control_mode").cloned().unwrap_or(json!("reference")),
+                "input_manifest_hash": first.get("input_manifest_hash").cloned().unwrap_or(json!("")),
+                "request_hash": first.get("input_manifest_hash").cloned().unwrap_or(json!("")),
             },
             "created_at": now_stamp(),
             "updated_at": now_stamp(),
@@ -372,10 +448,17 @@ fn ensure_groups(episode_id: &str) -> Result<(), String> {
                 }
             }
         }
-        if continues && !upstream.is_empty() {
+        if let Some(upstream) = depends_on {
             record["state"]["depends_on_group_id"] = json!(upstream);
         }
         write_record(episode_id, &record)?;
+    }
+    for mut group in existing {
+        if !kept.contains(&group_public_id(&group)) {
+            group["status"] = json!("superseded");
+            group["state"]["superseded_reason"] = json!("regrouped");
+            write_record(episode_id, &group)?;
+        }
     }
     Ok(())
 }
@@ -474,12 +557,10 @@ fn preview_one(
 }
 
 pub fn package_reference_ids(pipe: &Value, group: &Value) -> Vec<String> {
-    let Ok(body) = package_body(pipe, group) else {
-        return Vec::new();
-    };
     let mut ids = Vec::new();
-    if let Some(rows) = body.get("reference_bindings").and_then(Value::as_array) {
-        for row in rows {
+    for body in package_bodies(pipe, group) {
+        let rows = body.get("reference_bindings").and_then(Value::as_array);
+        for row in rows.into_iter().flatten() {
             let kind = row.get("kind").and_then(Value::as_str).unwrap_or("image");
             if kind != "image" {
                 continue;
@@ -494,10 +575,21 @@ pub fn package_reference_ids(pipe: &Value, group: &Value) -> Vec<String> {
     ids
 }
 
-fn package_body(pipe: &Value, group: &Value) -> Result<Value, String> {
-    if let Some(body) = episode_package_body(pipe, group) {
-        return Ok(body);
+fn package_bodies(pipe: &Value, group: &Value) -> Vec<Value> {
+    let bodies: Vec<Value> = group["state"]["shot_ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|id| package_by_shot(pipe, id).cloned())
+        .collect();
+    if !bodies.is_empty() {
+        return bodies;
     }
+    stored_package_body(group).into_iter().collect()
+}
+
+fn stored_package_body(group: &Value) -> Result<Value, String> {
     let series_id = group.get("series_id").and_then(Value::as_str).unwrap_or("");
     let artifact_id = group
         .pointer("/state/package_ref/artifact_id")
@@ -514,15 +606,6 @@ fn package_body(pipe: &Value, group: &Value) -> Result<Value, String> {
         .join(format!("{artifact_id}.json"));
     let env = read_json(&path)?;
     Ok(env.get("body").cloned().unwrap_or(env))
-}
-
-fn episode_package_body(pipe: &Value, group: &Value) -> Option<Value> {
-    let shot_id = group
-        .pointer("/state/shot_ids")
-        .and_then(Value::as_array)
-        .and_then(|rows| rows.first())
-        .and_then(Value::as_str)?;
-    package_by_shot(pipe, shot_id).cloned()
 }
 
 fn group_artifacts(pipe: &Value, shot_ids: &[Value]) -> (Vec<Value>, Vec<Value>, Vec<Value>) {

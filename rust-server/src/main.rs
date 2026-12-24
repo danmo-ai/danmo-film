@@ -13,6 +13,7 @@ mod film_settings;
 mod gate;
 mod gate_stages;
 mod generation;
+mod grouping;
 mod jobs;
 mod library;
 mod llm;
@@ -37,6 +38,7 @@ mod shot_framing;
 mod shot_prose;
 mod speech;
 mod stage_calls;
+mod staging;
 mod stills;
 mod story_context;
 mod takes;
@@ -48,6 +50,7 @@ mod video_plan;
 mod video_prompt;
 mod voices;
 mod workbench;
+mod world_sets;
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -173,6 +176,14 @@ async fn main() {
         .route(
             "/api/long-video/worlds",
             get(api::list_worlds).post(api::create_world),
+        )
+        .route(
+            "/api/long-video/worlds/{world_id}/sets",
+            get(api::world_sets),
+        )
+        .route(
+            "/api/long-video/episodes/{episode_id}/world-proposal",
+            get(api::world_proposal).post(api::confirm_world_proposal),
         )
         .route("/api/assets", get(api::list_assets).post(api::upload_asset))
         .route(

@@ -596,7 +596,7 @@ fn check_characters(registry: &Value, request: &StoryGateRequest, findings: &mut
                     "reuse the unique catalog character instead of creating a duplicate",
                     "deterministic_local",
                     "authored",
-                    "set decision=reuse, existing_character_id and the catalog id/scope",
+                    "use the catalog character_id",
                     &[existing],
                     &["owner_episode_id"],
                 );
@@ -632,7 +632,7 @@ fn check_characters(registry: &Value, request: &StoryGateRequest, findings: &mut
                 "structural.identity_leak",
                 &format!("entities/characters/{id}.json"),
                 "identity_baseline",
-                "major",
+                "minor",
                 "identity_baseline contains narrative or dialogue",
                 "identity_baseline is appearance and identity, not plot action",
                 "needs_llm",
@@ -776,7 +776,7 @@ fn check_locations(registry: &Value, request: &StoryGateRequest, findings: &mut 
                     "reuse the unique catalog location",
                     "deterministic_local",
                     "authored",
-                    "set decision=reuse, existing_location_id and the catalog id/scope",
+                    "use the catalog location_id",
                     &[existing],
                     &[],
                 );
@@ -891,7 +891,7 @@ fn check_props(registry: &Value, request: &StoryGateRequest, findings: &mut Vec<
                     "reuse the unique catalog prop",
                     "deterministic_local",
                     "authored",
-                    "set decision=reuse, existing_prop_id and the catalog id/scope",
+                    "use the catalog prop_id",
                     &[existing],
                     &[],
                 );
@@ -1196,6 +1196,100 @@ fn check_looks(
         }
     }
 }
+/// The scene's light, and who is in it wearing and holding what.
+fn check_scene_state(
+    scene_id: &str,
+    breakdown: &Value,
+    request: &StoryGateRequest,
+    registry: &Value,
+    findings: &mut Vec<GateFinding>,
+) {
+    let file = "artifacts/scenes/{{scene_id}}/breakdown.json";
+    let text = |value: &Value, key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let mut report = |rule: &str, field: &str, problem: String, expected: &str| {
+        push(
+            findings,
+            rule,
+            file,
+            &format!("scene_artifacts.{scene_id}.breakdown.{field}"),
+            "blocker",
+            &problem,
+            expected,
+            "needs_llm",
+            "authored",
+            expected,
+            &[],
+            &[],
+        );
+    };
+    // Blueprints written before the state sheet keep their light elsewhere.
+    let current = request
+        .pipeline
+        .get("contract_version")
+        .and_then(Value::as_str)
+        == Some(crate::story_context::CONTRACT_VERSION);
+    if current && text(breakdown, "light").is_empty() {
+        report(
+            "structural.scene_light",
+            "light",
+            format!("scene {scene_id} has no light"),
+            "the scene's main light direction, colour and contrast",
+        );
+    }
+    let characters = registry
+        .get("characters")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let props = registry_ids(registry, "props", &["prop_id", "id"]);
+    let rows = breakdown
+        .get("cast_state")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for (index, row) in rows.iter().enumerate() {
+        let id = text(row, "character_id");
+        let look = text(row, "look_id");
+        let owned = characters
+            .iter()
+            .find(|character| text(character, "character_id") == id)
+            .and_then(|character| character.get("looks")?.as_array());
+        if !look.is_empty()
+            && owned.is_some_and(|looks| {
+                !looks
+                    .iter()
+                    .any(|item| text(item, "look_id") == look || text(item, "id") == look)
+            })
+        {
+            report(
+                "referential.scene_look",
+                &format!("cast_state[{index}].look_id"),
+                format!("{look} is not a look of {id}"),
+                "a look_id owned by character_id",
+            );
+        }
+        let held = row.get("hand_props").and_then(Value::as_array);
+        for prop in held.into_iter().flatten().filter_map(Value::as_str) {
+            let prop = prop.split(':').next().unwrap_or(prop);
+            if !props.iter().any(|known| known == prop) {
+                report(
+                    "referential.scene_prop",
+                    &format!("cast_state[{index}].hand_props"),
+                    format!("{prop} is not a registered prop"),
+                    "hand_props lists registry prp_id values; create the prop or drop it",
+                );
+            }
+        }
+    }
+}
+
 fn check_breakdown(
     scene: &Value,
     artifact: &Value,
@@ -1365,6 +1459,8 @@ fn check_breakdown(
             }
         }
     }
+
+    check_scene_state(scene_id, breakdown, request, &registry, findings);
 
     let start = scene
         .get("source_start_line")
@@ -1769,28 +1865,6 @@ fn check_beats(scene: &Value, artifact: &Value, findings: &mut Vec<GateFinding>)
                 &[],
             );
         }
-        if beat
-            .get("source_event")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-        {
-            push(
-                findings,
-                "structural.beat_event",
-                "artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/beat.json",
-                &format!("{path}.source_event"),
-                "blocker",
-                "beat source_event is missing",
-                "each beat identifies its source event",
-                "needs_llm",
-                "authored",
-                "write the source event without adding canon",
-                &[],
-                &[],
-            );
-        }
         let start = beat
             .get("source_start_line")
             .and_then(Value::as_i64)
@@ -1957,6 +2031,25 @@ fn check_scene_space(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    if crate::staging::is_staged(artifact) {
+        for problem in crate::staging::problems(artifact, space) {
+            push(
+                findings,
+                "structural.scene_staging",
+                &format!("artifacts/scenes/{scene_id}/staging.json"),
+                &format!("scene_artifacts.{scene_id}.staging"),
+                "blocker",
+                &format!("staging of scene {scene_id}: {problem}"),
+                "everyone in the scene starts on or walks to a character_mark of the set",
+                "needs_llm",
+                "authored",
+                "correct staging.json, or add the named mark to the set",
+                &[],
+                &[],
+            );
+        }
+        return;
+    }
     for kind in ["camera_station", "camera_target"] {
         if !anchors
             .iter()
@@ -1965,7 +2058,7 @@ fn check_scene_space(
             push(
                 findings,
                 "structural.scene_space_anchors",
-                "artifacts/scenes/{{scene_id}}/space.json",
+                &format!("artifacts/scenes/{scene_id}/space.json"),
                 &format!("scene_spaces.{scene_id}.anchors"),
                 "blocker",
                 &format!(
@@ -2005,7 +2098,7 @@ fn check_scene_space(
             push(
                 findings,
                 "referential.scene_space_cast",
-                "artifacts/scenes/{{scene_id}}/space.json",
+                &format!("artifacts/scenes/{scene_id}/space.json"),
                 &format!("scene_spaces.{scene_id}.anchors"),
                 "blocker",
                 &format!(
@@ -2183,9 +2276,43 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_name_in_an_identity_does_not_block() {
+        let mut request = valid_request();
+        request.pipeline["entity_registry"]["characters"][0]["identity_baseline"] =
+            json!("老渡轮“鹭渡三号”的船长");
+        let gate = run_story_gate(&request);
+        assert!(gate
+            .findings
+            .iter()
+            .any(|row| row.rule == "structural.identity_leak" && !row.blocking));
+        assert!(gate.findings.iter().all(|row| !row.blocking));
+    }
+
+    #[test]
     fn valid_story_has_no_blocking_findings() {
         let result = run_story_gate(&valid_request());
         assert!(!result.blocking, "{:?}", result.findings);
+    }
+
+    #[test]
+    fn a_current_blueprint_needs_scene_light_and_a_sound_cast_state() {
+        let mut request = valid_request();
+        request.pipeline["contract_version"] = json!(crate::story_context::CONTRACT_VERSION);
+        let rules = |request: &StoryGateRequest| {
+            run_story_gate(request)
+                .findings
+                .into_iter()
+                .filter(|finding| finding.blocking)
+                .map(|finding| finding.rule)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rules(&request), ["structural.scene_light"]);
+
+        let breakdown = &mut request.pipeline["scene_artifacts"]["sc1"]["breakdown"];
+        breakdown["light"] = json!("cold window light from the left");
+        breakdown["cast_state"] =
+            json!([{"character_id": "chr_lin", "look_id": "", "hand_props": ["prp_ghost"]}]);
+        assert_eq!(rules(&request), ["referential.scene_prop"]);
     }
 
     #[test]

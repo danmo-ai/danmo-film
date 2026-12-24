@@ -93,12 +93,15 @@ const unreviewedStills = computed(
   () => (props.groupPreviews ?? []).filter((group) => group.still_asset_ref && !group.still_approved).length,
 );
 
-const pendingSegmentCount = computed(() =>
-  allPendingSegmentIndices({
+const pendingSegmentCount = computed(() => {
+  const pending = allPendingSegmentIndices({
     shots: props.shots,
     script_pipeline: { workflow: { status: 'completed' } },
-  }).length,
-);
+  }).map((index) => props.shots[index].id);
+  if (!props.groupPreviews?.length) return pending.length;
+  const ids = new Set(pending);
+  return props.groupPreviews.filter((group) => group.shot_ids.some((id) => ids.has(id))).length;
+});
 </script>
 
 <style scoped>

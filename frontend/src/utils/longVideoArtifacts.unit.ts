@@ -72,6 +72,8 @@ const pipeline: ScriptPipeline = {
         location_id: 'loc_from_breakdown',
         location_look_id: 'look_from_breakdown',
         cast_present: ['char_lin'],
+        light: '左侧冷白窗光',
+        cast_state: [{ character_id: 'char_lin', look_id: 'clk_lin', hand_props: ['prp_key'] }],
       },
       analysis: {
         artifact_id: 'analysis_S001',
@@ -163,6 +165,8 @@ assert(story.issueSummary.total === 0 && story.issueSummary.open === 0, 'legacy 
 assert(story.scenes[0].continuity?.story_time === '清晨', 'scene continuity time comes from the breakdown');
 assert(story.scenes[0].continuity?.location_id === 'loc_from_breakdown', 'scene continuity location comes from the breakdown');
 assert(story.scenes[0].continuity?.cast_present?.join(',') === 'char_lin', 'scene continuity cast comes from the breakdown');
+assert(story.scenes[0].continuity?.light === '左侧冷白窗光', 'scene light comes from the breakdown');
+assert(story.scenes[0].continuity?.cast_state?.[0].hand_props?.[0] === 'prp_key', 'carried props come from the breakdown');
 assert(story.scenes[1].continuity === null, 'a scene without a breakdown has no continuity projection');
 
 const artifactOnlyScene: ScriptPipeline = {

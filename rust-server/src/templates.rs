@@ -141,23 +141,15 @@ mod tests {
         assert!(shot.scaffold.get("prop_ids").is_some());
         assert_eq!(shot.scaffold["dialogue_lines"][0]["kind"], "dialogue");
         assert!(shot.scaffold.get("video_prompt").is_some());
-        assert!(shot
-            .scaffold
-            .pointer("/spatial_intent/exit_marks")
-            .is_some());
+        assert!(shot.scaffold.pointer("/spatial_intent/framed").is_some());
         let prop = templates
             .iter()
             .find(|template| template.template_id == "film.story.prop")
             .unwrap();
-        assert!(prop.scaffold.get("decision").is_some());
-        assert!(prop.scaffold.get("existing_prop_id").is_some());
         assert!(prop.scaffold.get("body").is_some());
-        for id in ["film.story.character_look", "film.story.location_look"] {
-            let look = templates
-                .iter()
-                .find(|template| template.template_id == id)
-                .unwrap();
-            assert!(look.scaffold.get("existing_look_id").is_some());
+        // Reuse is told by the id, so no template asks for it.
+        for template in &templates {
+            assert!(template.scaffold.get("decision").is_none());
         }
     }
 }

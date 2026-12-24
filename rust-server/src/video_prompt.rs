@@ -43,6 +43,8 @@ impl Dialect {
 pub enum RefKind {
     /// Tail frame of the previous shot.
     Frame,
+    /// Approved still of the first shot in a group of shots.
+    Still,
     Scene,
     Character,
     Prop,
@@ -53,7 +55,7 @@ impl RefKind {
     /// Lower keeps longer when the model caps reference images.
     fn keep_rank(self) -> u8 {
         match self {
-            Self::Frame => 0,
+            Self::Frame | Self::Still => 0,
             Self::Character => 1,
             Self::Scene => 2,
             Self::Prop => 3,
@@ -63,7 +65,7 @@ impl RefKind {
 
     fn send_rank(self, dialect: Dialect) -> u8 {
         match self {
-            Self::Frame => 0,
+            Self::Frame | Self::Still => 0,
             // Make's multi-subject reference LoRA expects the background last.
             Self::Scene if dialect == Dialect::Make => 5,
             Self::Scene => 1,
@@ -89,7 +91,7 @@ impl Reference {
         let role = match self.kind {
             RefKind::Scene => "location",
             RefKind::Character => "look",
-            RefKind::Frame | RefKind::Prop | RefKind::Extra => "entity",
+            RefKind::Frame | RefKind::Still | RefKind::Prop | RefKind::Extra => "entity",
         };
         json!({
             "asset_ref": self.asset_id,
@@ -134,6 +136,9 @@ fn reference_lines(refs: &[Reference], dialect: Dialect) -> Vec<String> {
             let label = &row.label;
             match row.kind {
                 RefKind::Frame => format!("{tag}：上一镜的结尾画面，本镜从这个画面接续。"),
+                RefKind::Still => {
+                    format!("{tag}：镜头 1 开场的构图参考，之后的镜头按各自描述取景。")
+                }
                 RefKind::Scene => format!(
                     "{tag}：场景“{label}”，只决定空间结构、陈设和光线基调，不要照搬图里的人物。"
                 ),
@@ -381,24 +386,32 @@ fn scene_locks(pipe: &Value, workbench: &Value, shots: &[&Value], style: &str) -
             &location_id,
         );
         let look = location.look(&text_field(shot, "location_look_id"));
-        let light = [look.text("base_lighting"), look.text("atmosphere")]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("，");
+        // A look is shared by scenes at different hours, so the scene's own
+        // light wins. Blueprints without one keep it on the look and staging.
+        let light = scene_fact("light");
+        let lit = if light.is_empty() {
+            let key_light = pipe
+                .pointer(&format!("/scene_artifacts/{scene_id}/staging/key_light"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let of_look = [look.text("base_lighting"), look.text("atmosphere")]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("，");
+            [("主光", key_light), ("光线", of_look)]
+        } else {
+            [("光线", light), ("气氛", scene_fact("atmosphere"))]
+        };
+        let [first, second] = lit;
         let parts = [
             ("地点", location.text("name")),
             ("时间", scene_fact("story_time")),
             ("天气", scene_fact("weather")),
-            (
-                "主光",
-                pipe.pointer(&format!("/scene_artifacts/{scene_id}/staging/key_light"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string(),
-            ),
-            ("光线", light),
+            first,
+            second,
             ("环境", look.text("body")),
             ("陈设", scene_fact("set_dressing")),
             ("画风", style.trim().to_string()),
@@ -555,16 +568,34 @@ fn shot_blocks(pipe: &Value, shot_ids: &[Value], dialect: Dialect) -> String {
         if shot.is_none() && package.is_none() {
             continue;
         }
-        blocks.push(shot_block(shot, package, pipe, dialect));
+        let seconds = shot.map(crate::grouping::duration).unwrap_or(0.0);
+        let several = shot_ids.len() > 1;
+        blocks.push((seconds, shot_block(shot, package, pipe, dialect, several)));
     }
-    if blocks.len() > 1 {
-        blocks = blocks
-            .into_iter()
-            .enumerate()
-            .map(|(index, block)| format!("第 {} 段\n{block}", index + 1))
-            .collect();
+    if blocks.len() < 2 {
+        return blocks.into_iter().map(|(_, block)| block).collect();
     }
-    blocks.join("\n\n")
+    let mut start = 0.0;
+    let timed = blocks
+        .iter()
+        .enumerate()
+        .map(|(index, (seconds, block))| {
+            let end = start + seconds;
+            let head = format!("镜头 {}（{}–{} 秒）", index + 1, clock(start), clock(end));
+            start = end;
+            format!("{head}\n{block}")
+        })
+        .collect::<Vec<_>>();
+    format!(
+        "本片由 {} 个镜头硬切组成，总长 {} 秒，按下面的时间顺序切换。各镜头之间场景、光线、角色长相和服装保持一致；不要叠化，不要增删镜头。\n\n{}",
+        timed.len(),
+        clock(start),
+        timed.join("\n\n")
+    )
+}
+
+fn clock(seconds: f64) -> f64 {
+    (seconds * 10.0).round() / 10.0
 }
 
 fn shot_block(
@@ -572,11 +603,17 @@ fn shot_block(
     package: Option<&Value>,
     pipe: &Value,
     dialect: Dialect,
+    several: bool,
 ) -> String {
     let mut lines = Vec::new();
     if let Some(shot) = shot {
         if let Some(duration) = shot.get("duration_sec").and_then(Value::as_f64) {
-            lines.push(format!("时长：{duration} 秒，一个连续镜头，不切镜。"));
+            let within = if several {
+                "本镜内不切镜"
+            } else {
+                "一个连续镜头，不切镜"
+            };
+            lines.push(format!("时长：{duration} 秒，{within}。"));
         }
         push_fact(&mut lines, "镜头", camera_language(shot, true));
         push_fact(&mut lines, "构图", text_field(shot, "composition"));
@@ -826,19 +863,22 @@ fn cast_summary(shot: &Value, pipe: &Value) -> String {
         .unwrap_or_default()
 }
 
+fn prop_name(pipe: &Value, id: &str) -> String {
+    registry_row(pipe, "props", "prop_id", id)
+        .map(|row| text_field(row, "name"))
+        .unwrap_or_default()
+}
+
 fn prop_names(shot: &Value, pipe: &Value) -> String {
     shot.get("prop_ids")
         .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(Value::as_str)
-                .filter_map(|id| registry_row(pipe, "props", "prop_id", id))
-                .map(|row| text_field(row, "name"))
-                .filter(|name| !name.is_empty())
-                .collect::<Vec<_>>()
-                .join("、")
-        })
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|id| prop_name(pipe, id))
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join("、")
 }
 
 fn screen_side_label(side: &str) -> &'static str {
@@ -1071,6 +1111,17 @@ mod tests {
     }
 
     #[test]
+    fn a_group_of_shots_is_one_prompt_with_timed_cuts() {
+        let prompt = compiled(Dialect::Seedance, &["S001_SH01", "S001_SH02"], true).prompt;
+        assert!(prompt.contains("本片由 2 个镜头硬切组成，总长 12 秒"));
+        assert!(prompt.contains("镜头 1（0–9 秒）"));
+        assert!(prompt.contains("镜头 2（9–12 秒）"));
+        assert_eq!(prompt.matches("场景锁定：").count(), 1);
+        assert_eq!(prompt.matches("角色锁定：").count(), 1);
+        assert!(!prompt.contains("一个连续镜头"));
+    }
+
+    #[test]
     fn every_prompt_field_reaches_the_model() {
         for dialect in [
             Dialect::Seedance,
@@ -1174,6 +1225,47 @@ mod tests {
         };
         assert_eq!(locks("S001_SH01").len(), 2);
         assert_eq!(locks("S001_SH01"), locks("S001_SH02"));
+    }
+
+    fn prompt_of(pipe: &Value) -> String {
+        compile(&CompileInput {
+            pipe,
+            group: &json!({"state": {"shot_ids": ["S001_SH01"]}}),
+            workbench: &json!({}),
+            dialect: Dialect::Plain,
+            style: "",
+            references: &[],
+            generate_audio: true,
+            portrait: false,
+            first_frame: false,
+        })
+        .prompt
+    }
+
+    #[test]
+    fn the_scene_light_wins_over_the_shared_location_look() {
+        let mut pipe = pipe();
+        pipe["scene_artifacts"]["S001"]["breakdown"]["light"] = json!("上午顶光，明亮");
+        pipe["scene_artifacts"]["S001"]["breakdown"]["atmosphere"] = json!("人声嘈杂");
+        let out = prompt_of(&pipe);
+        assert!(out.contains("光线 上午顶光，明亮"));
+        assert!(out.contains("气氛 人声嘈杂"));
+        for stale in ["冷白顶灯", "压抑安静", "大屏红光从右侧打来"] {
+            assert!(!out.contains(stale), "kept {stale}: {out}");
+        }
+    }
+
+    #[test]
+    fn marked_posture_adds_no_sentence_of_its_own() {
+        let mut pipe = pipe();
+        pipe["shot_list"][0]["spatial"] = json!({
+            "entry": [{"character_id": "chr_liu", "posture": "sit"}],
+            "exit": [{"character_id": "chr_liu", "posture": "stand"}]
+        });
+        let out = prompt_of(&pipe);
+        for derived in ["姿态", "坐着起身"] {
+            assert!(!out.contains(derived), "{out}");
+        }
     }
 
     #[test]

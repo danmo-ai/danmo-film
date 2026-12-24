@@ -139,7 +139,6 @@
           <option v-for="option in postureOptions" :key="option.value" :value="option.value">{{ zh ? '出场' : 'Exit ' }}{{ option.label }}</option>
         </select>
         <input v-model="subject.gaze_ref" :placeholder="zh ? '视线目标 character:char_yyy 或 anchor_id' : 'Gaze target character:char_yyy or anchor_id'" />
-        <input v-model="subject.handPropsText" :placeholder="zh ? '手持物 prop_id:left|right|both，多个用逗号分隔' : 'Hand props prop_id:left, ...'" />
       </div>
       <div class="lv-shot-edit__row">
         <label><span>{{ zh ? '本镜入画角色 ID（逗号分隔）' : 'Entering character ids (comma separated)' }}</span><input v-model="spatial.entersText" /></label>
@@ -178,6 +177,7 @@ import { computed, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '@/utils/api';
 import { toast } from '@/utils/feedback';
+import { marksFromDrafts, splitList, type Posture, type SubjectDraft } from '@/utils/longVideoMarks';
 import type {
   LongVideoShotState,
   ShotProductionEditPayload,
@@ -217,8 +217,6 @@ const seam = reactive<SeamDraft>({
 const isPixelSeam = computed(() => seam.continuity === 'pixel_frame' || seam.continuity === 'pixel_video');
 const proposals = props.shot.proposals ?? [];
 
-type Posture = 'stand' | 'sit' | 'lie';
-type SubjectDraft = { character_id: string; anchor_id: string; exit_anchor_id: string; posture: Posture; exit_posture: Posture; gaze_ref: string; handPropsText: string };
 const postureOptions: { value: Posture; label: string }[] = [
   { value: 'stand', label: zh ? '站' : 'stand' },
   { value: 'sit', label: zh ? '坐' : 'sit' },
@@ -250,12 +248,9 @@ for (const cast of props.shot.cast_looks ?? []) {
     posture: entry?.posture ?? 'stand',
     exit_posture: exit?.posture ?? entry?.posture ?? 'stand',
     gaze_ref: entry?.gaze_ref ?? '',
-    handPropsText: (entry?.hand_props ?? []).join(', '),
+    entry,
+    exit,
   });
-}
-
-function splitHandProps(text: string): string[] {
-  return text.split(/[,，、]/).map((s) => s.trim()).filter(Boolean);
 }
 
 function continuityPayload(): Pick<ShotProductionEditPayload, 'transition_in' | 'spatial_intent'> {
@@ -266,26 +261,7 @@ function continuityPayload(): Pick<ShotProductionEditPayload, 'transition_in' | 
     handoff: seam.handoff.trim(),
   };
   if (seam.group_merge) transition.group_merge = seam.group_merge as ShotTransition['group_merge'];
-  const entryMarks = spatial.subjects
-    .filter((s) => s.anchor_id || s.gaze_ref || s.handPropsText.trim())
-    .map((s) => ({
-      character_id: s.character_id,
-      anchor_id: s.anchor_id.trim(),
-      posture: s.posture,
-      gaze_ref: s.gaze_ref.trim() || undefined,
-      hand_props: splitHandProps(s.handPropsText),
-    }));
-  // The server reads exit marks as the whole cast, so one change lists everyone.
-  const changes = spatial.subjects.some((s) => s.exit_anchor_id.trim() || s.exit_posture !== s.posture);
-  const exitMarks = spatial.subjects
-    .filter((s) => changes && (s.exit_anchor_id.trim() || s.anchor_id.trim()))
-    .map((s) => ({
-      character_id: s.character_id,
-      anchor_id: s.exit_anchor_id.trim() || s.anchor_id.trim(),
-      posture: s.exit_posture,
-      gaze_ref: s.gaze_ref.trim() || undefined,
-      hand_props: splitHandProps(s.handPropsText),
-    }));
+  const { entry_marks, exit_marks } = marksFromDrafts(spatial.subjects);
   const intent: ShotSpatialIntent = {
     space_id: spatial.space_id.trim(),
     camera_station_id: spatial.camera_station_id.trim(),
@@ -296,12 +272,12 @@ function continuityPayload(): Pick<ShotProductionEditPayload, 'transition_in' | 
     aspect_ratio: Number(spatial.aspect_ratio) || 0.5625,
     axis_from_ref: spatial.axis_from_ref.trim() || undefined,
     axis_to_ref: spatial.axis_to_ref.trim() || undefined,
-    entry_marks: entryMarks,
-    exit_marks: exitMarks,
-    enters: splitHandProps(spatial.entersText),
-    exits: splitHandProps(spatial.exitsText),
+    entry_marks,
+    exit_marks,
+    enters: splitList(spatial.entersText),
+    exits: splitList(spatial.exitsText),
   };
-  const hasSpatial = Boolean(intent.space_id || intent.camera_station_id || intent.camera_target_id || entryMarks.length);
+  const hasSpatial = Boolean(intent.space_id || intent.camera_station_id || intent.camera_target_id || entry_marks.length);
   return { transition_in: transition, spatial_intent: hasSpatial ? intent : null };
 }
 async function save() {

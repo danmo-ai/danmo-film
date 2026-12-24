@@ -178,6 +178,15 @@ pub fn story_brief(pipeline: &Value) -> Value {
             for key in ["story_time", "location_id", "location_look_id", "space_id"] {
                 scene.insert(key.into(), json!(text(&breakdown, key)));
             }
+            for key in ["weather", "light", "atmosphere", "set_dressing"] {
+                let value = text(&breakdown, key);
+                if !value.is_empty() {
+                    scene.insert(key.into(), json!(value));
+                }
+            }
+            if let Some(state) = breakdown.get("cast_state") {
+                scene.insert("cast_state".into(), state.clone());
+            }
             scene.insert(
                 "cast_present".into(),
                 breakdown.get("cast_present").cloned().unwrap_or(json!([])),
@@ -185,6 +194,7 @@ pub fn story_brief(pipeline: &Value) -> Value {
             for key in ["dramatic_function", "entry_state", "exit_state"]
                 .iter()
                 .chain(ANALYSIS_CRAFT_KEYS)
+                .chain(&["axis", "blocking", "emotional_arc", "size_rhythm"])
             {
                 let value = text(&analysis, key);
                 if !value.is_empty() {
@@ -197,10 +207,7 @@ pub fn story_brief(pipeline: &Value) -> Value {
                     .iter()
                     .map(|beat| {
                         let mut row = Map::new();
-                        for key in ["beat_id", "beat_type", "source_event"]
-                            .iter()
-                            .chain(BEAT_CRAFT_KEYS)
-                        {
+                        for key in ["beat_id", "beat_type"].iter().chain(BEAT_CRAFT_KEYS) {
                             let value = text(beat, key);
                             if !value.is_empty() {
                                 row.insert((*key).into(), json!(value));

@@ -10,7 +10,7 @@ use crate::{
 };
 
 pub const SCHEMA_VERSION: &str = "t1";
-pub const CONTRACT_VERSION: &str = "t1:spatial-v1";
+pub const CONTRACT_VERSION: &str = "t1:spatial-v3";
 
 #[derive(Clone, Debug)]
 pub struct PrepareOptions {

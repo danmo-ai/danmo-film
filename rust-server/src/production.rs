@@ -276,7 +276,7 @@ pub fn blueprint_review(episode_id: &str) -> Result<Value, String> {
         "repair_round": 0,
         "findings": findings,
         "allowed_actions": if blocking { json!([]) } else { json!(["approve"]) },
-        "turns": ["story", "story_review", "direction_intent", "direction_execution", "direction_review"],
+        "turns": ["story", "story_review", "direction_intent", "direction_intent_review", "direction_execution", "direction_review"],
         "story": {
             "blocking": story.blocking,
             "findings": story.findings.len(),

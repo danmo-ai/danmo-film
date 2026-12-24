@@ -300,7 +300,6 @@ fn run_direction_gate_phase(
                 }
             }
             check_shot_performance(shot, index, &path, &mut findings);
-            check_shot_atomicity(shot, index, &path, &mut findings);
             if !shot.get("audio_prompt").is_some_and(Value::is_string) {
                 findings.push(finding(
                     &format!("GATE_direction_execution_{index}_audio"),
@@ -418,6 +417,12 @@ pub fn compile_spatial(pipeline: &mut Value) -> Result<Value, String> {
             }
         }
     }
+    settle_props(pipeline);
+    let shots = pipeline
+        .get("shot_list")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let table = shots
         .iter()
         .map(|shot| {
@@ -448,6 +453,80 @@ pub fn fill_compiled_spatial(pipeline: &mut Value) {
         }
         if let Err(error) = compile_shot(shot, &spaces) {
             shot["spatial_compile_error"] = serde_json::json!(error);
+        }
+    }
+    settle_props(pipeline);
+}
+
+/// A prop is worn in a shot only where that shot's marks write it: a state
+/// carried from shot to shot turns one missed removal into a wrong prompt for the
+/// rest of the scene. Within a shot an exit mark keeps what it does not rewrite.
+/// The result lands in the compiled geometry, and each prop joins `prop_ids`
+/// because it is in the picture. What is in someone's hands is left to the shot's
+/// text.
+fn settle_props(pipeline: &mut Value) {
+    let Some(shots) = pipeline.get_mut("shot_list").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let prop = |entry: &Value| {
+        let entry = entry.as_str().unwrap_or("");
+        entry.split(':').next().unwrap_or(entry).to_string()
+    };
+    for shot in shots {
+        let intent = shot.get("spatial_intent").cloned().unwrap_or_default();
+        let mut in_picture = Vec::new();
+        for (end, field) in [("entry", "entry_marks"), ("exit", "exit_marks")] {
+            let Some(marks) = shot
+                .pointer_mut(&format!("/spatial/{end}"))
+                .and_then(Value::as_array_mut)
+            else {
+                continue;
+            };
+            for mark in marks {
+                let id = mark
+                    .get("character_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let written = |field: &str| {
+                    intent
+                        .get(field)
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .find(|row| row.get("character_id").and_then(Value::as_str) == Some(&id))
+                        .and_then(|row| row.get("worn_props"))
+                        .and_then(Value::as_array)
+                        .cloned()
+                };
+                let worn = written(field)
+                    .or_else(|| written("entry_marks"))
+                    .unwrap_or_default();
+                in_picture.extend(worn.iter().map(prop));
+                if worn.is_empty() {
+                    if let Some(mark) = mark.as_object_mut() {
+                        mark.remove("worn_props");
+                    }
+                } else {
+                    mark["worn_props"] = Value::Array(worn);
+                }
+            }
+        }
+        if !in_picture.is_empty() {
+            let Some(shot) = shot.as_object_mut() else {
+                continue;
+            };
+            let listed = shot
+                .entry("prop_ids")
+                .or_insert_with(|| serde_json::json!([]));
+            let Some(listed) = listed.as_array_mut() else {
+                continue;
+            };
+            for id in in_picture {
+                if !listed.iter().any(|row| row.as_str() == Some(id.as_str())) {
+                    listed.push(serde_json::json!(id));
+                }
+            }
         }
     }
 }
@@ -528,16 +607,8 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
     };
     let mut start_pose = serde_json::json!({"position": station.1, "target": target.1, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
     let mut entry = compile_marks(space, &intent, "entry_marks", &station.1, &target.1)?;
-    let exit_field = if intent
-        .get("exit_marks")
-        .and_then(Value::as_array)
-        .is_some_and(|marks| !marks.is_empty())
-    {
-        "exit_marks"
-    } else {
-        "entry_marks"
-    };
-    let mut exit = compile_marks(space, &intent, exit_field, &end_station.1, &end_target)?;
+    let ends = with_unmoved_exits(&intent);
+    let mut exit = compile_marks(space, &ends, "exit_marks", &end_station.1, &end_target)?;
     // A pan or track without an authored end aim follows whoever walks furthest,
     // as long as the end frame still satisfies the shot size.
     let mut follows = String::new();
@@ -548,7 +619,7 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
                 "y": arrival[1],
                 "z": num(&target.1, "z"),
             });
-            let followed = compile_marks(space, &intent, exit_field, &end_station.1, &aim)?;
+            let followed = compile_marks(space, &ends, "exit_marks", &end_station.1, &aim)?;
             let pose = serde_json::json!({"position": end_station.1, "target": aim, "lens_mm": lens, "sensor_width_mm": 36, "frame_aspect": aspect});
             if validate_framing(shot, &pose, &followed, "end").is_ok() {
                 end_target = aim;
@@ -607,8 +678,8 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
         )?;
         exit = compile_marks(
             space,
-            &intent,
-            exit_field,
+            &ends,
+            "exit_marks",
             &end_pose["position"],
             &end_pose["target"],
         )?;
@@ -628,10 +699,8 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
             "screen_side": subject.get("screen_side").cloned().unwrap_or_default(),
             "facing": "toward",
             "gaze_ref": subject.get("gaze_ref").cloned().unwrap_or(Value::Null),
-            "hand_props": subject.get("hand_props").cloned().unwrap_or(serde_json::json!([])),
             "exit_screen_side": exit_subject.and_then(|row| row.get("screen_side")).cloned().unwrap_or_default(),
             "exit_facing": "toward",
-            "exit_hand_props": exit_subject.and_then(|row| row.get("hand_props")).cloned().unwrap_or(serde_json::json!([])),
         })
     }).collect::<Vec<_>>();
     let speakers = shot
@@ -668,6 +737,29 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
     Ok(())
 }
 
+/// Whoever has no exit mark has not moved: their entry mark is where they end.
+fn with_unmoved_exits(intent: &Value) -> Value {
+    let marks = |field: &str| {
+        intent
+            .get(field)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut exit = marks("exit_marks");
+    for entry in marks("entry_marks") {
+        if !exit
+            .iter()
+            .any(|row| row.get("character_id") == entry.get("character_id"))
+        {
+            exit.push(entry);
+        }
+    }
+    let mut ends = intent.clone();
+    ends["exit_marks"] = Value::Array(exit);
+    ends
+}
+
 /// The character who covers the most ground, with the point they arrive at.
 fn longest_walk(entry: &[Value], exit: &[Value]) -> Option<(String, [f64; 2])> {
     entry
@@ -698,6 +790,9 @@ fn compile_marks(
         return Ok(out);
     };
     let spread = stacking_offsets(space, marks)?;
+    let kept = (field == "exit_marks")
+        .then(|| intent.get("entry_marks").and_then(Value::as_array))
+        .flatten();
     for (mark, offset) in marks.iter().zip(spread) {
         let character_id = mark
             .get("character_id")
@@ -723,9 +818,19 @@ fn compile_marks(
         let mut compiled = serde_json::json!({
             "character_id": character_id, "anchor_id": anchor_id, "position": position,
             "screen_side": side, "facing": "toward", "gaze_ref": mark.get("gaze_ref").cloned().unwrap_or(Value::Null),
-            "hand_props": mark.get("hand_props").cloned().unwrap_or(serde_json::json!([])),
         });
-        crate::mark_pose::pose_mark(&mut compiled, mark, space, marks, camera)?;
+        // Someone who stays on their mark is still sitting or lying there.
+        let mut mark = mark.clone();
+        if mark.get("posture").is_none() {
+            let held = kept.into_iter().flatten().find(|entry| {
+                entry.get("character_id").and_then(Value::as_str) == Some(character_id)
+                    && entry.get("anchor_id").and_then(Value::as_str) == Some(anchor_id)
+            });
+            if let Some(posture) = held.and_then(|entry| entry.get("posture")) {
+                mark["posture"] = posture.clone();
+            }
+        }
+        crate::mark_pose::pose_mark(&mut compiled, &mark, space, marks, camera)?;
         out.push(compiled);
     }
     Ok(out)
@@ -1221,9 +1326,17 @@ fn check_shot_seams(shots: &[Value], findings: &mut Vec<GateFinding>) {
                     shown(after, "anchor_id")
                 ));
             }
-            for key in ["posture", "screen_side", "facing", "hand_props"] {
+            for key in ["posture", "screen_side", "facing"] {
                 // Centre to a side is ordinary coverage; only swapping sides crosses the line.
                 if key == "screen_side" && !swaps_sides(&before, after) {
+                    continue;
+                }
+                // A shot that does not state posture says nothing about it.
+                let unsaid = |mark: &Value| match mark.get(key) {
+                    Some(Value::Array(rows)) => rows.is_empty(),
+                    value => value.is_none_or(Value::is_null),
+                };
+                if key == "posture" && (unsaid(&before) || unsaid(after)) {
                     continue;
                 }
                 if before.get(key) != after.get(key) {
@@ -1457,18 +1570,17 @@ fn check_shot_cast_and_presence(
                         "needs_llm",
                     ));
                 }
-                if let Some(props) = mark.get("hand_props").and_then(Value::as_array) {
-                    for prop in props.iter().filter_map(Value::as_str) {
-                        if !prop_ids.contains(&prop) {
-                            findings.push(finding(
-                                &format!("GATE_direction_hand_prop_{index}_{field}_{mark_index}"),
-                                "referential.hand_prop",
-                                &format!("{path}.spatial_intent.{field}[{mark_index}].hand_props"),
-                                "hand prop is not listed in shot prop_ids",
-                                "hand props also appear in shot prop_ids",
-                                "needs_llm",
-                            ));
-                        }
+                let worn = mark.get("worn_props").and_then(Value::as_array);
+                for prop in worn.into_iter().flatten().filter_map(Value::as_str) {
+                    if !prop_ids.contains(&prop.split(':').next().unwrap_or(prop)) {
+                        findings.push(finding(
+                            &format!("GATE_direction_worn_props_{index}_{field}_{mark_index}"),
+                            "referential.worn_prop",
+                            &format!("{path}.spatial_intent.{field}[{mark_index}].worn_props"),
+                            "worn prop is not listed in shot prop_ids",
+                            "worn props also appear in shot prop_ids",
+                            "needs_llm",
+                        ));
                     }
                 }
             }
@@ -1904,39 +2016,8 @@ fn check_speech_fit(
     }
 }
 
-/// Wording that puts a second camera setup inside one take.
-const INTERNAL_CUTS: &[&str] = &[
-    "随后切",
-    "镜头切",
-    "画面切",
-    "切换至",
-    "切换到",
-    "切至",
-    "交替近景",
-    "近景交替",
-    "正反打交替",
-    "镜头交替",
-    "交替切换",
-];
-
-fn check_shot_atomicity(shot: &Value, index: usize, path: &str, findings: &mut Vec<GateFinding>) {
-    for field in ["video_prompt", "start_visual", "end_visual", "composition"] {
-        let text = shot.get(field).and_then(Value::as_str).unwrap_or("");
-        if let Some(word) = INTERNAL_CUTS.iter().find(|word| text.contains(*word)) {
-            findings.push(finding(
-                &format!("GATE_direction_internal_cut_{index}_{field}"),
-                "continuity.internal_cut",
-                &format!("{path}.{field}"),
-                &format!("one shot describes a cut inside it ({word})"),
-                "describe one continuous camera take; a cut belongs to the next shot",
-                "needs_llm",
-            ));
-        }
-    }
-}
-
-/// A close-up, push-in or flashback the author wrote must be shot that way by a
-/// shot covering that line.
+/// Notes a close-up, push-in or flashback the author seems to have written that no
+/// covering shot shows. Words cannot tell intent for sure, so it never blocks.
 fn check_camera_directives(shots: &[Value], lines: &[&str], findings: &mut Vec<GateFinding>) {
     use crate::script_scan::Directive;
     for (offset, line) in lines.iter().enumerate() {
@@ -1976,7 +2057,7 @@ fn check_camera_directives(shots: &[Value], lines: &[&str], findings: &mut Vec<G
                 }
             });
             if !honored {
-                findings.push(finding(
+                let mut note = finding(
                     &format!(
                         "GATE_direction_author_camera_{number}_{}",
                         directive.label()
@@ -1992,7 +2073,10 @@ fn check_camera_directives(shots: &[Value], lines: &[&str], findings: &mut Vec<G
                         expected.join(" or ")
                     ),
                     "needs_llm",
-                ));
+                );
+                note.severity = "minor".into();
+                note.blocking = false;
+                findings.push(note);
             }
         }
     }
@@ -2191,6 +2275,18 @@ mod tests {
     }
 
     #[test]
+    fn a_character_without_an_exit_mark_stays_on_the_entry_mark() {
+        let ends = with_unmoved_exits(&json!({
+            "entry_marks": [{"character_id": "a", "anchor_id": "m1"}, {"character_id": "b", "anchor_id": "m2"}],
+            "exit_marks": [{"character_id": "a", "anchor_id": "m3"}]
+        }));
+        assert_eq!(
+            ends["exit_marks"],
+            json!([{"character_id": "a", "anchor_id": "m3"}, {"character_id": "b", "anchor_id": "m2"}])
+        );
+    }
+
+    #[test]
     fn intent_gate_checks_story_beat_pacing_before_structure_is_locked() {
         let mut pipeline = json!({
             "target_duration_sec": 10,
@@ -2270,6 +2366,55 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("missing"));
+    }
+
+    #[test]
+    fn props_show_only_where_the_shot_writes_them() {
+        let mark = |props: Value| {
+            let mut mark = json!({"character_id":"chr_a","anchor_id":"mark"});
+            for (key, value) in props.as_object().into_iter().flatten() {
+                mark[key] = value.clone();
+            }
+            mark
+        };
+        let shot = |entry: Value, exit: Value| {
+            json!({
+                "shot_id": "S001_SH01", "scene_id": "S001", "shot_size": "medium",
+                "spatial_intent": {
+                    "space_id":"sp_room","camera_station_id":"cam","camera_target_id":"target",
+                    "entry_marks":[mark(entry)], "exit_marks":[mark(exit)]
+                }
+            })
+        };
+        let mut pipeline = json!({
+            "scene_spaces": [{
+                "space_id": "sp_room", "units": "m", "up_axis": "z",
+                "anchors": [
+                    {"anchor_id":"cam","kind":"camera_station","position":{"x":0.0,"y":-6.0,"z":1.5}},
+                    {"anchor_id":"target","kind":"camera_target","position":{"x":0.0,"y":0.0,"z":1.3}},
+                    {"anchor_id":"mark","kind":"character_mark","position":{"x":0.0,"y":0.0,"z":0.0}}
+                ]
+            }],
+            "scene_artifacts": {"S001": {"breakdown": {"cast_state": [
+                {"character_id":"chr_a","look_id":"clk_a","hand_props":["prp_hat"]}
+            ]}}},
+            "shot_list": [
+                shot(Value::Null, Value::Null),
+                shot(json!({"worn_props": ["prp_glasses"]}), Value::Null),
+                shot(json!({"worn_props": ["prp_glasses"]}), json!({"worn_props": []}))
+            ]
+        });
+        compile_spatial(&mut pipeline).expect("compile result");
+        let worn = |index: usize, end: &str| {
+            pipeline["shot_list"][index]["spatial"][end][0]["worn_props"].clone()
+        };
+        // The scene's opening state is not copied into a shot that names nothing.
+        assert!(worn(0, "entry").is_null());
+        assert!(pipeline["shot_list"][0].get("prop_ids").is_none());
+        assert_eq!(worn(1, "exit"), json!(["prp_glasses"]));
+        assert_eq!(pipeline["shot_list"][1]["prop_ids"], json!(["prp_glasses"]));
+        assert_eq!(worn(2, "entry"), json!(["prp_glasses"]));
+        assert!(worn(2, "exit").is_null());
     }
 
     #[test]
@@ -2420,6 +2565,7 @@ mod tests {
             &mut findings,
         );
         assert_eq!(findings.len(), 3);
+        assert!(findings.iter().all(|finding| !finding.blocking));
         findings.clear();
         check_camera_directives(
             &[
@@ -2431,15 +2577,6 @@ mod tests {
             &mut findings,
         );
         assert!(findings.is_empty(), "{findings:?}");
-    }
-
-    #[test]
-    fn a_cut_inside_one_take_is_blocked_but_cutting_food_is_not() {
-        let mut findings = Vec::new();
-        let shot = json!({"video_prompt": "他切到手指后抬头", "end_visual": "随后切至她的脸"});
-        check_shot_atomicity(&shot, 0, "shot_list[0]", &mut findings);
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].field_path, "shot_list[0].end_visual");
     }
 
     #[test]

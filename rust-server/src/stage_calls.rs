@@ -23,7 +23,8 @@ pub const EXECUTION_FIELDS: &[&str] = &[
 ];
 
 const FILES_REPLY: &str = "Reply with one JSON object and nothing else: {\"files\":[{\"path\":\"…\",\"content\":{…}}],\"delete\":[\"path\"]}. `path` is a template path with its placeholders filled. A file that already exists is patched: send only what changes; nested objects merge, arrays are replaced whole, and null removes a field. In space.json alone, `entities` and `anchors` are merged by their id, so send just the rows you add or change. `delete` is optional. Line numbers, durations, lens, ratios and coordinates are JSON numbers, not strings. Write compact JSON without indentation.";
-const SHOTS_REPLY: &str = "Reply with one JSON object and nothing else: {\"shots\":[{\"shot_id\":\"…\",\"start_visual\":\"…\",\"end_visual\":\"…\",\"video_prompt\":\"…\",\"audio_prompt\":\"…\",\"negative_prompt\":\"…\",\"composition\":\"…\",\"performance\":[{\"character_id\":\"…\",\"action\":\"…\",\"emotion\":\"…\",\"subtext\":\"…\"}]}]}. Include only the shots you were asked for. Write compact JSON without indentation.";
+const FINDINGS_REPLY: &str = "Reply with one JSON object and nothing else: {\"findings\":[{\"shot_id\":\"…\",\"problem\":\"…\",\"fix\":\"…\"}]}. An empty list means the shots are sound. Write compact JSON without indentation.";
+const SHOTS_REPLY: &str = "Reply with one JSON object and nothing else: {\"shots\":[{\"shot_id\":\"…\",\"start_visual\":\"…\",\"end_visual\":\"…\",\"video_prompt\":\"…\",\"audio_prompt\":\"…\",\"negative_prompt\":\"…\",\"composition\":\"…\",\"performance\":[{\"character_id\":\"…\",\"action\":\"…\",\"emotion\":\"…\",\"subtext\":\"…\"}],\"props_in_text\":[\"…\"]}]}. Include only the shots you were asked for. Write compact JSON without indentation.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -31,6 +32,7 @@ pub enum Kind {
     Intent,
     Execution,
     StoryReview,
+    IntentReview,
     DirectionReview,
 }
 
@@ -45,6 +47,11 @@ impl Kind {
                 direction_rules("## Shot intent"),
                 without_execution_fields(&direction_templates),
                 FILES_REPLY,
+            ),
+            Kind::IntentReview => (
+                direction_rules("## Intent review"),
+                without_execution_fields(&direction_templates),
+                FINDINGS_REPLY,
             ),
             Kind::Execution => (
                 direction_rules("## Execution"),
@@ -95,12 +102,10 @@ fn markdown_section(doc: &str, title: &str) -> String {
     out.trim_end().to_string()
 }
 
-/// Story templates, and the shot template plus the per-scene staging card.
+/// Story templates, and the shot template.
 fn split_templates(templates: &str) -> (String, String) {
     let (story, direction) = templates.split_once("\n## 分镜").unwrap_or((templates, ""));
-    let staging = markdown_section(story, "### `artifacts/scenes/{{scene_id}}/staging.json`");
-    let story = story.replace(&staging, "");
-    (story, format!("{staging}\n\n## 分镜{direction}"))
+    (story.to_string(), format!("## 分镜{direction}"))
 }
 
 /// The shot template as the intent call sees it, without the fields the
@@ -175,11 +180,26 @@ pub fn files_listing(workspace: &Path, keep: impl Fn(&str) -> bool) -> String {
         .iter()
         .filter_map(|path| {
             let relative = path.strip_prefix(workspace).ok()?.to_str()?.to_string();
-            let content = library::read_json(path).ok()?;
+            let mut content = library::read_json(path).ok()?;
+            drop_derived_anchors(&mut content);
             keep(&relative).then(|| format!("{relative}: {content}"))
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn drop_derived_anchors(value: &mut Value) {
+    let anchors = match value.get_mut("body") {
+        Some(body) => body.get_mut("anchors"),
+        None => value.get_mut("anchors"),
+    };
+    if let Some(rows) = anchors.and_then(Value::as_array_mut) {
+        rows.retain(|row| {
+            row.get("anchor_id")
+                .and_then(Value::as_str)
+                .is_none_or(|id| !id.starts_with(crate::staging::DERIVED))
+        });
+    }
 }
 
 fn collect_json(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -211,7 +231,10 @@ pub fn is_story_path(path: &str, scope: &[String]) -> bool {
     };
     let parts = rest.split('/').collect::<Vec<_>>();
     let story_file = match parts.as_slice() {
-        [_, name] => matches!(*name, "breakdown.json" | "analysis.json" | "space.json"),
+        [_, name] => matches!(
+            *name,
+            "breakdown.json" | "analysis.json" | "space.json" | "staging.json"
+        ),
         [_, "beats", _, "beat.json"] => true,
         _ => false,
     };
@@ -238,10 +261,7 @@ pub fn is_direction_path(path: &str, scope: &[String]) -> bool {
         return false;
     };
     let parts = rest.split('/').collect::<Vec<_>>();
-    let direction_file = matches!(
-        parts.as_slice(),
-        [_, "staging.json"] | [_, "beats", _, "shots", _, "shot.json"]
-    );
+    let direction_file = matches!(parts.as_slice(), [_, "beats", _, "shots", _, "shot.json"]);
     direction_file && in_scope(path, scope)
 }
 
@@ -324,7 +344,15 @@ pub fn apply_files(
 /// a scene cannot collide.
 pub fn number_shots(reply: &mut Value, scene_id: &str, count: &mut usize) {
     let mut renamed = std::collections::BTreeMap::<String, String>::new();
-    let files = reply.get_mut("files").and_then(Value::as_array_mut);
+    let mut files = reply.get_mut("files").and_then(Value::as_array_mut);
+    // Ids follow the script, so a shot written late does not read as played late.
+    if let Some(files) = files.as_deref_mut() {
+        files.sort_by_key(|file| {
+            file.pointer("/content/source_start_line")
+                .and_then(Value::as_i64)
+                .unwrap_or(i64::MAX)
+        });
+    }
     for file in files.into_iter().flatten() {
         let path = file.get("path").and_then(Value::as_str).unwrap_or("");
         let parts = path.trim().split('/').collect::<Vec<_>>();
@@ -515,6 +543,13 @@ pub fn apply_shots(pipeline: &mut Value, reply: &Value, ids: &[String]) -> usize
         .filter(|(id, _)| ids.iter().any(|item| item == id))
         .collect::<std::collections::BTreeMap<_, _>>();
     let names = shot_prose::Names::from_pipeline(pipeline);
+    let registered = pipeline
+        .pointer("/entity_registry/props")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some(row.get("prop_id")?.as_str()?.to_string()))
+        .collect::<std::collections::BTreeSet<_>>();
     let mut patched = 0;
     for shot in pipeline
         .get_mut("shot_list")
@@ -534,10 +569,48 @@ pub fn apply_shots(pipeline: &mut Value, reply: &Value, ids: &[String]) -> usize
                 shot[*field] = value.clone();
             }
         }
+        add_props(shot, patch, &registered);
         shot_prose::clean(shot, &names);
         patched += 1;
     }
     patched
+}
+
+/// A call that writes a shot's text may name a registered prop its structure
+/// left out, so the prop keeps its reference image. It cannot remove one.
+fn add_props(shot: &mut Value, patch: &Value, registered: &std::collections::BTreeSet<String>) {
+    let mut listed = shot["prop_ids"].as_array().cloned().unwrap_or_default();
+    let before = listed.len();
+    for id in patch["props_in_text"].as_array().into_iter().flatten() {
+        if id.as_str().is_some_and(|id| registered.contains(id)) && !listed.contains(id) {
+            listed.push(id.clone());
+        }
+    }
+    if listed.len() > before {
+        shot["prop_ids"] = Value::Array(listed);
+    }
+}
+
+/// Shots a repair adds are named by the model; an id without its scene would
+/// collide with the same id in another scene.
+pub fn scope_shot_ids(reply: &mut Value, scene_id: &str) {
+    let prefix = format!("{scene_id}_");
+    let files = reply.get_mut("files").and_then(Value::as_array_mut);
+    for file in files.into_iter().flatten() {
+        let path = file.get("path").and_then(Value::as_str).unwrap_or("");
+        let parts = path.trim().split('/').collect::<Vec<_>>();
+        let [head @ .., "shots", old, "shot.json"] = parts.as_slice() else {
+            continue;
+        };
+        if old.starts_with(&prefix) {
+            continue;
+        }
+        let path = format!("{}/shots/{prefix}{old}/shot.json", head.join("/"));
+        file["path"] = json!(path);
+        if let Some(content) = file.get_mut("content").and_then(Value::as_object_mut) {
+            content.remove("shot_id");
+        }
+    }
 }
 
 /// The listed fields of an object, skipping the ones it lacks.
@@ -605,6 +678,47 @@ impl Caller {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_text_call_adds_registered_props_and_removes_none() {
+        let mut pipeline = json!({
+            "entity_registry": {"props": [{"prop_id": "PRP_CUP"}, {"prop_id": "PRP_KEY"}]},
+            "shot_list": [{"shot_id": "S1_SH01", "prop_ids": ["PRP_KEY"]}]
+        });
+        let reply =
+            json!({"shots": [{"shot_id": "S1_SH01", "props_in_text": ["PRP_CUP", "PRP_GHOST"]}]});
+        apply_shots(&mut pipeline, &reply, &["S1_SH01".to_string()]);
+        assert_eq!(
+            pipeline["shot_list"][0]["prop_ids"],
+            json!(["PRP_KEY", "PRP_CUP"])
+        );
+    }
+
+    #[test]
+    fn a_repair_shot_id_carries_its_scene() {
+        let path = |id: &str| format!("artifacts/scenes/S4/beats/S4_B001/shots/{id}/shot.json");
+        let mut reply = json!({"files": [{"path": path("SH001")}, {"path": path("S4_SH02")}]});
+        scope_shot_ids(&mut reply, "S4");
+        assert_eq!(reply["files"][0]["path"], path("S4_SH001"));
+        assert_eq!(reply["files"][1]["path"], path("S4_SH02"));
+    }
+
+    #[test]
+    fn shot_ids_follow_script_lines_not_writing_order() {
+        let shot = |old: &str, line: i64| {
+            json!({
+                "path": format!("artifacts/scenes/S1/beats/S1_B001/shots/{old}/shot.json"),
+                "content": {"source_start_line": line}
+            })
+        };
+        let mut reply = json!({"files": [shot("a", 196), shot("b", 195)]});
+        number_shots(&mut reply, "S1", &mut 0);
+        assert_eq!(reply["files"][0]["content"]["source_start_line"], 195);
+        assert!(reply["files"][0]["path"]
+            .as_str()
+            .unwrap()
+            .contains("S1_SH01"));
+    }
+
     fn templates() -> String {
         crate::templates::read_template_source(&crate::templates::template_source())
             .expect("templates")
@@ -616,12 +730,16 @@ mod tests {
         let story = Kind::Story.system(&templates);
         assert!(story.contains("film.story.scene_beat"));
         assert!(!story.contains("film.direction.shot"));
-        assert!(!story.contains("film.direction.staging"));
+        assert!(story.contains("  blocking:"));
         let intent = Kind::Intent.system(&templates);
         assert!(intent.contains("film.direction.shot"));
-        assert!(intent.contains("film.direction.staging"));
         assert!(intent.contains("## Shot intent"));
         assert!(!intent.contains("## Execution"));
+        assert!(intent.contains("`worn_props`"));
+        assert!(
+            !intent.contains("沿用同场上一镜"),
+            "props do not carry over between shots"
+        );
         assert!(Kind::Execution.system(&templates).contains("## Execution"));
         assert!(Kind::DirectionReview
             .system(&templates)

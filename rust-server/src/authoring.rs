@@ -31,6 +31,8 @@ pub struct AuthoringOptions {
     /// Let the model think before answering; unset follows
     /// `defaults.blueprint_thinking`.
     pub thinking: Option<bool>,
+    /// Keep the stages a failed run of the same inputs already finished.
+    pub resume: bool,
     pub prepare: PrepareOptions,
 }
 
@@ -46,6 +48,7 @@ impl AuthoringOptions {
                     .collect::<Vec<_>>()
             });
         Self {
+            resume: body.get("resume").and_then(Value::as_bool).unwrap_or(false),
             instruction: body
                 .get("instruction")
                 .and_then(Value::as_str)
@@ -169,7 +172,7 @@ pub(crate) fn story_goal_scoped(
     profile: &str,
 ) -> String {
     let goal = format!(
-        "Set up the shared story of this episode in one reply: artifacts/story.json; every character, look, location, location look and prop file; for every writable scene a breakdown.json holding only story_time, weather, set_dressing, location_id, location_look_id, space_id and cast_present; and one space.json per place. Scenes in the same place share one set: write its space.json in the first of them with space_id SPC_<that scene id>, and give the later ones that space_id without writing another. A set holds every character_mark, camera station and target its scenes use, and an entity box for each piece of furniture someone sits, lies or works at. Set director_profile_id={profile}. The episode target is {target} seconds. Do not write analysis.json, beats, occurrences or shot files; one call per scene writes the scene's story next.{}",
+        "Set up the shared story of this episode in one reply: artifacts/story.json; every character, look, location, location look and prop file; for every writable scene a breakdown.json holding only its state sheet (story_time, weather, light, atmosphere, set_dressing, location_id, location_look_id, space_id and cast_state), with time, looks and carried props following on from scene to scene; and one space.json per place (walls, fixed furniture, and a named character_mark for every place someone starts, walks to or comes in by; no cameras). Scenes in the same place share one set, and scenes with different location_id never do, however close the places are (a room and the corridor outside it are two): write its space.json in the first of them with space_id SPC_<that scene id>, and give the later ones that space_id without writing another. A set holds the marks of all its scenes, enough for everyone who is on it at once, and an entity box for each piece of furniture someone sits, lies or works at. Set director_profile_id={profile}. The episode target is {target} seconds. Do not write analysis.json, beats, occurrences or shot files; one call per scene writes the scene's story next.{}",
         scope_rule(scene_ids, "story")
     );
     with_instruction(goal, instruction)
@@ -183,7 +186,7 @@ fn story_scene_goal(instruction: &str, scene_id: &str, seconds: f64, opening: bo
     };
     let turns = (seconds / 25.0).ceil().max(1.0);
     let goal = format!(
-        "Write the story of scene {scene_id} only: its analysis.json and every beats/<beat_id>/beat.json, with beat ids {scene_id}_B001 upward. If its breakdown.json has no dialogue_occurrences or action_occurrences yet, add them to it; otherwise leave that file alone. Use the registry ids of the story setup. This scene runs about {seconds:.0} seconds of the episode: give it at least {turns} hook or turn beats, one near its start and no stretch over 25 seconds without one, splitting a long stretch into several beats.{opening} Write no other file."
+        "Write the story of scene {scene_id} only: its analysis.json, including the director's plan for the scene on the set in space.json (axis, blocking, emotional_arc, size_rhythm), every beats/<beat_id>/beat.json, with beat ids {scene_id}_B001 upward, and staging.json: the mark each character starts on, and by beat who walks, sits down, stands up, comes in or leaves. If its breakdown.json has no dialogue_occurrences or action_occurrences yet, add them to it; otherwise leave that file alone. Use the registry ids of the story setup. This scene runs about {seconds:.0} seconds of the episode: give it at least {turns} hook or turn beats, one near its start and no stretch over 25 seconds without one (only those two beat types count; a reveal does not), splitting a long stretch into several beats.{opening} Write no other file."
     );
     with_instruction(goal, instruction)
 }
@@ -203,7 +206,7 @@ pub(crate) fn direction_intent_goal_scoped(
     profile: &str,
 ) -> String {
     format!(
-        "Author direction shot intent for one part of the episode: its shot.json files, and the scene's staging.json when asked. The rest of the episode is written by other calls. The story gate has passed. Cover every listed beat through source_beat_ids and speak each of its dialogue lines once. Director profile: {}. The whole episode targets {target}s, with a hook within 3s and a hook or turn at least every 30s, computed from the source story beats' beat_type, not shot_function. Do not rewrite story canon.{}",
+        "Author direction shot intent for one part of the episode: its shot.json files, shot to the scene's axis, blocking, emotional_arc and size_rhythm in the brief. The rest of the episode is written by other calls. The story gate has passed. Cover every listed beat through source_beat_ids and speak each of its dialogue lines once. Director profile: {}. The whole episode targets {target}s, with a hook within 3s and a hook or turn at least every 30s, computed from the source story beats' beat_type, not shot_function. Do not rewrite story canon.{}",
         crate::catalogs::director_profile_prompt(profile),
         scope_rule(scene_ids, "direction")
     )
@@ -218,18 +221,13 @@ fn part_task(part: &Part, opening: bool) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let seconds = part.seconds();
-    let staging = if part.index == 0 {
-        "Write the scene's staging.json."
-    } else {
-        "The scene's staging.json is written by its first part; do not write it."
-    };
     let opening = if opening {
         " The first shot opens the episode: it binds the hook beat."
     } else {
         ""
     };
     format!(
-        "Scene {}. Screen time per beat, in seconds: {plan}. Keep this part's shot durations summing to about {seconds:.0}s with at most {} shots, each long enough to speak its lines. A hook or turn beat gets its own shot at the start of that beat. {staging}{opening}",
+        "Scene {}. Screen time per beat, in seconds: {plan}. Keep this part's shot durations summing to about {seconds:.0}s with at most {} shots, each long enough to speak its lines. A hook or turn beat gets its own shot at the start of that beat. This one reply holds the shots of every beat listed above, through the last one.{opening}",
         part.scene_id,
         (seconds / 2.0).ceil().max(1.0)
     )
@@ -278,6 +276,7 @@ enum Stage {
     Story,
     StoryReview,
     Intent,
+    IntentReview,
     Execution,
     DirectionReview,
 }
@@ -288,6 +287,7 @@ impl Stage {
             Stage::Story => "story",
             Stage::StoryReview => "story_review",
             Stage::Intent => "direction_intent",
+            Stage::IntentReview => "direction_intent_review",
             Stage::Execution => "direction_execution",
             Stage::DirectionReview => "direction_review",
         }
@@ -344,6 +344,13 @@ impl Blueprint {
         block("Script (line numbers)", stage_calls::numbered(&self.script))
     }
 
+    fn world_block(&self) -> String {
+        crate::world_sets::story_block(&self.episode_id).unwrap_or_else(|error| {
+            tracing::warn!(%error, "world sets unavailable");
+            String::new()
+        })
+    }
+
     fn story_context(&self) -> String {
         let scene_index = self
             .prepared
@@ -352,10 +359,11 @@ impl Blueprint {
             .cloned()
             .unwrap_or_default();
         format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             self.script_block(),
             block("Scene index (locked)", scene_index),
             block("Catalog", &self.prepared.catalog),
+            self.world_block(),
             block(
                 "Current story files",
                 stage_calls::files_listing(&self.workspace, |path| {
@@ -404,6 +412,8 @@ impl Blueprint {
             stage_calls::is_story_setup_path(path, scope)
         })?;
         self.note_rejected(Stage::Story, &applied.rejected);
+        // The scene calls stage their action on the set as it really is.
+        crate::world_sets::overlay_workspace(&self.workspace)?;
 
         let all = self.scene_ids();
         let scenes = if scope.is_empty() { &all } else { scope };
@@ -416,7 +426,7 @@ impl Blueprint {
             .cloned()
             .unwrap_or_default();
         let shared = format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             self.script_block(),
             block("Scene index (locked)", scene_index),
             block("Catalog", &self.prepared.catalog),
@@ -425,12 +435,14 @@ impl Blueprint {
                 stage_calls::files_listing(&self.workspace, |path| {
                     path == "artifacts/story.json" || path.starts_with("entities/")
                 })
-            )
+            ),
+            block("Scene state sheets", self.state_sheets(all.iter()))
         );
         let users = scenes
             .iter()
             .map(|id| {
                 let breakdown = format!("artifacts/scenes/{id}/breakdown.json");
+                let space = self.space_path(&pipeline, id);
                 let goal = story_scene_goal(
                     instruction,
                     id,
@@ -441,7 +453,9 @@ impl Blueprint {
                     "{shared}{}{}",
                     block(
                         "This scene",
-                        stage_calls::files_listing(&self.workspace, |path| path == breakdown)
+                        stage_calls::files_listing(&self.workspace, |path| {
+                            path == breakdown || path == space
+                        })
                     ),
                     block("Task", goal)
                 )
@@ -458,6 +472,7 @@ impl Blueprint {
             })?;
             self.note_rejected(Stage::Story, &applied.rejected);
         }
+        self.complete_sets()?;
         crate::artifacts::normalize_duplicate_beat_ids(&self.workspace)?;
         Ok(())
     }
@@ -471,7 +486,28 @@ impl Blueprint {
             stage_calls::is_story_path(path, scope)
         })?;
         self.note_rejected(stage, &applied.rejected);
+        self.complete_sets()?;
         crate::artifacts::normalize_duplicate_beat_ids(&self.workspace)?;
+        Ok(())
+    }
+
+    /// Completes each staged set with the marks its scenes name.
+    fn complete_sets(&self) -> Result<(), String> {
+        let pipeline = self.load()?;
+        for scene_id in self.scene_ids() {
+            let path = self.workspace.join(self.space_path(&pipeline, &scene_id));
+            let staging = self
+                .workspace
+                .join(format!("artifacts/scenes/{scene_id}/staging.json"));
+            let (Ok(staging), Ok(mut space)) = (read_json(&staging), read_json(&path)) else {
+                continue;
+            };
+            let added = crate::staging::add_missing_marks(&staging, &mut space);
+            if !added.is_empty() {
+                tracing::warn!(%scene_id, ?added, "added marks the staging names");
+                write_json(&path, &space)?;
+            }
+        }
         Ok(())
     }
 
@@ -486,8 +522,41 @@ impl Blueprint {
                 let id = scene.get("scene_id").and_then(Value::as_str).unwrap_or("");
                 scene_ids.iter().any(|item| item == id)
             });
+            // The opening hands of a scene would read as the hands of every shot.
+            for scene in scenes {
+                let cast = scene.get_mut("cast_state").and_then(Value::as_array_mut);
+                for row in cast.into_iter().flatten() {
+                    if let Some(row) = row.as_object_mut() {
+                        row.remove("hand_props");
+                    }
+                }
+            }
         }
         Ok(brief)
+    }
+
+    /// Every scene's time, light, looks and carried props, so a scene written
+    /// on its own still follows on from its neighbours.
+    fn state_sheets<'a>(&self, scene_ids: impl Iterator<Item = &'a String>) -> Value {
+        const KEYS: [&str; 8] = [
+            "scene_id",
+            "story_time",
+            "weather",
+            "light",
+            "atmosphere",
+            "set_dressing",
+            "location_id",
+            "cast_state",
+        ];
+        scene_ids
+            .filter_map(|id| {
+                let path = format!("artifacts/scenes/{id}/breakdown.json");
+                let sheet = read_json(&self.workspace.join(path)).ok()?;
+                let mut row = sheet.as_object()?.clone();
+                row.retain(|key, _| KEYS.contains(&key.as_str()));
+                Some(Value::Object(row))
+            })
+            .collect()
     }
 
     /// The file holding the set a scene is shot on; scenes may share one.
@@ -580,6 +649,55 @@ impl Blueprint {
         self.order_shots(&written, false)
     }
 
+    /// Finds problems two ways, fixes them in one repair and leaves the gate to
+    /// confirm: the gate reads the structure while the model reads each scene's
+    /// shots against the script for what no rule can judge. Returns whether a
+    /// repair ran.
+    async fn review_intent(&self) -> Result<bool, String> {
+        let pipeline = self.load()?;
+        let scenes = self.direction_scenes();
+        let users = scenes
+            .iter()
+            .map(|scene_id| {
+                let mine = [scene_id.clone()];
+                Ok(format!(
+                    "{}{}{}",
+                    self.scene_context(&pipeline, None, scene_id)?,
+                    block(
+                        "Current direction files",
+                        stage_calls::files_listing(&self.workspace, |path| {
+                            stage_calls::is_direction_path(path, &mine)
+                        })
+                    ),
+                    block(
+                        "Task",
+                        format!("Review the shot intent of scene {scene_id} against the script.")
+                    )
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut open = self.blockers(Stage::Intent)?;
+        self.log_gate(Stage::IntentReview, open.len());
+        let replies = self
+            .ask_all(Stage::IntentReview, Kind::IntentReview, users)
+            .await?;
+        for reply in replies {
+            if let Some(reply) = readable(reply)? {
+                open.extend(review_findings(&pipeline, &reply));
+            }
+        }
+        if open.is_empty() {
+            return Ok(false);
+        }
+        if let Err(error) = self.repair_intent(&open).await {
+            if !error.contains(stage_calls::UNREADABLE) {
+                return Err(error);
+            }
+            tracing::warn!(%error, "intent review repair ignored");
+        }
+        Ok(true)
+    }
+
     /// One repair call per scene that has findings, side by side.
     async fn repair_intent(&self, open: &[String]) -> Result<(), String> {
         let pipeline = self.load()?;
@@ -616,6 +734,7 @@ impl Blueprint {
                 }
             };
             stage_calls::drop_execution_fields(&mut reply);
+            stage_calls::scope_shot_ids(&mut reply, scene_id);
             let pacing = lines.iter().any(|line| line.contains("hook/turn"));
             if pacing {
                 stage_calls::keep_beat_type_only(&mut reply);
@@ -623,6 +742,7 @@ impl Blueprint {
             let mine = [scene_id.clone()];
             let space = self.space_path(&pipeline, scene_id);
             let own_space = format!("artifacts/scenes/{scene_id}/space.json");
+            let staging = format!("artifacts/scenes/{scene_id}/staging.json");
             let beats = format!("artifacts/scenes/{scene_id}/beats/");
             let applied = stage_calls::apply_files(&self.workspace, &reply, |path| {
                 // A blocked repair may need a camera station the scene lacks, or
@@ -630,6 +750,7 @@ impl Blueprint {
                 stage_calls::is_direction_path(path, &mine)
                     || path == space
                     || path == own_space
+                    || path == staging
                     || (pacing && path.starts_with(&beats) && path.ends_with("/beat.json"))
             })?;
             self.note_rejected(Stage::Intent, &applied.rejected);
@@ -775,14 +896,23 @@ impl Blueprint {
     fn blockers(&self, stage: Stage) -> Result<Vec<String>, String> {
         let source = &self.prepared.pipeline;
         match stage {
-            Stage::Story | Stage::StoryReview => story_gate_blockers(
-                &self.workspace,
-                &self.script,
-                &self.episode_id,
-                &self.prepared.catalog,
-                source,
-            ),
-            Stage::Intent => direction_gate_blockers(&self.workspace, &self.script, false, source),
+            Stage::Story | Stage::StoryReview => {
+                let mut blockers = story_gate_blockers(
+                    &self.workspace,
+                    &self.script,
+                    &self.episode_id,
+                    &self.prepared.catalog,
+                    source,
+                )?;
+                blockers.extend(unstaged_scenes(
+                    &self.workspace,
+                    &self.prepared.story_scene_ids,
+                ));
+                Ok(blockers)
+            }
+            Stage::Intent | Stage::IntentReview => {
+                direction_gate_blockers(&self.workspace, &self.script, false, source)
+            }
             Stage::Execution | Stage::DirectionReview => {
                 direction_gate_blockers(&self.workspace, &self.script, true, source)
             }
@@ -829,7 +959,7 @@ impl Blueprint {
                     };
                     self.write_story(stage, kind, &task).await
                 }
-                Stage::Intent => self.repair_intent(&open).await,
+                Stage::Intent | Stage::IntentReview => self.repair_intent(&open).await,
                 Stage::Execution | Stage::DirectionReview => {
                     let pipeline = self.load()?;
                     let targets = self.target_shots(&pipeline);
@@ -898,9 +1028,33 @@ fn readable(reply: Result<Value, String>) -> Result<Option<Value>, String> {
 
 fn repair_task(open: &[String]) -> String {
     format!(
-        "The gate still blocks. Fix only what these findings name and return only what you change. Do not rewrite, add or delete anything else.\n\n- {}",
+        "The gate and the review found these problems. Fix only what these findings name and return only what you change. Do not rewrite, add or delete anything else.\n\n- {}",
         open.join("\n- ")
     )
+}
+
+/// Model findings as repair lines, led by the shot id that routes them to their
+/// scene. A finding about no existing shot is dropped.
+fn review_findings(pipeline: &Value, reply: &Value) -> Vec<String> {
+    let shots = pipeline
+        .get("shot_list")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|shot| shot.get("shot_id")?.as_str())
+        .collect::<BTreeSet<_>>();
+    reply
+        .get("findings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let text = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or("").trim();
+            let (id, problem) = (text("shot_id"), text("problem"));
+            (shots.contains(id) && !problem.is_empty())
+                .then(|| format!("{id}: {problem} (fix: {})", text("fix")))
+        })
+        .collect()
 }
 
 /// Narrows a story brief to the beats of one part and the lines they cover.
@@ -934,7 +1088,6 @@ fn is_part_path(path: &str, part: &Part) -> bool {
         return false;
     }
     match path.split('/').collect::<Vec<_>>().as_slice() {
-        [.., "staging.json"] => part.index == 0,
         [.., "beats", beat, "shots", _, "shot.json"] => {
             part.beats.iter().any(|row| row.id == *beat)
         }
@@ -1060,6 +1213,60 @@ fn remove_shots(workspace: &Path, scene_ids: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// How far a run got before it stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Done {
+    Nothing,
+    Story,
+    Intent,
+    Execution,
+}
+
+const CHECKPOINT: &str = "checkpoint.json";
+
+/// Everything the finished stages were written from. A checkpoint made from
+/// anything else must not be continued.
+fn checkpoint_key(prepared: &PreparedPipeline, instruction: &str) -> Value {
+    let field = |key: &str| prepared.pipeline.get(key).cloned().unwrap_or_default();
+    json!({
+        "source_hash": field("source_hash"),
+        "contract_version": field("contract_version"),
+        "target_duration_sec": field("target_duration_sec"),
+        "director_profile_id": prepared.pipeline.pointer("/story_map/director_profile_id"),
+        "story_scene_ids": prepared.story_scene_ids,
+        "changed_scene_ids": prepared.changed_scene_ids,
+        "instruction": instruction,
+    })
+}
+
+fn read_checkpoint(workspace: &Path, key: &Value) -> Done {
+    let Ok(saved) = read_json(&workspace.join(CHECKPOINT)) else {
+        return Done::Nothing;
+    };
+    if saved.get("key") != Some(key) {
+        return Done::Nothing;
+    }
+    match saved.get("done").and_then(Value::as_str) {
+        Some("story") => Done::Story,
+        Some("intent") => Done::Intent,
+        Some("execution") => Done::Execution,
+        _ => Done::Nothing,
+    }
+}
+
+fn write_checkpoint(workspace: &Path, key: &Value, done: Done) -> Result<(), String> {
+    let done = match done {
+        Done::Nothing => "nothing",
+        Done::Story => "story",
+        Done::Intent => "intent",
+        Done::Execution => "execution",
+    };
+    write_json(
+        &workspace.join(CHECKPOINT),
+        &json!({"key": key, "done": done}),
+    )
+}
+
 async fn author_episode(
     episode_id: &str,
     options: &AuthoringOptions,
@@ -1093,14 +1300,23 @@ async fn author_episode(
         .and_then(Value::as_str)
         .unwrap_or("default")
         .to_string();
-    // A reused workspace must not hand a rewritten scene its previous story.
-    for scene_id in &prepared.story_scene_ids {
-        let stale = workspace.join("artifacts/scenes").join(scene_id);
-        if stale.exists() {
-            std::fs::remove_dir_all(&stale).map_err(|error| error.to_string())?;
+    let key = checkpoint_key(&prepared, &options.instruction);
+    let done = if options.resume {
+        read_checkpoint(&workspace, &key)
+    } else {
+        Done::Nothing
+    };
+    if done == Done::Nothing {
+        write_checkpoint(&workspace, &key, done)?;
+        // A reused workspace must not hand a rewritten scene its previous story.
+        for scene_id in &prepared.story_scene_ids {
+            let stale = workspace.join("artifacts/scenes").join(scene_id);
+            if stale.exists() {
+                std::fs::remove_dir_all(&stale).map_err(|error| error.to_string())?;
+            }
         }
+        crate::artifacts::write_workspace(&workspace, &prepared.pipeline)?;
     }
-    crate::artifacts::write_workspace(&workspace, &prepared.pipeline)?;
     story_context::write_workspace_catalog(&workspace, episode_id, &prepared.catalog)?;
 
     if prepared.no_content_changes && options.instruction.is_empty() {
@@ -1147,7 +1363,8 @@ async fn author_episode(
     let mut repairs = Vec::new();
     let mut reviews = serde_json::Map::new();
 
-    if !run.prepared.story_scene_ids.is_empty() || !options.instruction.is_empty() {
+    let story_wanted = !run.prepared.story_scene_ids.is_empty() || !options.instruction.is_empty();
+    if done < Done::Story && story_wanted {
         report_progress(progress, "story_scenes", 0.1);
         run.author_story(&options.instruction).await?;
         if run.close_gate(Stage::Story).await? {
@@ -1181,21 +1398,30 @@ async fn author_episode(
         ));
     }
 
-    report_progress(progress, "direction_scenes", 0.46);
-    run.author_intent().await?;
-    if run.close_gate(Stage::Intent).await? {
-        repairs.push("direction_intent");
+    if done < Done::Intent {
+        write_checkpoint(&run.workspace, &key, Done::Story)?;
+        report_progress(progress, "direction_scenes", 0.46);
+        run.author_intent().await?;
+        let reviewed = film_settings::blueprint_flag_or("blueprint_intent_review", true)
+            && run.review_intent().await?;
+        if run.close_gate(Stage::Intent).await? || reviewed {
+            repairs.push("direction_intent");
+        }
+        write_checkpoint(&run.workspace, &key, Done::Intent)?;
     }
 
-    report_progress(progress, "direction_execution", 0.64);
     let targets = run.target_shots(&run.load()?);
     if targets.is_empty() {
         return Err("direction produced no shots".into());
     }
-    run.write_execution(&direction_execution_goal_scoped(&run.profile), &targets)
-        .await?;
-    if run.close_gate(Stage::Execution).await? {
-        repairs.push("direction_execution");
+    if done < Done::Execution {
+        report_progress(progress, "direction_execution", 0.64);
+        run.write_execution(&direction_execution_goal_scoped(&run.profile), &targets)
+            .await?;
+        if run.close_gate(Stage::Execution).await? {
+            repairs.push("direction_execution");
+        }
+        write_checkpoint(&run.workspace, &key, Done::Execution)?;
     }
 
     if review {
@@ -1265,6 +1491,7 @@ async fn author_episode(
                 .unwrap_or(0)
         ));
     }
+    let _ = std::fs::remove_file(run.workspace.join(CHECKPOINT));
     Ok(json!({"repair_turns": repairs, "reviews": reviews}))
 }
 
@@ -1312,7 +1539,7 @@ pub fn stage_model_label(stage: &str, run_model: &str) -> Result<String, String>
     model_label(&stage_model_ref(stage, run_model))
 }
 
-struct StageModels([(Stage, String); 5]);
+struct StageModels([(Stage, String); 6]);
 
 impl StageModels {
     fn resolve(run_model: &str) -> Result<Self, String> {
@@ -1325,6 +1552,7 @@ impl StageModels {
             pick(Stage::Story)?,
             pick(Stage::StoryReview)?,
             pick(Stage::Intent)?,
+            pick(Stage::IntentReview)?,
             pick(Stage::Execution)?,
             pick(Stage::DirectionReview)?,
         ]))
@@ -1339,6 +1567,25 @@ impl StageModels {
     }
 }
 
+/// A scene written now states its positions; the gate alone cannot ask for
+/// them, since earlier episodes were shot from camera anchors instead.
+fn unstaged_scenes(workspace: &std::path::Path, scene_ids: &[String]) -> Vec<String> {
+    scene_ids
+        .iter()
+        .filter(|id| {
+            let path = workspace.join(format!("artifacts/scenes/{id}/staging.json"));
+            read_json(&path).ok().is_none_or(|staging| {
+                !staging.get("body").unwrap_or(&staging)["positions"].is_array()
+            })
+        })
+        .map(|id| {
+            format!(
+                "scene {id}: write artifacts/scenes/{id}/staging.json with the positions everyone starts from and the moves"
+            )
+        })
+        .collect()
+}
+
 /// The blocking findings of the story gate; empty when the stage may move on.
 fn story_gate_blockers(
     workspace: &std::path::Path,
@@ -1348,6 +1595,7 @@ fn story_gate_blockers(
     source_lock: &Value,
 ) -> Result<Vec<String>, String> {
     crate::artifacts::resolve_occurrence_speakers(workspace)?;
+    crate::world_sets::overlay_workspace(workspace)?;
     let mut story_pipeline = crate::artifacts::load_workspace(workspace)?;
     apply_source_lock(&mut story_pipeline, source_lock);
     normalize_entity_ownership(&mut story_pipeline, episode_id, catalog);
@@ -1366,10 +1614,22 @@ fn direction_gate_blockers(
     execution: bool,
     source_lock: &Value,
 ) -> Result<Vec<String>, String> {
+    crate::world_sets::overlay_workspace(workspace)?;
     let mut pipeline = crate::artifacts::load_workspace(workspace)?;
     apply_source_lock(&mut pipeline, source_lock);
     if !execution {
-        crate::settle::settle(&mut pipeline, script);
+        let dropped = crate::settle::settle(&mut pipeline, script);
+        if !dropped.is_empty() {
+            let _ = logs::append(json!({
+                "kind": "gate",
+                "operation": "blueprint",
+                "step": "direction_intent",
+                "gate": "unregistered_props_removed",
+                "status": "completed",
+                "episode_id": workspace.file_name().and_then(|name| name.to_str()),
+                "prop_ids": dropped,
+            }));
+        }
     }
     compile_spatial(&mut pipeline)?;
     crate::artifacts::write_workspace(workspace, &pipeline)?;
@@ -1493,6 +1753,49 @@ fn with_scope(mut goal: String, scene_ids: &[String], stage: &str) -> String {
     goal
 }
 
+/// The ids a catalog collection holds, or with `nested`, the ids of its looks.
+fn catalog_ids<'a>(
+    catalog: &'a Value,
+    collection: &str,
+    nested: Option<&'a str>,
+) -> impl Iterator<Item = &'a str> {
+    let id_key = match (collection, nested) {
+        (_, Some(_)) => "look_id",
+        ("characters", _) => "character_id",
+        ("locations", _) => "location_id",
+        _ => "prop_id",
+    };
+    catalog
+        .get(collection)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(move |row| match nested {
+            Some(key) => row
+                .get(key)
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            None => std::slice::from_ref(row),
+        })
+        .filter_map(move |row| row.get(id_key).or_else(|| row.get("id"))?.as_str())
+}
+
+/// Keeping a catalog id is what says an entity is reused.
+fn decide(row: &mut Value, existing_key: &str, reused: Option<&str>) {
+    let written = row.get("decision").and_then(Value::as_str);
+    if written.is_some_and(|decision| !decision.is_empty()) || !row.is_object() {
+        return;
+    }
+    match reused {
+        Some(id) => {
+            row["decision"] = json!("reuse");
+            row[existing_key] = json!(id);
+        }
+        None => row["decision"] = json!("create"),
+    }
+}
+
 fn normalize_entity_ownership(pipeline: &mut Value, episode_id: &str, catalog: &Value) {
     let Some(registry) = pipeline
         .get_mut("entity_registry")
@@ -1509,6 +1812,9 @@ fn normalize_entity_ownership(pipeline: &mut Value, episode_id: &str, catalog: &
             continue;
         };
         for row in rows {
+            let id = row.get(id_key).and_then(Value::as_str).unwrap_or("");
+            let reused = catalog_ids(catalog, collection, None).find(|known| *known == id);
+            decide(row, existing_key, reused);
             if row
                 .get("decision")
                 .and_then(Value::as_str)
@@ -1540,6 +1846,14 @@ fn normalize_entity_ownership(pipeline: &mut Value, episode_id: &str, catalog: &
             }
             if let Some(looks) = row.get_mut("looks").and_then(Value::as_array_mut) {
                 for look in looks {
+                    let id = look
+                        .get("look_id")
+                        .or_else(|| look.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let reused =
+                        catalog_ids(catalog, collection, Some("looks")).find(|known| *known == id);
+                    decide(look, "existing_look_id", reused);
                     if look
                         .get("decision")
                         .and_then(Value::as_str)
@@ -1605,11 +1919,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_checkpoint_resumes_only_the_inputs_it_was_written_from() {
+        let dir = std::env::temp_dir().join(format!("checkpoint-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = json!({"source_hash": "a", "instruction": ""});
+        assert_eq!(read_checkpoint(&dir, &key), Done::Nothing);
+        write_checkpoint(&dir, &key, Done::Intent).unwrap();
+        assert_eq!(read_checkpoint(&dir, &key), Done::Intent);
+        let edited = json!({"source_hash": "b", "instruction": ""});
+        assert_eq!(read_checkpoint(&dir, &edited), Done::Nothing);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn review_findings_become_repair_lines_for_shots_that_exist() {
+        let pipeline = json!({"shot_list": [{"shot_id": "S001_SH01", "scene_id": "S001"}]});
+        let reply = json!({"findings": [
+            {"shot_id": "S001_SH01", "problem": "the umbrella is missing", "fix": "name it in prop_ids"},
+            {"shot_id": "S009_SH09", "problem": "no such shot"},
+            {"shot_id": "S001_SH01", "problem": "  "}
+        ]});
+        let lines = review_findings(&pipeline, &reply);
+        assert_eq!(
+            lines,
+            ["S001_SH01: the umbrella is missing (fix: name it in prop_ids)"]
+        );
+        assert_eq!(
+            route_findings(&pipeline, &["S001".into()], &lines),
+            [("S001".to_string(), lines)]
+        );
+    }
+
+    #[test]
+    fn a_catalog_id_means_the_entity_is_reused() {
+        let catalog = json!({"characters": [{
+            "character_id": "chr_old", "scope": "series",
+            "looks": [{"look_id": "clk_old", "scope": "series"}]
+        }]});
+        let mut pipeline = json!({"entity_registry": {"characters": [
+            {"character_id": "chr_old", "looks": [{"look_id": "clk_old"}, {"look_id": "clk_new"}]},
+            {"character_id": "chr_new"}
+        ]}});
+        normalize_entity_ownership(&mut pipeline, "ep1", &catalog);
+        let rows = &pipeline["entity_registry"]["characters"];
+        assert_eq!(rows[0]["decision"], "reuse");
+        assert_eq!(rows[0]["existing_character_id"], "chr_old");
+        assert_eq!(rows[0]["scope"], "series");
+        assert_eq!(rows[0]["looks"][0]["existing_look_id"], "clk_old");
+        assert_eq!(rows[0]["looks"][1]["decision"], "create");
+        assert_eq!(rows[1]["decision"], "create");
+        assert_eq!(rows[1]["owner_episode_id"], "ep1");
+    }
+
+    #[test]
     fn completed_execution_without_prompt_fields_is_blocked_by_gate() {
         let temp = tempfile::tempdir().expect("temp workspace");
         let workspace = temp.path();
         let mut pipeline = json!({
-            "schema_version":"t1", "contract_version":"t1:spatial-v1",
+            "schema_version":"t1", "contract_version":"t1:spatial-v2",
             "script_id":"script_test", "source_hash":"hash", "target_duration_sec":10,
             "scene_index":[{"scene_id":"S001","source_start_line":1,"source_end_line":1}],
             "scene_artifacts":{"S001":{

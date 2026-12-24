@@ -5,6 +5,7 @@ import type {
   ScriptRuleFinding,
   ScriptSceneArtifact,
   ScriptSceneBeat,
+  ScriptSceneCastState,
   ScriptSceneIndexEntry,
   ScriptShotListItem,
 } from '@/types';
@@ -44,6 +45,10 @@ export interface StorySceneProjection {
     location_id?: string;
     location_look_id?: string;
     cast_present?: string[];
+    weather?: string;
+    light?: string;
+    atmosphere?: string;
+    cast_state?: ScriptSceneCastState[];
   } | null;
 }
 
@@ -421,6 +426,10 @@ export function buildStoryProjection(pipeline?: ScriptPipeline | null): StoryPro
             location_id: breakdown.location_id,
             location_look_id: breakdown.location_look_id,
             cast_present: breakdown.cast_present,
+            weather: breakdown.weather,
+            light: breakdown.light,
+            atmosphere: breakdown.atmosphere,
+            cast_state: breakdown.cast_state,
           }
         : null,
     };

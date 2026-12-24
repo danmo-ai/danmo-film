@@ -15,6 +15,8 @@ import type {
   LongVideoSeriesState,
   LongVideoSeriesSummary,
   PrevizWorldSummary,
+  WorldProposalItem,
+  WorldSet,
   LongVideoShotState,
   NovelAuditResult,
   NovelBibleResult,
@@ -203,6 +205,7 @@ export type FilmSettingsPayload = {
     story_llm?: string;
     direction_llm?: string;
     review_llm?: string;
+    blueprint_intent_review?: boolean;
     blueprint_review?: boolean;
     blueprint_thinking?: boolean;
   };
@@ -1600,6 +1603,29 @@ export const api = {
     async listPrevizWorlds(): Promise<PrevizWorldSummary[]> {
       const response = await client.get('/api/long-video/worlds');
       return (response.data?.items || []) as PrevizWorldSummary[];
+    },
+
+    async listWorldSets(worldId: string): Promise<WorldSet[]> {
+      const response = await client.get(`/api/long-video/worlds/${encodeURIComponent(worldId)}/sets`);
+      return (response.data?.sets || []) as WorldSet[];
+    },
+
+    async getWorldProposal(episodeId: string): Promise<{ sets: WorldSet[]; items: WorldProposalItem[] }> {
+      const response = await client.get(
+        `/api/long-video/episodes/${encodeURIComponent(episodeId)}/world-proposal`,
+      );
+      return response.data as { sets: WorldSet[]; items: WorldProposalItem[] };
+    },
+
+    async confirmWorldProposal(
+      episodeId: string,
+      items: Array<Record<string, unknown>>,
+    ): Promise<{ new_sets: number; new_fixtures: number }> {
+      const response = await client.post(
+        `/api/long-video/episodes/${encodeURIComponent(episodeId)}/world-proposal`,
+        { items },
+      );
+      return response.data as { new_sets: number; new_fixtures: number };
     },
 
     async createPrevizWorld(worldId: string): Promise<PrevizWorldSummary> {

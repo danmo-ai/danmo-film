@@ -81,6 +81,7 @@ pub struct PlanInput<'a> {
 }
 
 /// What reference images are chosen from.
+#[derive(Clone, Copy)]
 struct Sources<'a> {
     pipe: &'a Value,
     group: &'a Value,
@@ -197,6 +198,30 @@ impl Planner {
     }
 }
 
+/// How large a shot group the model can generate in one request, or `None`
+/// when it takes one shot at a time or the series asks for that.
+pub fn grouping_limits(episode_id: &str, model_profile: &str) -> Option<crate::grouping::Limits> {
+    if episode_setting(episode_id, "", "shot_grouping").as_deref() == Some("off") {
+        return None;
+    }
+    let requested = episode_setting(episode_id, model_profile, "segment_video_model")
+        .filter(|model| model.contains('/'))
+        .unwrap_or_default();
+    let target = video_target(&requested).ok()?;
+    let protocol =
+        film_settings::saved_media_protocol(&target.profile_id, &target.model_id, "video").ok()?;
+    let user = film_settings::saved_model_capability(&target.profile_id, &target.model_id).ok()?;
+    let spec = spec_for(&protocol, &target.model_id, user.as_ref()).ok()?;
+    let max_duration_sec = spec
+        .capability
+        .max_duration_sec
+        .filter(|_| spec.multi_shot)?;
+    Some(crate::grouping::Limits {
+        max_duration_sec,
+        max_reference_images: spec.capability.max_reference_images.map(|max| max as usize),
+    })
+}
+
 pub fn plan_group(
     episode_id: &str,
     group: &Value,
@@ -265,7 +290,21 @@ pub fn plan_still(
 }
 
 fn still_request(sources: &Sources, workbench: &Value, style: &str, size: &str) -> StillRequest {
-    let refs = references(sources, false);
+    // The still is the first shot's frame, so later shots add no references.
+    let mut opening = sources.group.clone();
+    if let Some(ids) = opening
+        .pointer_mut("/state/shot_ids")
+        .and_then(Value::as_array_mut)
+    {
+        ids.truncate(1);
+    }
+    let refs = references(
+        &Sources {
+            group: &opening,
+            ..*sources
+        },
+        false,
+    );
     let (images, _) = video_prompt::arrange(refs.images, Dialect::Plain, None);
     let compiled = video_prompt::compile_still(&CompileInput {
         pipe: sources.pipe,
@@ -634,8 +673,12 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
     if tail_video.is_some() && !extends_video {
         warnings.push("未使用上一镜尾段视频，改为接续尾帧".into());
     }
-    // Frame anchoring and reference media are separate vendor modes.
-    let first_frame = if guide.is_some() || extends_video || !cap.first_frame {
+    // Frame anchoring and reference media are separate vendor modes. A first
+    // frame drops the references, so a group of shots, whose later cuts need
+    // them, sends its opening still as one more reference.
+    let multi_shot = group_shots(input.pipe, input.group).len() > 1;
+    let keeps_references = multi_shot && cap.reference_image;
+    let first_frame = if guide.is_some() || extends_video || !cap.first_frame || keeps_references {
         None
     } else if depends_on.is_some() {
         tail_frame
@@ -648,6 +691,7 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         && guide.is_none()
         && depends_on.is_none()
         && first_frame.is_none()
+        && !(keeps_references && still_approved && still.is_some())
     {
         blockers.push("本镜还没有审过的静帧：先生成并通过静帧，或在剧设定里关闭静帧先行".into());
     }
@@ -667,6 +711,9 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
     if first_frame.is_some() {
         refs.images.clear();
         refs.missing_cast.clear();
+    }
+    if let Some(still) = still.filter(|_| keeps_references && still_approved) {
+        push_reference(&mut refs.images, still.to_string(), RefKind::Still, "", "");
     }
     if !refs.missing_cast.is_empty() {
         blockers.push(format!(
@@ -1062,5 +1109,28 @@ mod tests {
             "720x1280",
         );
         assert!(plan.blockers[0].contains("reference_image"));
+    }
+
+    #[test]
+    fn a_group_of_shots_keeps_references_and_adds_the_still() {
+        let mut pipe = pipe("fas_cast", "");
+        let mut second = pipe["shot_list"][0].clone();
+        second["shot_id"] = json!("S2");
+        pipe["shot_list"].as_array_mut().unwrap().push(second);
+        let state = json!({"shot_ids": ["S1", "S2"], "duration_sec": 5.0,
+            "still_asset_ref": "fas_still", "still_approved": true});
+        let plan = plan_from(
+            &pipe,
+            "volcengine_video",
+            "doubao-seedance-2-0",
+            "720x1280",
+            &state,
+        );
+        assert_eq!(plan.request.first_frame_image, None);
+        assert_eq!(
+            plan.request.reference_image_urls,
+            ["fas_still", "fas_loc", "fas_cast"]
+        );
+        assert!(plan.request.prompt.contains("镜头 2（2.5–5 秒）"));
     }
 }

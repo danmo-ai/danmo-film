@@ -597,10 +597,8 @@ export interface ShotSubjectBlocking {
   depth?: 'fg' | 'mg' | 'bg';
   facing?: 'toward' | 'away' | 'camera_left' | 'camera_right' | 'profile';
   gaze_ref?: string;
-  hand_props?: string[];
   exit_screen_side?: string;
   exit_facing?: string;
-  exit_hand_props?: string[];
 }
 
 
@@ -636,7 +634,7 @@ export interface CharacterMarkIntent {
   anchor_id: string;
   posture?: 'stand' | 'sit' | 'lie';
   gaze_ref?: string;
-  hand_props?: string[];
+  worn_props?: string[];
 }
 export interface ShotSpatialIntent {
   space_id: string;
@@ -924,6 +922,12 @@ export interface ScriptDialogueOccurrence {
   resolution_status: string;
 }
 
+export interface ScriptSceneCastState {
+  character_id: string;
+  look_id?: string;
+  hand_props?: string[];
+}
+
 export interface ScriptSceneBreakdown {
   artifact_id: string;
   scene_id: string;
@@ -931,9 +935,13 @@ export interface ScriptSceneBreakdown {
   int_ext?: string;
   story_day?: string;
   story_time?: string;
+  weather?: string;
+  light?: string;
+  atmosphere?: string;
   location_id?: string;
   location_look_id?: string;
   cast_present?: string[];
+  cast_state?: ScriptSceneCastState[];
   mentioned_not_present?: string[];
   elements?: ScriptBreakdownElement[];
   dialogue_occurrences?: ScriptDialogueOccurrence[];
@@ -1516,6 +1524,8 @@ export interface LongVideoSeriesState {
   script_parse_llm_model?: string;
   /** Delivery speed used to time dialogue; empty means 4.5 characters a second. */
   speech_chars_per_sec?: string;
+  /** "off" generates shot by shot; unset groups shots when the video model can cut. */
+  shot_grouping?: string;
   /** "on" or "off"; unset requires a reviewed still when the image model takes references. */
   preview_first?: string;
   max_take_attempts?: string;
@@ -1561,6 +1571,28 @@ export interface PrevizWorldSummary {
   compatibility?: string;
   updated_at?: string;
   bound_series?: PrevizWorldSeriesBinding[];
+}
+
+export interface WorldFixture {
+  entity_id: string;
+  name?: string;
+  kind?: string;
+}
+
+export interface WorldSet {
+  set_id: string;
+  name: string;
+  description?: string;
+  parent_id?: string;
+  fixtures: WorldFixture[];
+}
+
+export interface WorldProposalItem {
+  space_id: string;
+  set_id: string;
+  name: string;
+  location_name: string;
+  new_fixtures: WorldFixture[];
 }
 
 export interface LongVideoSeriesSummary {

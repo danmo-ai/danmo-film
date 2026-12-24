@@ -142,23 +142,32 @@ fn handoff_group(
     if shot_ids.is_empty() {
         return Err(format!("group {group_id} has no shots"));
     }
-    let first_id = shot_ids[0].as_str().unwrap_or("");
-    let shot = shot_by_id(pipe, first_id).ok_or_else(|| format!("shot {first_id} missing"))?;
+    let mut shots = Vec::new();
+    for id in shot_ids.iter().map(|id| id.as_str().unwrap_or("")) {
+        let shot = shot_by_id(pipe, id).ok_or_else(|| format!("shot {id} missing"))?;
+        let space_id = shot
+            .pointer("/spatial/space_id")
+            .and_then(Value::as_str)
+            .or_else(|| shot.get("space_id").and_then(Value::as_str))
+            .unwrap_or("");
+        if space_id.is_empty() || shot.get("spatial").and_then(Value::as_object).is_none() {
+            let reason = shot
+                .get("spatial_compile_error")
+                .and_then(Value::as_str)
+                .map(|error| format!(": {error}"))
+                .unwrap_or_default();
+            return Err(format!(
+                "group {group_id} shot {id} has no compiled SceneSpace{reason}"
+            ));
+        }
+        shots.push(shot);
+    }
+    let shot = shots[0];
     let space_id = shot
         .pointer("/spatial/space_id")
         .and_then(Value::as_str)
         .or_else(|| shot.get("space_id").and_then(Value::as_str))
         .unwrap_or("");
-    if space_id.is_empty() || shot.get("spatial").and_then(Value::as_object).is_none() {
-        let reason = shot
-            .get("spatial_compile_error")
-            .and_then(Value::as_str)
-            .map(|error| format!(": {error}"))
-            .unwrap_or_default();
-        return Err(format!(
-            "group {group_id} shot {first_id} has no compiled SceneSpace{reason}"
-        ));
-    }
     let duration = preview
         .get("duration_sec")
         .and_then(Value::as_f64)
@@ -169,14 +178,24 @@ fn handoff_group(
             "group {group_id} duration does not land on a frame"
         ));
     }
+    let segments = segments(pipe, &shots);
     let workdir = previz_dir.join("shots").join(group_id);
     let guide = preview
         .get("guide_video_asset_ref")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let mut warnings = framing_warnings(shot);
-    warnings.extend(unregistered_props(pipe, shot));
-    warnings.extend(still_pan(shot));
+    let mut warnings = Vec::new();
+    for shot in &shots {
+        for warning in framing_warnings(shot)
+            .into_iter()
+            .chain(unregistered_props(pipe, shot))
+            .chain(still_pan(shot))
+        {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+    }
     let mut stale = preview.get("guide_video_stale").and_then(Value::as_bool) == Some(true);
     if !guide.is_empty() && assets::get(guide)?.is_none() {
         stale = true;
@@ -197,7 +216,8 @@ fn handoff_group(
         "spatial_intent": shot.get("spatial_intent").cloned().unwrap_or(Value::Null),
         "cast": named_cast(pipe, &shot["spatial"]),
         "spatial_control_level": preview.get("spatial_control_level").cloned().unwrap_or(json!("L0")),
-        "editorial_cut_count": 1,
+        "editorial_cut_count": shots.len(),
+        "segments": segments,
         "duration_sec": duration,
         "duration_frames": frames,
         "previz_prompt": preview.get("previz_prompt").cloned().unwrap_or(json!("")),
@@ -214,6 +234,29 @@ fn handoff_group(
         "warnings": warnings,
         "shot_size": shot.get("shot_size").cloned().unwrap_or(json!("")),
     }))
+}
+
+/// Each shot's camera and cast with its share of the group's frames, rounded on
+/// the running total so the parts add up to the whole clip.
+fn segments(pipe: &Value, shots: &[&Value]) -> Vec<Value> {
+    let mut seconds = 0.0;
+    let mut start = 0;
+    shots
+        .iter()
+        .map(|shot| {
+            seconds += crate::grouping::duration(shot);
+            let end = (seconds * FPS as f64).round() as i64;
+            let frames = end - start;
+            start = end;
+            json!({
+                "shot_id": shot.get("shot_id").cloned().unwrap_or(json!("")),
+                "spatial": shot.get("spatial").cloned().unwrap_or(Value::Null),
+                "shot_size": shot.get("shot_size").cloned().unwrap_or(json!("")),
+                "cast": named_cast(pipe, &shot["spatial"]),
+                "duration_frames": frames,
+            })
+        })
+        .collect()
 }
 
 /// Shades plus the names the renderer uses in its findings.
@@ -475,11 +518,9 @@ fn world_from_series(series_id: &str, spaces: &[Value]) -> Result<Option<Value>,
             }
         }
     }
+    // Dressing the episode never added to the world is built from its SceneSpace.
     if !missing.is_empty() {
-        return Err(format!(
-            "world {world_id} does not contain SceneSpace entities: {}",
-            missing.join(",")
-        ));
+        world["episode_entities"] = json!(missing);
     }
     world["compatibility"] = json!("verified");
     Ok(Some(world))

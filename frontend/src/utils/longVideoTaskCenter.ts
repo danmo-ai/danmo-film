@@ -220,14 +220,10 @@ export async function bindEpisodeLookReferences(
     Object.values(pipe?.scene_artifacts ?? {}).map((artifact) => `${artifact.breakdown?.location_id ?? ''}|${artifact.breakdown?.location_look_id ?? ''}`),
   )].filter((key) => key !== '|');
   const sceneIds = new Set(Object.keys(pipe?.scene_artifacts ?? {}));
-  const handPropIds = new Set(
-    (pipe?.shot_list ?? []).flatMap((shot) => (shot.spatial_intent?.entry_marks ?? []).flatMap((mark) => mark.hand_props ?? []))
-      .map((item) => item.split(':')[0])
-      .filter(Boolean),
-  );
+  const carriedPropIds = new Set((pipe?.shot_list ?? []).flatMap((shot) => shot.prop_ids ?? []));
   const propIds = new Set(
     props
-      .filter((prop) => handPropIds.has(prop.id) || (prop.scene_ids ?? []).some((sceneId) => sceneIds.has(sceneId)))
+      .filter((prop) => carriedPropIds.has(prop.id) || (prop.scene_ids ?? []).some((sceneId) => sceneIds.has(sceneId)))
       .map((prop) => prop.id),
   );
   // Character image bindings stay on the existing reference endpoint; only

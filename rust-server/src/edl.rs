@@ -243,6 +243,7 @@ fn group_facts(pipe: &Value, group: &Value) -> Result<GroupFacts, String> {
 
 pub(crate) fn group_lines(pipe: &Value, group: &Value) -> Result<Vec<LineFacts>, String> {
     let mut lines = Vec::new();
+    let mut shot_start_sec = 0.0;
     for shot in video_plan::group_shots(pipe, group) {
         for line in speech::spoken_lines(shot) {
             let audio = match speech::audio_asset(line) {
@@ -264,9 +265,11 @@ pub(crate) fn group_lines(pipe: &Value, group: &Value) -> Result<Vec<LineFacts>,
                 text: text("text"),
                 speaker: text("speaker_id"),
                 voiceover: speech::is_voiceover(line),
+                shot_start_sec,
                 audio,
             });
         }
+        shot_start_sec += crate::grouping::duration(shot);
     }
     Ok(lines)
 }
