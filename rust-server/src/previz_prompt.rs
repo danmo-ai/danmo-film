@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::video_prompt::{
     blocking_language, camera_language, camera_move_label, character_name, derived_movement,
-    package_by_shot, registry_row, shot_by_id, speech_kind, text_field, transition_language,
+    package_by_shot, shot_by_id, speech_kind, text_field, transition_language,
 };
 
 /// Body and head gray levels that tell the stand-ins apart, in linear light.
@@ -283,10 +283,6 @@ fn shot_lines(pipe: &Value, space: &Value, shot: &Value, shot_id: &str) -> Vec<S
         } else {
             facts.push(format!("先{before}，再{after}"));
         }
-        facts.extend(rows(first, "hand_props").iter().filter_map(|prop| {
-            let text = hand_prop(pipe, prop.as_str()?);
-            (!text.is_empty()).then_some(text)
-        }));
         lines.push(format!(
             "- {}（{}替身）：{}",
             name_of(pipe, &id),
@@ -417,26 +413,6 @@ fn gaze_target(pipe: &Value, space: &Value, reference: &str) -> String {
         .unwrap_or_else(|| reference.to_string())
 }
 
-/// Hand props are stored as `prop_id` or `prop_id:hand`.
-fn hand_prop(pipe: &Value, raw: &str) -> String {
-    let (id, hand) = raw.split_once(':').unwrap_or((raw, ""));
-    let id = id.trim();
-    if id.is_empty() {
-        return String::new();
-    }
-    let name = registry_row(pipe, "props", "prop_id", id)
-        .map(|row| text_field(row, "name"))
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| id.to_string());
-    let hand = match hand.trim() {
-        "left" | "left_hand" | "左手" => "左手",
-        "right" | "right_hand" | "右手" => "右手",
-        "both" | "both_hands" | "双手" => "双手",
-        _ => "手",
-    };
-    format!("{hand}持{name}")
-}
-
 fn name_of(pipe: &Value, id: &str) -> String {
     let name = character_name(pipe, id);
     if name.is_empty() {
@@ -524,7 +500,7 @@ mod tests {
                 "spatial_intent": {
                     "space_id": "sp_ward", "camera_station_id": "cam_far", "camera_end_station_id": end_station,
                     "camera_target_id": "tgt",
-                    "entry_marks": [{"character_id": "chr_zhou", "anchor_id": "mark_bed", "posture": "sit", "gaze_ref": "mark_door", "hand_props": ["prp_cup:right"]}]
+                    "entry_marks": [{"character_id": "chr_zhou", "anchor_id": "mark_bed", "posture": "sit", "gaze_ref": "mark_door"}]
                 },
                 "performance": [{"character_id": "chr_zhou", "action": "抬头看向门口", "emotion": "委屈", "subtext": "等了很久"}],
                 "dialogue_lines": [{"speaker_id": "chr_zhou", "text": "你怎么现在才来？", "start_sec": 1.0, "end_sec": 2.5}],
@@ -571,7 +547,7 @@ mod tests {
             "- 病床 (-0.7, 0.8, 0)  1×2×0.55",
             "机位：固定机位，(-0.44, -0.6, 1.09) 对准 (-0.6, 0.6, 0.94)，60mm",
             "景别：中景",
-            "- 周敏（白色替身）：坐在病床上 (-0.6, 0.6, 0.55)，看向门口 (1.5, 2, 0)，右手持保温杯",
+            "- 周敏（白色替身）：坐在病床上 (-0.6, 0.6, 0.55)，看向门口 (1.5, 2, 0)",
             "- 周敏：抬头看向门口",
             "台词节拍：周敏 1–2.5 秒开口",
         ] {

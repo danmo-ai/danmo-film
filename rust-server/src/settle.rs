@@ -15,8 +15,10 @@ const MIN_SHOT_SEC: f64 = 1.0;
 const FIRST_TURN_SEC: f64 = 3.0;
 const TURN_GAP_SEC: f64 = 30.0;
 
-pub fn settle(pipeline: &mut Value, script: &str) {
+/// Returns the prop ids it removed because no entity registers them.
+pub fn settle(pipeline: &mut Value, script: &str) -> Vec<String> {
     fill_defaults(pipeline);
+    let dropped = drop_unknown_props(pipeline);
     lock_spaces(pipeline);
     bind_cast(pipeline);
     place_voices(pipeline);
@@ -25,6 +27,53 @@ pub fn settle(pipeline: &mut Value, script: &str) {
     cover_actions(pipeline, script);
     fit_durations(pipeline);
     solve_cameras(pipeline);
+    dropped
+}
+
+/// The intent call cannot register an entity, so repair turns cannot fix an
+/// unregistered prop. The shot's text still names the thing; only the id goes.
+fn drop_unknown_props(pipeline: &mut Value) -> Vec<String> {
+    let known = pipeline
+        .pointer("/entity_registry/props")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|row| ["prop_id", "element_id", "id"].map(|key| text(row, key).to_string()))
+        .filter(|id| !id.is_empty())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut dropped = std::collections::BTreeSet::new();
+    let mut keep = |list: Option<&mut Value>| {
+        let Some(rows) = list.and_then(Value::as_array_mut) else {
+            return;
+        };
+        rows.retain(|row| {
+            let Some(entry) = row.as_str() else {
+                return true;
+            };
+            let id = entry.split(':').next().unwrap_or(entry).trim();
+            let registered = known.contains(id);
+            if !registered {
+                dropped.insert(id.to_string());
+            }
+            registered
+        });
+    };
+    for shot in shots_mut(pipeline) {
+        keep(shot.get_mut("prop_ids"));
+        for marks in ["entry_marks", "exit_marks"] {
+            let rows = shot
+                .pointer_mut(&format!("/spatial_intent/{marks}"))
+                .and_then(Value::as_array_mut);
+            for mark in rows.into_iter().flatten() {
+                // Held things are told by the shot's text, never by a mark.
+                if let Some(mark) = mark.as_object_mut() {
+                    mark.remove("hand_props");
+                }
+                keep(mark.get_mut("worn_props"));
+            }
+        }
+    }
+    dropped.into_iter().collect()
 }
 
 fn shots_mut(pipeline: &mut Value) -> Vec<&mut Value> {
@@ -686,6 +735,23 @@ mod tests {
             ]}],
             "shot_list": shots
         })
+    }
+
+    #[test]
+    fn unregistered_prop_ids_are_removed_from_the_shot() {
+        let mut state = json!({
+            "entity_registry": {"props": [{"prop_id": "PRP_CUP"}]},
+            "shot_list": [{
+                "prop_ids": ["PRP_CUP", "PRP_NOODLES"],
+                "spatial_intent": {"entry_marks": [{"hand_props": ["PRP_CUP"], "worn_props": ["PRP_CUP", "PRP_NOODLES"]}]}
+            }]
+        });
+        assert_eq!(drop_unknown_props(&mut state), ["PRP_NOODLES"]);
+        assert_eq!(state["shot_list"][0]["prop_ids"], json!(["PRP_CUP"]));
+        assert_eq!(
+            state["shot_list"][0]["spatial_intent"]["entry_marks"][0],
+            json!({"worn_props": ["PRP_CUP"]})
+        );
     }
 
     #[test]

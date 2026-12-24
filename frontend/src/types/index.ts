@@ -597,10 +597,8 @@ export interface ShotSubjectBlocking {
   depth?: 'fg' | 'mg' | 'bg';
   facing?: 'toward' | 'away' | 'camera_left' | 'camera_right' | 'profile';
   gaze_ref?: string;
-  hand_props?: string[];
   exit_screen_side?: string;
   exit_facing?: string;
-  exit_hand_props?: string[];
 }
 
 
@@ -636,7 +634,6 @@ export interface CharacterMarkIntent {
   anchor_id: string;
   posture?: 'stand' | 'sit' | 'lie';
   gaze_ref?: string;
-  hand_props?: string[];
   worn_props?: string[];
 }
 export interface ShotSpatialIntent {

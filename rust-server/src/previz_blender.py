@@ -15,7 +15,6 @@ GROUP_ID = sys.argv[sys.argv.index("--") + 2]
 BACKGROUND = 0.45
 GROUND = 0.35
 SET = 0.18
-PROP = 0.65
 
 # Metres. A shorter change of mark is a shift of weight, not a walk.
 WALK_MIN = 0.15
@@ -141,7 +140,6 @@ def pose_parts(mark, posture=None):
             "body": ((0, 0, seat + 0.3), (0.2, 0.2, 0.6), UP),
             "head": ((0, 0, seat + 0.72), (0.13, 0.13, 0.13), UP),
             "nose": ((0, 0.15, seat + 0.72), (0.06, 0.1, 0.06), UP),
-            "hand": ((0.27, 0.22, seat + 0.3), UP, UP),
         }
     if posture == "lie":
         leg = lambda x: ((x, -0.425, seat + 0.1), (0.13, 0.9, 0.18), UP)
@@ -151,7 +149,6 @@ def pose_parts(mark, posture=None):
             "body": ((0, 0.325, seat + 0.14), (0.2, 0.14, 0.6), FLAT),
             "head": ((0, 0.75, seat + 0.14), (0.13, 0.13, 0.13), UP),
             "nose": ((0, 0.75, seat + 0.29), (0.06, 0.06, 0.1), UP),
-            "hand": ((0.3, 0.2, seat + 0.15), UP, UP),
         }
     leg = lambda x: ((x, 0, floor + HIP / 2), (0.13, 0.2, HIP), UP)
     return {
@@ -160,7 +157,6 @@ def pose_parts(mark, posture=None):
         "body": ((0, 0, floor + 1.2), (0.22, 0.22, 0.6), UP),
         "head": ((0, 0, floor + 1.63), (0.13, 0.13, 0.13), UP),
         "nose": ((0, 0.15, floor + 1.63), (0.06, 0.1, 0.06), UP),
-        "hand": ((0.29, 0.1, floor + 1.0), UP, UP),
     }
 
 
@@ -258,15 +254,6 @@ def body_ends(mark):
     return (x, y, floor + 1.75), (x, y, floor)
 
 
-def hand_side(raw):
-    hand = str(raw).partition(":")[2].strip()
-    if hand in ("left", "left_hand", "左手"):
-        return -1
-    if hand in ("both", "both_hands", "双手"):
-        return 0
-    return 1
-
-
 def place_cast(spatial, shades, frames):
     entry = {row.get("character_id"): row for row in spatial.get("entry") or []}
     exit_rows = {row.get("character_id"): row for row in spatial.get("exit") or []}
@@ -290,10 +277,6 @@ def place_cast(spatial, shades, frames):
             # The marker contrasts with its own head so facing stays readable.
             "nose": primitive("box", character_id + "_nose", root, 0.02 if head_shade > 0.2 else 0.85),
         }
-        props = [
-            (hand_side(raw), primitive("box", f"{character_id}_prop_{index}", root, PROP))
-            for index, raw in enumerate(start.get("hand_props") or [])
-        ]
         track = []
         for frame in range(1, frames + 1):
             s = (frame - 1) / (frames - 1) if frames > 1 else 0.0
@@ -306,12 +289,6 @@ def place_cast(spatial, shades, frames):
                 obj.location, obj.scale, obj.rotation_euler = pose[name]
                 for path in ("location", "scale", "rotation_euler"):
                     obj.keyframe_insert(data_path=path, frame=frame)
-            hand = pose["hand"][0]
-            for side, obj in props:
-                obj.location = (hand[0] * side, hand[1] + (0.2 if side == 0 else 0.0), hand[2])
-                obj.scale = (0.12, 0.12, 0.18)
-                obj.keyframe_insert(data_path="location", frame=frame)
-                obj.keyframe_insert(data_path="scale", frame=frame)
             head = pose["head"][0]
             dx, dy = turned(head[0], head[1], yaw)
             track.append({"feet": position, "head": (position[0] + dx, position[1] + dy, head[2])})

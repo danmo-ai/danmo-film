@@ -458,11 +458,12 @@ pub fn fill_compiled_spatial(pipeline: &mut Value) {
     settle_props(pipeline);
 }
 
-/// A prop is held or worn in a shot only where that shot's marks write it: a
-/// state carried from shot to shot turns one missed put-down into a wrong prompt
-/// for the rest of the scene. Within a shot an exit mark keeps what it does not
-/// rewrite, and something worn is not also in a hand. The result lands in the
-/// compiled geometry, and each prop joins `prop_ids` because it is in the picture.
+/// A prop is worn in a shot only where that shot's marks write it: a state
+/// carried from shot to shot turns one missed removal into a wrong prompt for the
+/// rest of the scene. Within a shot an exit mark keeps what it does not rewrite.
+/// The result lands in the compiled geometry, and each prop joins `prop_ids`
+/// because it is in the picture. What is in someone's hands is left to the shot's
+/// text.
 fn settle_props(pipeline: &mut Value) {
     let Some(shots) = pipeline.get_mut("shot_list").and_then(Value::as_array_mut) else {
         return;
@@ -474,67 +475,40 @@ fn settle_props(pipeline: &mut Value) {
     for shot in shots {
         let intent = shot.get("spatial_intent").cloned().unwrap_or_default();
         let mut in_picture = Vec::new();
-        for (end, field, held_key) in [
-            ("entry", "entry_marks", "hand_props"),
-            ("exit", "exit_marks", "exit_hand_props"),
-        ] {
+        for (end, field) in [("entry", "entry_marks"), ("exit", "exit_marks")] {
             let Some(marks) = shot
                 .pointer_mut(&format!("/spatial/{end}"))
                 .and_then(Value::as_array_mut)
             else {
                 continue;
             };
-            let mut settled = Vec::new();
             for mark in marks {
                 let id = mark
                     .get("character_id")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                let written = |field: &str, key: &str| {
+                let written = |field: &str| {
                     intent
                         .get(field)
                         .and_then(Value::as_array)
                         .into_iter()
                         .flatten()
                         .find(|row| row.get("character_id").and_then(Value::as_str) == Some(&id))
-                        .and_then(|row| row.get(key))
+                        .and_then(|row| row.get("worn_props"))
                         .and_then(Value::as_array)
                         .cloned()
                 };
-                let (held_here, worn_here) =
-                    (written(field, "hand_props"), written(field, "worn_props"));
-                // What this end writes wins over what it inherits from the entry.
-                let inherited = |key: &str, other: &Option<Vec<Value>>| {
-                    let mut rows = written("entry_marks", key).unwrap_or_default();
-                    rows.retain(|row| {
-                        !other.iter().flatten().any(|moved| prop(moved) == prop(row))
-                    });
-                    rows
-                };
-                let worn = worn_here
-                    .clone()
-                    .unwrap_or_else(|| inherited("worn_props", &held_here));
-                let mut held = held_here.unwrap_or_else(|| inherited("hand_props", &worn_here));
-                held.retain(|row| !worn.iter().any(|on| prop(on) == prop(row)));
-                in_picture.extend(held.iter().chain(&worn).map(prop));
-                mark["hand_props"] = Value::Array(held.clone());
+                let worn = written(field)
+                    .or_else(|| written("entry_marks"))
+                    .unwrap_or_default();
+                in_picture.extend(worn.iter().map(prop));
                 if worn.is_empty() {
                     if let Some(mark) = mark.as_object_mut() {
                         mark.remove("worn_props");
                     }
                 } else {
                     mark["worn_props"] = Value::Array(worn);
-                }
-                settled.push((id, Value::Array(held)));
-            }
-            let subjects = shot
-                .pointer_mut("/blocking/subjects")
-                .and_then(Value::as_array_mut);
-            for subject in subjects.into_iter().flatten() {
-                let id = subject.get("character_id").and_then(Value::as_str);
-                if let Some((_, props)) = settled.iter().find(|(row, _)| Some(row.as_str()) == id) {
-                    subject[held_key] = props.clone();
                 }
             }
         }
@@ -725,10 +699,8 @@ pub(crate) fn compile_shot(shot: &mut Value, spaces: &Value) -> Result<(), Strin
             "screen_side": subject.get("screen_side").cloned().unwrap_or_default(),
             "facing": "toward",
             "gaze_ref": subject.get("gaze_ref").cloned().unwrap_or(Value::Null),
-            "hand_props": subject.get("hand_props").cloned().unwrap_or(serde_json::json!([])),
             "exit_screen_side": exit_subject.and_then(|row| row.get("screen_side")).cloned().unwrap_or_default(),
             "exit_facing": "toward",
-            "exit_hand_props": exit_subject.and_then(|row| row.get("hand_props")).cloned().unwrap_or(serde_json::json!([])),
         })
     }).collect::<Vec<_>>();
     shot["spatial"] = serde_json::json!({
@@ -836,7 +808,6 @@ fn compile_marks(
         let mut compiled = serde_json::json!({
             "character_id": character_id, "anchor_id": anchor_id, "position": position,
             "screen_side": side, "facing": "toward", "gaze_ref": mark.get("gaze_ref").cloned().unwrap_or(Value::Null),
-            "hand_props": mark.get("hand_props").cloned().unwrap_or(serde_json::json!([])),
         });
         // Someone who stays on their mark is still sitting or lying there.
         let mut mark = mark.clone();
@@ -1345,17 +1316,17 @@ fn check_shot_seams(shots: &[Value], findings: &mut Vec<GateFinding>) {
                     shown(after, "anchor_id")
                 ));
             }
-            for key in ["posture", "screen_side", "facing", "hand_props"] {
+            for key in ["posture", "screen_side", "facing"] {
                 // Centre to a side is ordinary coverage; only swapping sides crosses the line.
                 if key == "screen_side" && !swaps_sides(&before, after) {
                     continue;
                 }
-                // A shot that does not state props or posture says nothing about them.
+                // A shot that does not state posture says nothing about it.
                 let unsaid = |mark: &Value| match mark.get(key) {
                     Some(Value::Array(rows)) => rows.is_empty(),
                     value => value.is_none_or(Value::is_null),
                 };
-                if (key == "hand_props" || key == "posture") && (unsaid(&before) || unsaid(after)) {
+                if key == "posture" && (unsaid(&before) || unsaid(after)) {
                     continue;
                 }
                 if before.get(key) != after.get(key) {
@@ -1589,21 +1560,17 @@ fn check_shot_cast_and_presence(
                         "needs_llm",
                     ));
                 }
-                for key in ["hand_props", "worn_props"] {
-                    let Some(props) = mark.get(key).and_then(Value::as_array) else {
-                        continue;
-                    };
-                    for prop in props.iter().filter_map(Value::as_str) {
-                        if !prop_ids.contains(&prop.split(':').next().unwrap_or(prop)) {
-                            findings.push(finding(
-                                &format!("GATE_direction_{key}_{index}_{field}_{mark_index}"),
-                                "referential.hand_prop",
-                                &format!("{path}.spatial_intent.{field}[{mark_index}].{key}"),
-                                "held or worn prop is not listed in shot prop_ids",
-                                "held and worn props also appear in shot prop_ids",
-                                "needs_llm",
-                            ));
-                        }
+                let worn = mark.get("worn_props").and_then(Value::as_array);
+                for prop in worn.into_iter().flatten().filter_map(Value::as_str) {
+                    if !prop_ids.contains(&prop.split(':').next().unwrap_or(prop)) {
+                        findings.push(finding(
+                            &format!("GATE_direction_worn_props_{index}_{field}_{mark_index}"),
+                            "referential.worn_prop",
+                            &format!("{path}.spatial_intent.{field}[{mark_index}].worn_props"),
+                            "worn prop is not listed in shot prop_ids",
+                            "worn props also appear in shot prop_ids",
+                            "needs_llm",
+                        ));
                     }
                 }
             }
@@ -2423,25 +2390,21 @@ mod tests {
             ]}}},
             "shot_list": [
                 shot(Value::Null, Value::Null),
-                shot(json!({"hand_props": ["prp_cup:left"]}), json!({"hand_props": []})),
-                shot(json!({"worn_props": ["prp_glasses"], "hand_props": ["prp_glasses"]}), Value::Null),
-                shot(json!({"worn_props": ["prp_glasses"]}), json!({"hand_props": ["prp_glasses"]}))
+                shot(json!({"worn_props": ["prp_glasses"]}), Value::Null),
+                shot(json!({"worn_props": ["prp_glasses"]}), json!({"worn_props": []}))
             ]
         });
         compile_spatial(&mut pipeline).expect("compile result");
-        let at = |index: usize, end: &str, key: &str| {
-            pipeline["shot_list"][index]["spatial"][end][0][key].clone()
+        let worn = |index: usize, end: &str| {
+            pipeline["shot_list"][index]["spatial"][end][0]["worn_props"].clone()
         };
         // The scene's opening state is not copied into a shot that names nothing.
-        assert_eq!(at(0, "entry", "hand_props"), json!([]));
+        assert!(worn(0, "entry").is_null());
         assert!(pipeline["shot_list"][0].get("prop_ids").is_none());
-        assert_eq!(at(1, "entry", "hand_props"), json!(["prp_cup:left"]));
-        assert_eq!(at(1, "exit", "hand_props"), json!([]));
-        assert_eq!(pipeline["shot_list"][1]["prop_ids"], json!(["prp_cup"]));
-        assert_eq!(at(2, "exit", "worn_props"), json!(["prp_glasses"]));
-        assert_eq!(at(2, "exit", "hand_props"), json!([]));
-        assert_eq!(at(3, "exit", "hand_props"), json!(["prp_glasses"]));
-        assert!(at(3, "exit", "worn_props").is_null());
+        assert_eq!(worn(1, "exit"), json!(["prp_glasses"]));
+        assert_eq!(pipeline["shot_list"][1]["prop_ids"], json!(["prp_glasses"]));
+        assert_eq!(worn(2, "entry"), json!(["prp_glasses"]));
+        assert!(worn(2, "exit").is_null());
     }
 
     #[test]

@@ -632,7 +632,7 @@ fn check_characters(registry: &Value, request: &StoryGateRequest, findings: &mut
                 "structural.identity_leak",
                 &format!("entities/characters/{id}.json"),
                 "identity_baseline",
-                "major",
+                "minor",
                 "identity_baseline contains narrative or dialogue",
                 "identity_baseline is appearance and identity, not plot action",
                 "needs_llm",
@@ -2254,6 +2254,19 @@ mod tests {
                 "scene_spaces": [{"space_id": "sp_room", "location_id": "loc_room", "units": "m", "up_axis": "z", "anchors": [{"anchor_id":"cam_room","kind":"camera_station","position":{"x":0,"y":-3,"z":1.5}},{"anchor_id":"target_room","kind":"camera_target","position":{"x":0,"y":0,"z":1.2}},{"anchor_id":"mark_lin","kind":"character_mark","character_id":"chr_lin","position":{"x":0,"y":0,"z":0}}]}]
             }),
         }
+    }
+
+    #[test]
+    fn a_quoted_name_in_an_identity_does_not_block() {
+        let mut request = valid_request();
+        request.pipeline["entity_registry"]["characters"][0]["identity_baseline"] =
+            json!("老渡轮“鹭渡三号”的船长");
+        let gate = run_story_gate(&request);
+        assert!(gate
+            .findings
+            .iter()
+            .any(|row| row.rule == "structural.identity_leak" && !row.blocking));
+        assert!(gate.findings.iter().all(|row| !row.blocking));
     }
 
     #[test]
