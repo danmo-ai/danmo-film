@@ -1638,9 +1638,7 @@ export function invalidateShotArtifactsOnBindingChange(
   }
   return {
     ...nextShot,
-    compiled_plan_id: undefined,
     request_hash: undefined,
-    execution_plans: undefined,
     keyframe_asset_id: undefined,
     segment_asset_id: undefined,
     end_frame_asset_id: undefined,
@@ -1665,10 +1663,7 @@ export function invalidateStructuredShotForReview(
     ...patch,
     stale: true,
     input_manifest_hash: undefined,
-    compiled_plan_id: undefined,
     request_hash: undefined,
-    execution_plans: undefined,
-    render_plan: undefined,
   };
   if (!source || !shot.input_manifest_hash) return next;
   // A changed production input cannot keep the previously approved manifest.
@@ -1681,9 +1676,7 @@ export function markShotStalePreservingTakes(shot: LongVideoShotState): LongVide
   return {
     ...shot,
     stale: true,
-    compiled_plan_id: undefined,
     request_hash: undefined,
-    execution_plans: undefined,
     status: shot.keyframe_asset_id || shot.segment_asset_id ? shot.status : 'draft',
   };
 }

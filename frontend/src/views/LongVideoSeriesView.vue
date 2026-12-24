@@ -587,9 +587,9 @@ async function loadVisualStyles() {
 async function loadPrevizWorlds() {
   try {
     previzWorlds.value = await api.longVideo.listPrevizWorlds();
-  } catch {
-    // Older servers have no world library; the settings row then stays empty.
+  } catch (error) {
     previzWorlds.value = [];
+    toast.error(error instanceof Error ? error.message : String(error));
   }
 }
 

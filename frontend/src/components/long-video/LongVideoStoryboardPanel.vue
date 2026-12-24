@@ -65,7 +65,6 @@
           :scene-bindings="sceneBindings"
           :props-assets="propsAssets"
           :generating="batchGenerating"
-          @open-artifact="$emit('open-artifact', $event)"
           @accept-take="$emit('accept-take', $event)"
           @group-reviewed="$emit('group-reviewed')"
           @retry-failed="$emit('retry-failed')"
@@ -136,7 +135,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'accept-take', takeId: string): void;
   (e: 'group-reviewed'): void;
-  (e: 'open-artifact', shotId: string): void;
   (e: 'generate-group', groupId: string): void;
   (e: 'update-audio-mode', mode: string): void;
   (e: 'retry-failed'): void;

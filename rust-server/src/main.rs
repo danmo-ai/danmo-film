@@ -27,7 +27,7 @@ mod novel;
 mod paths;
 mod previz_handoff;
 mod previz_job;
-mod previz_prompt;
+mod previz_shades;
 mod previz_render;
 mod production;
 mod repair;
@@ -302,10 +302,6 @@ async fn main() {
         .route(
             "/api/productions/episode/{episode_id}/blueprint/approve",
             post(api::blueprint_approve),
-        )
-        .route(
-            "/api/productions/episode/{episode_id}/artifact-inventory",
-            get(api::artifact_inventory),
         )
         .route(
             "/api/productions/episode/{episode_id}/impact-report",

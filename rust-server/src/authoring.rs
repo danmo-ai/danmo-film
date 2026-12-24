@@ -1567,15 +1567,14 @@ impl StageModels {
     }
 }
 
-/// A scene written now states its positions; the gate alone cannot ask for
-/// them, since earlier episodes were shot from camera anchors instead.
+/// A scene without staging positions cannot be directed.
 fn unstaged_scenes(workspace: &std::path::Path, scene_ids: &[String]) -> Vec<String> {
     scene_ids
         .iter()
         .filter(|id| {
             let path = workspace.join(format!("artifacts/scenes/{id}/staging.json"));
             read_json(&path).ok().is_none_or(|staging| {
-                !staging.get("body").unwrap_or(&staging)["positions"].is_array()
+                !staging["positions"].is_array()
             })
         })
         .map(|id| {

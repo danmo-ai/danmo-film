@@ -48,13 +48,14 @@ fn clip_asset(clip: &Value) -> Result<&str, String> {
         .ok_or_else(|| "EDL clip has no asset".to_string())
 }
 
-/// `(source_in, length)`; clips written before trimming carry only a duration.
+/// `(source_in, length)`.
 fn clip_range(clip: &Value) -> Result<(f64, f64), String> {
     let source_in = number(clip, "source_in_sec");
-    let length = match clip.get("source_out_sec").and_then(Value::as_f64) {
-        Some(source_out) => source_out - source_in,
-        None => number(clip, "duration_sec"),
-    };
+    let source_out = clip
+        .get("source_out_sec")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| "EDL clip has no source_out_sec".to_string())?;
+    let length = source_out - source_in;
     if length <= 0.0 {
         return Err("EDL clip has no positive length".into());
     }
@@ -108,7 +109,7 @@ fn segment(
     frame: &Frame,
     source: Option<(&Path, f64)>,
     length: f64,
-    native_audio: bool,
+    native_gain: Option<f64>,
     fades: (f64, f64),
     output: &Path,
 ) -> Result<(), String> {
@@ -130,7 +131,8 @@ fn segment(
             ]);
         }
     }
-    let use_native = native_audio && source.is_some_and(|(path, _)| has_audio_stream(path));
+    let use_native =
+        native_gain.is_some() && source.is_some_and(|(path, _)| has_audio_stream(path));
     if !use_native {
         command.args([
             "-f",
@@ -155,7 +157,11 @@ fn segment(
     command.args(["-t", &format!("{length:.3}")]);
     command.args(["-map", "0:v:0", "-map"]);
     command.arg(if use_native { "0:a:0" } else { "1:a:0" });
-    command.args(["-vf", &video, "-af", "apad"]);
+    let audio = match native_gain.filter(|_| use_native) {
+        Some(gain) => format!("volume={gain:.3},apad"),
+        None => "apad".into(),
+    };
+    command.args(["-vf", &video, "-af", &audio]);
     command.args([
         "-c:v",
         "libx264",
@@ -298,7 +304,7 @@ pub fn render(
     let mut count = 0;
     let mut add = |source: Option<(&Path, f64)>,
                    length: f64,
-                   native: bool,
+                   native: Option<f64>,
                    fades: (f64, f64)|
      -> Result<(), String> {
         let file = format!("{name}_seg{count:03}.mkv");
@@ -310,21 +316,21 @@ pub fn render(
     for clip in clips {
         let start = start_of(clip).unwrap_or(cursor);
         if start > cursor + 0.02 {
-            add(None, start - cursor, false, (0.0, 0.0))?;
+            add(None, start - cursor, None, (0.0, 0.0))?;
             cursor = start;
         }
         let (source_in, length) = clip_range(clip)?;
         let path = absolute(clip_asset(clip)?)?;
         let native = !video_muted
+            && !muted(clip)
             && clip
                 .get("native_audio")
                 .and_then(Value::as_bool)
-                // Clips written before trimming kept the take's own sound.
-                .unwrap_or_else(|| clip.get("source_in_sec").is_none());
+                .unwrap_or(false);
         add(
             Some((&path, source_in)),
             length,
-            native,
+            native.then(|| clip.get("gain").and_then(Value::as_f64).unwrap_or(1.0)),
             (number(clip, "fade_in_sec"), number(clip, "fade_out_sec")),
         )?;
         cursor += length;
@@ -359,7 +365,7 @@ pub fn render(
         let Some(audio) = track(timeline, kind).filter(|track| !muted(track)) else {
             continue;
         };
-        for clip in rows(Some(audio), "clips") {
+        for clip in rows(Some(audio), "clips").into_iter().filter(|clip| !muted(clip)) {
             let (source_in, length) = clip_range(clip)?;
             command.arg("-i").arg(absolute(clip_asset(clip)?)?);
             let index = inputs.len();

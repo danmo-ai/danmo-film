@@ -1200,7 +1200,6 @@ fn check_looks(
 fn check_scene_state(
     scene_id: &str,
     breakdown: &Value,
-    request: &StoryGateRequest,
     registry: &Value,
     findings: &mut Vec<GateFinding>,
 ) {
@@ -1229,13 +1228,7 @@ fn check_scene_state(
             &[],
         );
     };
-    // Blueprints written before the state sheet keep their light elsewhere.
-    let current = request
-        .pipeline
-        .get("contract_version")
-        .and_then(Value::as_str)
-        == Some(crate::story_context::CONTRACT_VERSION);
-    if current && text(breakdown, "light").is_empty() {
+    if text(breakdown, "light").is_empty() {
         report(
             "structural.scene_light",
             "light",
@@ -1433,7 +1426,6 @@ fn check_breakdown(
     }
     if let Some(cast) = breakdown
         .get("cast_present")
-        .or_else(|| breakdown.get("cast_present_ids"))
         .and_then(Value::as_array)
     {
         for (index, row) in cast.iter().enumerate() {
@@ -1460,7 +1452,7 @@ fn check_breakdown(
         }
     }
 
-    check_scene_state(scene_id, breakdown, request, &registry, findings);
+    check_scene_state(scene_id, breakdown, &registry, findings);
 
     let start = scene
         .get("source_start_line")
@@ -1674,7 +1666,6 @@ fn check_scene_craft(
             });
         let present = artifact
             .pointer("/breakdown/cast_present")
-            .or_else(|| artifact.pointer("/breakdown/cast_present_ids"))
             .and_then(Value::as_array)
             .is_some_and(|rows| rows.iter().any(|row| row.as_str() == Some(pov)));
         if !known {
@@ -1699,11 +1690,11 @@ fn check_scene_craft(
                 analysis_file,
                 &format!("scene_artifacts.{scene_id}.analysis.pov_character_id"),
                 "minor",
-                &format!("POV character {pov} is not in cast_present_ids"),
+                &format!("POV character {pov} is not in the scene's cast_state"),
                 "the POV character is present in the scene",
                 "needs_llm",
                 "authored",
-                "pick a present character or add them to cast_present_ids when the script supports it",
+                "pick a present character or add them to the scene's cast_state when the script supports it",
                 &[],
                 &[],
             );
@@ -2026,93 +2017,38 @@ fn check_scene_space(
             &[],
         );
     }
-    let anchors = space
-        .get("anchors")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if crate::staging::is_staged(artifact) {
-        for problem in crate::staging::problems(artifact, space) {
-            push(
-                findings,
-                "structural.scene_staging",
-                &format!("artifacts/scenes/{scene_id}/staging.json"),
-                &format!("scene_artifacts.{scene_id}.staging"),
-                "blocker",
-                &format!("staging of scene {scene_id}: {problem}"),
-                "everyone in the scene starts on or walks to a character_mark of the set",
-                "needs_llm",
-                "authored",
-                "correct staging.json, or add the named mark to the set",
-                &[],
-                &[],
-            );
-        }
+    if !crate::staging::is_staged(artifact) {
+        push(
+            findings,
+            "structural.scene_staging",
+            &format!("artifacts/scenes/{scene_id}/staging.json"),
+            &format!("scene_artifacts.{scene_id}.staging"),
+            "blocker",
+            &format!("scene {scene_id} has no staging positions"),
+            "staging.json lists where everyone starts and the moves",
+            "needs_llm",
+            "authored",
+            "write staging.json with the positions everyone starts from and the moves",
+            &[],
+            &[],
+        );
         return;
     }
-    for kind in ["camera_station", "camera_target"] {
-        if !anchors
-            .iter()
-            .any(|anchor| anchor.get("kind").and_then(Value::as_str) == Some(kind))
-        {
-            push(
-                findings,
-                "structural.scene_space_anchors",
-                &format!("artifacts/scenes/{scene_id}/space.json"),
-                &format!("scene_spaces.{scene_id}.anchors"),
-                "blocker",
-                &format!(
-                    "set {} of scene {scene_id} has no {kind}",
-                    space.get("space_id").and_then(Value::as_str).unwrap_or("")
-                ),
-                "every scene provides at least one camera station and target",
-                "needs_llm",
-                "authored",
-                "add the missing metric camera anchor",
-                &[],
-                &[],
-            );
-        }
-    }
-    let cast = breakdown
-        .get("cast_present")
-        .or_else(|| breakdown.get("cast_present_ids"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for row in cast {
-        let id = row
-            .as_str()
-            .or_else(|| row.get("character_id").and_then(Value::as_str))
-            .unwrap_or("");
-        if !id.is_empty()
-            && !anchors.iter().any(|anchor| {
-                anchor.get("kind").and_then(Value::as_str) == Some("character_mark")
-                    && (anchor.get("character_id").and_then(Value::as_str) == Some(id)
-                        || anchor
-                            .get("anchor_id")
-                            .and_then(Value::as_str)
-                            .is_some_and(|anchor_id| anchor_id == format!("mark_character_{id}")))
-            })
-        {
-            push(
-                findings,
-                "referential.scene_space_cast",
-                &format!("artifacts/scenes/{scene_id}/space.json"),
-                &format!("scene_spaces.{scene_id}.anchors"),
-                "blocker",
-                &format!(
-                    "cast member {id} of scene {scene_id} has no character_mark in set {}",
-                    space.get("space_id").and_then(Value::as_str).unwrap_or("")
-                ),
-                "every cast-present character has an explicit spatial mark",
-                "needs_llm",
-                "authored",
-                "add a character_mark bound to character_id",
-                &[],
-                &[],
-            );
-        }
+    for problem in crate::staging::problems(artifact, space) {
+        push(
+            findings,
+            "structural.scene_staging",
+            &format!("artifacts/scenes/{scene_id}/staging.json"),
+            &format!("scene_artifacts.{scene_id}.staging"),
+            "blocker",
+            &format!("staging of scene {scene_id}: {problem}"),
+            "everyone in the scene starts on or walks to a character_mark of the set",
+            "needs_llm",
+            "authored",
+            "correct staging.json, or add the named mark to the set",
+            &[],
+            &[],
+        );
     }
 }
 
@@ -2246,9 +2182,10 @@ mod tests {
                             "source_start_line": 1,
                             "source_end_line": 2,
                             "story_time": "night",
+                            "light": "cold window light from the left",
                             "location_id": "loc_room",
                             "space_id": "sp_room",
-                            "cast_present_ids": ["chr_lin"],
+                            "cast_present": ["chr_lin"],
                             "dialogue_occurrences": [{
                                 "occurrence_id": "d1",
                                 "speaker_id": "chr_lin",
@@ -2267,10 +2204,11 @@ mod tests {
                                 "source_start_line": 2,
                                 "source_end_line": 2
                             }]
-                        }
+                        },
+                        "staging": {"positions": [{"character_id": "chr_lin", "anchor_id": "mark_lin"}], "moves": []}
                     }
                 },
-                "scene_spaces": [{"space_id": "sp_room", "location_id": "loc_room", "units": "m", "up_axis": "z", "anchors": [{"anchor_id":"cam_room","kind":"camera_station","position":{"x":0,"y":-3,"z":1.5}},{"anchor_id":"target_room","kind":"camera_target","position":{"x":0,"y":0,"z":1.2}},{"anchor_id":"mark_lin","kind":"character_mark","character_id":"chr_lin","position":{"x":0,"y":0,"z":0}}]}]
+                "scene_spaces": [{"space_id": "sp_room", "location_id": "loc_room", "units": "m", "up_axis": "z", "anchors": [{"anchor_id":"mark_lin","kind":"character_mark","character_id":"chr_lin","position":{"x":0,"y":0,"z":0}}]}]
             }),
         }
     }
@@ -2295,9 +2233,9 @@ mod tests {
     }
 
     #[test]
-    fn a_current_blueprint_needs_scene_light_and_a_sound_cast_state() {
+    fn a_scene_needs_light_and_a_sound_cast_state() {
         let mut request = valid_request();
-        request.pipeline["contract_version"] = json!(crate::story_context::CONTRACT_VERSION);
+        request.pipeline["scene_artifacts"]["sc1"]["breakdown"]["light"] = json!("");
         let rules = |request: &StoryGateRequest| {
             run_story_gate(request)
                 .findings
@@ -2389,11 +2327,12 @@ mod tests {
             "scope":"series","owner_episode_id":"","name":"Lin","role":"protagonist","looks":[]
         });
         reused.pipeline["story_map"]["character_ids"] = json!(["chr_old"]);
-        reused.pipeline["scene_artifacts"]["sc1"]["breakdown"]["cast_present_ids"] =
+        reused.pipeline["scene_artifacts"]["sc1"]["breakdown"]["cast_present"] =
             json!(["chr_old"]);
         reused.pipeline["scene_artifacts"]["sc1"]["breakdown"]["dialogue_occurrences"][0]
             ["speaker_id"] = json!("chr_old");
-        reused.pipeline["scene_spaces"][0]["anchors"][2]["character_id"] = json!("chr_old");
+        reused.pipeline["scene_spaces"][0]["anchors"][0]["character_id"] = json!("chr_old");
+        reused.pipeline["scene_artifacts"]["sc1"]["staging"]["positions"][0]["character_id"] = json!("chr_old");
         let accepted = run_story_gate(&reused);
         assert!(!accepted.blocking, "{:?}", accepted.findings);
 

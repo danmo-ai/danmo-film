@@ -2580,7 +2580,7 @@ mod tests {
     }
 
     #[test]
-    fn direction_accepts_legacy_dialogue_and_checks_speech_and_props() {
+    fn direction_checks_dialogue_speech_and_props() {
         let pipeline = json!({
             "entity_registry": {
                 "characters": [{"character_id": "char_lin", "looks": [{"look_id": "look_lin"}]}],

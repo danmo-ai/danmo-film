@@ -58,6 +58,8 @@ export interface TimelineCompileOptions {
   dialogue_assets?: Record<string, string>;
   /** Required by the server when compiling a new EDL or replacing an existing one. */
   confirmed?: boolean;
+  /** Replace a timeline that still has unsaved edits; the confirmation must say so. */
+  discardEdits?: boolean;
 }
 
 export interface TimelineReviewOptions {
@@ -168,6 +170,7 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
   }
 
   function clearHistory(): void {
+    savedRender = null;
     undoStack.splice(0);
     redoStack.splice(0);
     canUndo.value = false;
@@ -228,6 +231,21 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
     if (view.render_dirty != null) renderDirty.value = view.render_dirty;
     if (view.final_review_invalid != null) finalReviewInvalid.value = view.final_review_invalid;
     if ('final_review_ref' in view) finalReviewRef.value = cloneTimeline(view.final_review_ref ?? {});
+  }
+
+  /** Render state of the saved timeline, kept while there are local edits. */
+  let savedRender: { status: string; dirty: boolean; invalid: boolean; ref: Record<string, unknown> | null } | null = null;
+
+  /** Undoing back to the saved timeline brings its render and approval back. */
+  function syncRenderState(): void {
+    if (dirty.value || !savedRender) {
+      markLocalRenderStale();
+      return;
+    }
+    renderStatus.value = savedRender.status;
+    renderDirty.value = savedRender.dirty;
+    finalReviewInvalid.value = savedRender.invalid;
+    finalReviewRef.value = savedRender.ref;
   }
 
   function markLocalRenderStale(): void {
@@ -294,6 +312,12 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
     try {
       const next = normalizeTimeline(edit(cloneTimeline(current)));
       if (JSON.stringify(next) === JSON.stringify(current)) return false;
+      if (!dirty.value) {
+        savedRender = {
+          status: renderStatus.value, dirty: renderDirty.value,
+          invalid: finalReviewInvalid.value, ref: finalReviewRef.value,
+        };
+      }
       undoStack.push(cloneTimeline(current));
       redoStack.splice(0);
       timeline.value = next;
@@ -320,8 +344,8 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
     timeline.value = cloneTimeline(previous);
     selectedClip.value = null;
     currentTime.value = Math.min(currentTime.value, timeline.value.duration_sec);
-    markLocalRenderStale();
-    status.value = dirty.value ? 'edited' : 'loaded';
+    syncRenderState();
+    status.value = dirty.value ? 'edited' : finalReviewRef.value && !finalReviewInvalid.value ? 'final_approved' : 'loaded';
     syncHistoryFlags();
     return true;
   }
@@ -336,8 +360,8 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
     timeline.value = cloneTimeline(next);
     selectedClip.value = null;
     currentTime.value = Math.min(currentTime.value, timeline.value.duration_sec);
-    markLocalRenderStale();
-    status.value = dirty.value ? 'edited' : 'loaded';
+    syncRenderState();
+    status.value = dirty.value ? 'edited' : finalReviewRef.value && !finalReviewInvalid.value ? 'final_approved' : 'loaded';
     syncHistoryFlags();
     return true;
   }
@@ -435,7 +459,7 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
       reportError('compile', cause);
       return null;
     }
-    if (replacing && dirty.value) {
+    if (replacing && dirty.value && !compileOptions.discardEdits) {
       reportError('compile', new Error('save or discard local edits before replacing the EDL'));
       return null;
     }

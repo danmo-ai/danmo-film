@@ -31,21 +31,6 @@ export interface ScriptNormalizeResult {
 /** audio lanes (matches backend validAudioMode). */
 export type RenderAudioMode = 'native_audio' | 'post_tts_lipsync_pending' | 'silent';
 
-/** Legacy shot-plan media binding kept for reading legacy render plans. */
-export interface MediaBinding {
-  role: string;
-  asset_id: string;
-  purpose?: string;
-}
-
-export type RenderStrategy = 'segmented_i2v' | 'latent_extend';
-
-export interface RenderPromptOverrides {
-  keyframe_prompt?: string;
-  video_prompt?: string;
-  negative_prompt?: string;
-}
-
 export interface GalleryItem {
   path: string;
   name: string;
@@ -791,7 +776,6 @@ export interface LongVideoShotState {
   dialogue_lines?: ScriptDialogueLine[];
   narrative_purpose?: string;
   audio_prompt?: string;
-  execution_plans?: Partial<Record<'keyframe' | 'segment', ScriptRenderPlan>>;
   prop_ids?: string[];
   negative_prompt?: string;
   camera_angle?: string;
@@ -801,13 +785,9 @@ export interface LongVideoShotState {
   performance_plans?: ScriptPerformancePlan[];
   lighting?: ScriptLightingPlan;
   audio_plan?: ScriptAudioPlan;
-  artifact_version?: string;
-  plan_version?: string;
   input_manifest_hash?: string;
-  compiled_plan_id?: string;
   request_hash?: string;
   audio_mode?: RenderAudioMode;
-  render_plan?: ScriptRenderPlan;
   visual_action?: string;
   composition?: string;
   camera_move?: string;
@@ -1086,21 +1066,6 @@ export interface ScriptAudioPlan {
   mode: RenderAudioMode;
 }
 
-export interface ScriptRenderPlan {
-  plan_version: string;
-  keyframe_prompt: string;
-  video_prompt: string;
-  negative_prompt?: string;
-  audio: ScriptAudioPlan;
-  media?: MediaBinding[];
-  duration_sec: number;
-  strategy: RenderStrategy;
-  prompt_overrides?: RenderPromptOverrides;
-  input_manifest_hash: string;
-  compiled_plan_id?: string;
-  request_hash?: string;
-}
-
 export interface ScriptActionBeat {
   start_sec: number;
   end_sec: number;
@@ -1111,7 +1076,6 @@ export interface ScriptActionBeat {
 
 export interface ScriptShotListItem {
   shot_id: string;
-  artifact_version?: string;
   scene_id: string;
   source_beat_ids?: string[];
   narrative_purpose?: string;
@@ -1132,13 +1096,10 @@ export interface ScriptShotListItem {
   location_look_id?: string;
   prop_ids?: string[];
   gen_strategy?: string;
-  plan_version?: string;
   input_manifest_hash?: string;
   lighting?: ScriptLightingPlan;
   performance_plans?: ScriptPerformancePlan[];
   audio_plan?: ScriptAudioPlan;
-  render_plan?: ScriptRenderPlan;
-  execution_plans?: Partial<Record<'keyframe' | 'segment', ScriptRenderPlan>>;
   review_status?: ScriptReviewStatus;
   camera_move?: string;
   composition?: string;
@@ -1162,8 +1123,6 @@ export interface ScriptShotListItem {
 
 export interface ScriptGenerationPackage {
   package_id: string;
-  artifact_version?: string;
-  render_plan?: ScriptRenderPlan;
   shot_id: string;
   scene_id?: string;
   keyframe_prompt?: string;
@@ -1435,7 +1394,6 @@ export interface ScriptPipeline {
   scene_index?: ScriptSceneIndexEntry[];
   story_map?: {
     artifact_id?: string;
-    artifact_version?: string;
     genre?: string;
     logline: string;
     mood?: string;
@@ -1468,7 +1426,6 @@ export interface ScriptPipeline {
   pending_repair_impact?: 'facts' | 'shots' | string;
   repair_run_id?: string;
   artifact_root?: string;
-  execution_plans?: Record<string, ScriptRenderPlan>;
   source_path?: string;
   artifact_runs?: Array<{ stage: string; run_id: string; root: string; input_path: string; output_path: string; review_path: string; manifest_path: string; input_hash: string; output_hash: string; pipeline_path: string; pipeline_hash: string }>;
 }
@@ -1532,11 +1489,8 @@ export interface LongVideoSeason {
 }
 
 /**
- * series shell — seasons and pointers only; entities live in artifacts/production.
- * The optional legacy fields below exist solely so pre-cutover UI modules
- * keep compiling until the three-layer/omni phases replace them; the server
- * rejects any series state that is not version 3, and creation never
- * populates them.
+ * Series state: seasons, series-wide settings, and the series-scoped entity
+ * roster the server folds in from the library.
  */
 export interface LongVideoSeriesState {
   /** Ordered season list; episodes nest under a season. */
@@ -1558,11 +1512,8 @@ export interface LongVideoSeriesState {
   max_take_attempts?: string;
   /** Lightweight asset pointer list for reference reuse (no embedded bodies). */
   reference_asset_ids?: string[];
-  /** @deprecated legacy roster — removed with the old production UI. */
   characters?: LongVideoCharacter[];
-  /** @deprecated legacy roster — removed with the old production UI. */
   scenes?: LongVideoScene[];
-  /** @deprecated legacy fields — removed with the old production UI. */
   keyframe_model?: string;
   segment_video_model?: string;
   segment_duration_sec?: number;
@@ -1649,8 +1600,6 @@ export interface LongVideoSeriesEpisodeSummary {
   chapter_title?: string;
   shot_count: number;
   segment_count: number;
-  /** @deprecated legacy summary field, unused by series cards. */
-  keyframe_count?: number;
   /** A render exists; use production_status to distinguish final approval. */
   has_final: boolean;
   production_status?: string;
@@ -1763,12 +1712,6 @@ export interface NovelWriteEpisode {
 }
 
 // ---- three-layer production contracts ----
-
-export type {
-  ArtifactInventoryInput,
-  ArtifactInventoryProjectionItem,
-  ArtifactInventoryProjection,
-} from '../utils/longVideoArtifacts';
 
 /** One review finding. */
 export interface ProductionReviewFinding {
@@ -2022,7 +1965,6 @@ export interface LongVideoEpisodeState {
   /** Multi-stage script parse SoR. */
   script_pipeline?: ScriptPipeline;
   /** Phase-specific execution inputs, saved before each provider request. */
-  execution_plans?: Record<string, ScriptRenderPlan>;
   target_duration_sec: number;
   /** Plan-round [Anchor] cached from last storyboard expand; reference only. */
   character_anchor?: string;

@@ -442,10 +442,6 @@ onMounted(async () => {
   background: color-mix(in srgb, var(--film-accent) 10%, transparent);
 }
 
-.film-series-card__legacy {
-  color: var(--dq-danger);
-}
-
 .film-series-card--new {
   display: flex;
   flex-direction: column;

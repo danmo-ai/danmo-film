@@ -73,7 +73,7 @@ html.film-studio.dq-minimal-light {
   --dq-fill-muted-control-active: rgba(20, 35, 31, 0.1);
   --dq-fill-faint: rgba(20, 35, 31, 0.025);
   --dq-fill-faint-hover: rgba(20, 35, 31, 0.045);
-  /* Legacy dq aliases still used by older long-video surfaces. */
+  /* Short aliases used across long-video surfaces. */
   --dq-text: var(--dq-label-primary);
   --dq-text-secondary: var(--dq-label-secondary);
   --dq-text-tertiary: var(--dq-label-tertiary);

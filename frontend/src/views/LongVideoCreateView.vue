@@ -26,7 +26,6 @@
       </header>
       <nav v-if="!embedded" class="lv-episode-nav" :aria-label="$tt('video.longVideoEditorTabsAria')">
         <LongVideoEditorTabs
-          variant="rail"
           :model-value="editorTab"
           :workflow-stages="longVideoWorkflow.stages"
           :cast-count="effectiveCharacters.length"
@@ -58,8 +57,7 @@
               <strong>{{ episodeDisplayTitle || $tt('video.longVideoEpisodeTab', { n: episode.episode_number || 1 }) }}</strong>
             </div>
             <LongVideoEditorTabs
-              variant="rail"
-              :model-value="editorTab"
+                  :model-value="editorTab"
               :workflow-stages="longVideoWorkflow.stages"
               :cast-count="effectiveCharacters.length"
               :scene-entity-count="effectiveScenes.length"
@@ -133,7 +131,6 @@
                 v-if="activeScriptPipeline"
                 :pipeline="activeScriptPipeline"
                 @open-shot="onOpenStoryboardShot"
-                @open-artifact="openArtifactInventory('script')"
               />
             </template>
           </LongVideoBriefPanel>
@@ -250,7 +247,6 @@
             @compile-groups="compileOmniGroups"
             @shot-saved="onShotSaved"
             @accept-take="onAcceptGroupTake"
-            @open-artifact="openShotArtifact"
             @group-reviewed="refreshMediaCandidates"
             @generate-group="onBatchGenerateGroup"
             @update-audio-mode="onUpdateGroupAudioMode"
@@ -277,6 +273,9 @@
             :output-height="outputSizePixels.height"
             :final-asset-id="episode.final_asset_id"
             :model-ref="omniVideoModelRef"
+            :group-previews="omniGroupPreviews"
+            :scene-headings="sceneHeadings"
+            :character-names="characterNameMap"
             :music-notes="shotMusicNotes"
             @rendered="onDeliveryRendered"
             @status-change="onDeliveryStatusChange"
@@ -292,15 +291,6 @@
       </div>
     </div>
 
-    <LongVideoArtifactDrawer
-      v-if="episode?.episode_id"
-      v-model:open="artifactDrawerOpen"
-      :episode-id="episode.episode_id"
-      :initial-workspace="artifactWorkspace"
-      :initial-artifact-id="artifactFocusId"
-      @open-shot="openArtifactShot"
-      @open-workspace="openArtifactWorkspace"
-    />
     <LongVideoReparseDialog
       :open="reparseOpen"
       :busy="reparseBusy"
@@ -366,11 +356,9 @@ import { ref, reactive, computed, onMounted, onUnmounted, watch, nextTick, injec
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import LongVideoStoryArtifacts from '@/components/long-video/LongVideoStoryArtifacts.vue';
-import LongVideoArtifactDrawer from '@/components/long-video/LongVideoArtifactDrawer.vue';
 import LongVideoRunConfirmDialog from '@/components/long-video/LongVideoRunConfirmDialog.vue';
 import LongVideoTaskReviewDialog from '@/components/long-video/LongVideoTaskReviewDialog.vue';
 import LongVideoReparseDialog from '@/components/long-video/LongVideoReparseDialog.vue';
-import type { ArtifactWorkspace } from '@/utils/longVideoArtifacts';
 import { toast, confirm } from '@/utils/feedback';
 import {
   api,
@@ -2820,32 +2808,6 @@ async function onOpenStoryboardShot(shotId: string) {
   onEditorTabChange('storyboard');
 }
 
-const artifactDrawerOpen = ref(false);
-const artifactWorkspace = ref<ArtifactWorkspace | 'all'>('all');
-const artifactFocusId = ref('');
-function openArtifactInventory(tab: LongVideoEditorTab = editorTab.value, artifactId = ''): void {
-  artifactWorkspace.value = ['script', 'cast', 'scenes', 'storyboard', 'delivery'].includes(tab)
-    ? tab as ArtifactWorkspace
-    : 'all';
-  artifactFocusId.value = artifactId;
-  artifactDrawerOpen.value = true;
-}
-function openArtifactWorkspace(workspace: LongVideoEditorTab): void {
-  artifactDrawerOpen.value = false;
-  onEditorTabChange(workspace);
-}
-function openArtifactShot(shotId: string): void {
-  if (!shots.value.some((shot) => shot.id === shotId)) {
-    toast.warning(uiLocale.value.startsWith('zh') ? '当前分镜中未找到此产物关联的镜头。' : 'The shot linked to this artifact is not in the current storyboard.');
-    return;
-  }
-  artifactDrawerOpen.value = false;
-  onOpenStoryboardShot(shotId);
-}
-function openShotArtifact(shotId: string): void {
-  openArtifactInventory('storyboard', shotId);
-}
-
 async function onScriptParse() {
   openRunConfirmation('parse');
 }
@@ -3078,11 +3040,8 @@ function storyboardShotsFromResponse(
       performance_plans: s.performance_plans,
       lighting: s.lighting,
       audio_plan: s.audio_plan,
-      audio_mode: s.audio_mode ?? s.audio_plan?.mode ?? s.render_plan?.audio.mode,
-      render_plan: s.render_plan,
-      plan_version: s.plan_version ?? s.render_plan?.plan_version,
-      input_manifest_hash: s.input_manifest_hash ?? s.render_plan?.input_manifest_hash,
-      artifact_version: s.artifact_version,
+      audio_mode: s.audio_mode ?? s.audio_plan?.mode,
+      input_manifest_hash: s.input_manifest_hash,
       continuity_notes: s.continuity_notes?.trim() || undefined,
       duration_sec:
         typeof s.duration_sec === 'number' && s.duration_sec > 0
@@ -4362,6 +4321,7 @@ async function refreshProductionState() {
 }
 
 /** Direction-layer BGM suggestions for the delivery music-bed selector. */
+const characterNameMap = computed(() => new Map(effectiveCharacters.value.map((row) => [row.id, row.name])));
 const shotMusicNotes = computed(() =>
   shots.value.flatMap((shot) => {
     const note = shot.audio_plan?.music_note?.trim();
@@ -4915,8 +4875,8 @@ async function runOmniGroupGeneration(scopeShotIds?: string[], opts?: { retry?: 
         continue;
       }
       if (run.view.status === 'generating' || run.view.status === 'media_ready' || run.view.status === 'accepted') {
-        // A submitted group is already owned by a job (or an adopted legacy
-        // task). Mirror its state instead of double-billing after a reload.
+        // A submitted group is already owned by a job. Mirror its state
+        // instead of double-billing after a reload.
         run.taskId = run.view.group_id;
         run.done = run.view.status === 'media_ready' || run.view.status === 'accepted';
         continue;

@@ -169,6 +169,37 @@ fn seconds(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
 }
 
+const MUSIC_FADE_SEC: f64 = 1.5;
+
+/// Replaces the music track with one asset looped to the picture length.
+pub fn lay_music_bed(timeline: &mut Value, asset_id: &str, asset_sec: f64, gain: f64) {
+    let total = timeline["duration_sec"].as_f64().unwrap_or(0.0);
+    let mut clips = Vec::new();
+    let mut start = 0.0;
+    while asset_sec > SLACK_SEC && start + SLACK_SEC < total {
+        let length = seconds(asset_sec.min(total - start));
+        let last = start + length + SLACK_SEC >= total;
+        clips.push(json!({
+            "clip_id": format!("music_bed_{}", clips.len() + 1),
+            "asset_ref": asset_id,
+            "asset_id": asset_id,
+            "source_in_sec": 0.0,
+            "source_out_sec": length,
+            "timeline_start_sec": seconds(start),
+            "duration_sec": length,
+            "gain": gain,
+            "fade_out_sec": if last { MUSIC_FADE_SEC.min(length) } else { 0.0 },
+        }));
+        start += length;
+    }
+    if let Some(track) = timeline["tracks"]
+        .as_array_mut()
+        .and_then(|tracks| tracks.iter_mut().find(|track| track["kind"] == "music"))
+    {
+        track["clips"] = Value::Array(clips);
+    }
+}
+
 pub fn build_timeline(
     episode_id: &str,
     fps: i64,
@@ -345,6 +376,19 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("超过镜头计划"));
+    }
+
+    #[test]
+    fn background_music_loops_to_the_picture_and_fades_out() {
+        let groups = [group(5.0, 5.0, false, vec![])];
+        let mut timeline = build_timeline("ep", 24, 720, 1280, &groups).unwrap();
+        lay_music_bed(&mut timeline, "fas_m", 2.0, 0.3);
+        let clips = timeline["tracks"][4]["clips"].as_array().unwrap();
+        assert_eq!(clips.len(), 3);
+        assert_eq!(clips[2]["timeline_start_sec"], 4.0);
+        assert_eq!(clips[2]["duration_sec"], 1.0);
+        assert_eq!(clips[2]["fade_out_sec"], 1.0);
+        assert_eq!(clips[0]["fade_out_sec"], 0.0);
     }
 
     #[test]

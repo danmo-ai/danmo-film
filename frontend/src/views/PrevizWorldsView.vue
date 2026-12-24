@@ -119,7 +119,7 @@ onMounted(load);
     <FilmPageHeader
       :eyebrow="copy('共享世界库', 'Shared world library')"
       :title="copy('白模世界', 'Previz Worlds')"
-      :lead="copy('管理剧集共用的只读白模世界。Film 创建目录和清单；渲染白模时只读使用已建成的 world.blend。', 'Manage read-only shared blockout worlds. Film creates directories and manifests; blockout rendering reads a built world.blend.')"
+      :lead="copy('生成白模按场景空间数据直接渲染，不需要先建世界。想让几部剧共用更精细的布景时，再在这里建世界并放入 world.blend。', 'Blockouts render straight from scene space data, so no world is needed. Add one here when series should share a more detailed set built in world.blend.')"
     >
       <template #actions>
         <DqButton size="sm" :loading="loading" @click="load">{{ copy('刷新', 'Refresh') }}</DqButton>
@@ -155,7 +155,7 @@ onMounted(load);
     <p v-if="loadError" class="previz-worlds-error">{{ loadError }}</p>
     <p v-else-if="loading" class="previz-worlds-empty">{{ copy('加载中…', 'Loading…') }}</p>
     <p v-else-if="!worlds.length" class="previz-worlds-empty">
-      {{ copy('还没有共享世界。先创建一个空世界目录，再交给白模 Agent 构建。', 'No shared worlds yet. Create an empty world directory, then hand it to the white-model Agent.') }}
+      {{ copy('还没有共享世界，这不影响生成白模。需要精细布景时，创建一个世界目录，在 Blender 里搭建 world.blend。', 'No shared worlds yet, and blockouts work without one. For a detailed set, create a world directory and build world.blend in Blender.') }}
     </p>
 
     <div v-else class="previz-worlds-list">

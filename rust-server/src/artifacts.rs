@@ -95,16 +95,8 @@ const ANALYSIS_KEYS: &[&str] = &[
     "open_questions",
 ];
 
-/// The director's per-scene plan, written before the shots.
-const STAGING_KEYS: &[&str] = &[
-    "axis",
-    "blocking",
-    "key_light",
-    "emotional_arc",
-    "size_rhythm",
-    "positions",
-    "moves",
-];
+/// Who starts where in a scene, and who moves on which beat.
+const STAGING_KEYS: &[&str] = &["positions", "moves"];
 
 const BEAT_KEYS: &[&str] = &[
     "beat_id",
@@ -526,7 +518,6 @@ fn split_into(root: &Path, entity_root: &Path, pipeline: &Value) -> Result<Value
         })
         .unwrap_or_default();
     let shot_ids = write_scene_tree(root, pipeline, &breakdowns)?;
-    remove_legacy_artifact_dirs(root)?;
     write_registry(entity_root, pipeline.get("entity_registry"))?;
 
     if !shot_ids.is_empty() {
@@ -549,21 +540,13 @@ fn split_into(root: &Path, entity_root: &Path, pipeline: &Value) -> Result<Value
 }
 
 fn assemble_into(root: &Path, entity_root: &Path, pipeline: &mut Value) -> Result<(), String> {
-    migrate_legacy_artifacts(root)?;
-    fold_shot_owned_files(root)?;
     let Some(obj) = pipeline.as_object_mut() else {
         return Err("pipeline must be an object".into());
     };
     let story_path = root.join("artifacts/story.json");
     if story_path.exists() {
         let story = read_json(&story_path)?;
-        if story.get("story_map").is_some() {
-            if let Some(value) = story.get("story_map") {
-                if !value.is_null() {
-                    obj.insert("story_map".into(), story_document(value));
-                }
-            }
-        } else if story.get("logline").is_some()
+        if story.get("logline").is_some()
             || story.get("characters").is_some()
             || story.get("character_ids").is_some()
         {
@@ -673,7 +656,6 @@ struct SceneTree {
     beats: Vec<(String, Value)>,
     spaces: Vec<Value>,
     shots: Vec<Value>,
-    packages: Vec<Value>,
 }
 
 fn write_scene_tree(
@@ -792,10 +774,6 @@ fn write_scene_tree(
             }
         }
         write_json(&shot_dir.join("shot.json"), &doc)?;
-        let package_path = shot_dir.join("package.json");
-        if package_path.exists() {
-            fs::remove_file(&package_path).map_err(|error| error.to_string())?;
-        }
         keep_shots
             .entry((scene_id, beat_id))
             .or_default()
@@ -893,7 +871,6 @@ fn read_scene_tree(root: &Path) -> Result<SceneTree, String> {
         beats: Vec::new(),
         spaces: Vec::new(),
         shots: Vec::new(),
-        packages: Vec::new(),
     };
     let scenes_root = root.join("artifacts/scenes");
     let Ok(entries) = fs::read_dir(&scenes_root) else {
@@ -910,21 +887,21 @@ fn read_scene_tree(root: &Path) -> Result<SceneTree, String> {
         let breakdown_path = scene_dir.join("breakdown.json");
         if breakdown_path.exists() {
             tree.breakdowns
-                .push((scene_id.clone(), unwrap_body(read_json(&breakdown_path)?)));
+                .push((scene_id.clone(), read_json(&breakdown_path)?));
         }
         let analysis_path = scene_dir.join("analysis.json");
         if analysis_path.exists() {
             tree.analyses
-                .push((scene_id.clone(), unwrap_body(read_json(&analysis_path)?)));
+                .push((scene_id.clone(), read_json(&analysis_path)?));
         }
         let staging_path = scene_dir.join("staging.json");
         if staging_path.exists() {
             tree.staging
-                .push((scene_id.clone(), unwrap_body(read_json(&staging_path)?)));
+                .push((scene_id.clone(), read_json(&staging_path)?));
         }
         let space_path = scene_dir.join("space.json");
         if space_path.exists() {
-            let space = unwrap_body(read_json(&space_path)?);
+            let space = read_json(&space_path)?;
             let space_id = row_id(&space, &["space_id"]);
             if let Some(existing) = tree
                 .spaces
@@ -954,7 +931,7 @@ fn read_scene_tree(root: &Path) -> Result<SceneTree, String> {
             let beat_dir = beats_dir.join(&beat_id);
             let beat_path = beat_dir.join("beat.json");
             if beat_path.exists() {
-                let mut beat = unwrap_body(read_json(&beat_path)?);
+                let mut beat = read_json(&beat_path)?;
                 if let Some(map) = beat.as_object_mut() {
                     map.entry("beat_id").or_insert(json!(beat_id));
                     map.insert("scene_id".into(), json!(scene_id));
@@ -975,7 +952,7 @@ fn read_scene_tree(root: &Path) -> Result<SceneTree, String> {
                 let shot_dir = shots_dir.join(&shot_id);
                 let shot_path = shot_dir.join("shot.json");
                 if shot_path.exists() {
-                    let mut shot = unwrap_body(read_json(&shot_path)?);
+                    let mut shot = read_json(&shot_path)?;
                     if let Some(map) = shot.as_object_mut() {
                         map.entry("shot_id").or_insert(json!(shot_id));
                         map.insert("scene_id".into(), json!(scene_id));
@@ -990,183 +967,10 @@ fn read_scene_tree(root: &Path) -> Result<SceneTree, String> {
                     }
                     tree.shots.push(shot);
                 }
-                let package_path = shot_dir.join("package.json");
-                if package_path.exists() {
-                    let mut package = unwrap_body(read_json(&package_path)?);
-                    if let Some(map) = package.as_object_mut() {
-                        map.entry("shot_id").or_insert(json!(shot_id));
-                        map.insert("scene_id".into(), json!(scene_id));
-                    }
-                    tree.packages.push(package);
-                }
             }
         }
     }
     Ok(tree)
-}
-
-fn legacy_artifact_present(root: &Path) -> bool {
-    [
-        "scene-breakdowns",
-        "scene-analyses",
-        "scene-beats",
-        "scene-spaces",
-        "shots",
-        "generation-packages",
-    ]
-    .iter()
-    .any(|name| root.join("artifacts").join(name).is_dir())
-}
-
-fn migrate_legacy_artifacts(root: &Path) -> Result<(), String> {
-    if !legacy_artifact_present(root) {
-        return Ok(());
-    }
-    let artifacts = root.join("artifacts");
-    let breakdowns = read_dir_json(&artifacts.join("scene-breakdowns"))?;
-    let analyses = read_dir_json(&artifacts.join("scene-analyses"))?;
-    let beats = read_dir_json(&artifacts.join("scene-beats"))?;
-    let spaces = read_dir_values(&artifacts.join("scene-spaces"))?;
-    let shots = read_dir_values(&artifacts.join("shots"))?;
-    let packages = read_dir_values(&artifacts.join("generation-packages"))?;
-    let scenes_root = artifacts.join("scenes");
-    for (scene_id, breakdown) in &breakdowns {
-        write_if_missing(
-            &scenes_root.join(scene_id).join("breakdown.json"),
-            breakdown,
-        )?;
-    }
-    for (scene_id, analysis) in &analyses {
-        let mut meta = analysis.clone();
-        if let Some(map) = meta.as_object_mut() {
-            map.remove("beats");
-        }
-        write_if_missing(&scenes_root.join(scene_id).join("analysis.json"), &meta)?;
-    }
-    let mut beat_scene = std::collections::BTreeMap::new();
-    for (beat_id, beat) in &beats {
-        let scene_id = beat
-            .get("scene_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_string)
-            .or_else(|| beat_id.split("_B").next().map(str::to_string))
-            .unwrap_or_default();
-        if scene_id.is_empty() {
-            return Err(format!("beat {beat_id} has no scene"));
-        }
-        let mut row = beat.clone();
-        if let Some(map) = row.as_object_mut() {
-            map.remove("scene_id");
-            map.entry("beat_id").or_insert(json!(beat_id));
-        }
-        write_if_missing(
-            &scenes_root
-                .join(&scene_id)
-                .join("beats")
-                .join(beat_id)
-                .join("beat.json"),
-            &row,
-        )?;
-        beat_scene.insert(beat_id.clone(), scene_id);
-    }
-    let breakdown_map = breakdowns
-        .iter()
-        .cloned()
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let scene_index = json!(breakdowns
-        .iter()
-        .map(|(scene_id, _)| json!({"scene_id": scene_id}))
-        .collect::<Vec<_>>());
-    for space in &spaces {
-        for scene_id in
-            scenes_for_space(space, &breakdown_map, &json!({"scene_index": scene_index}))?
-        {
-            write_if_missing(&scenes_root.join(scene_id).join("space.json"), space)?;
-        }
-    }
-    let mut shot_parent_by_id = std::collections::BTreeMap::new();
-    for shot in &shots {
-        let shot_id = row_id(shot, &["shot_id"]);
-        let (scene_id, beat_id) = shot_parent(shot)?;
-        if let Some(known) = beat_scene.get(&beat_id) {
-            if known != &scene_id {
-                return Err(format!(
-                    "shot {shot_id} beat {beat_id} is not under scene {scene_id}"
-                ));
-            }
-        }
-        let mut row = shot.clone();
-        if let Some(map) = row.as_object_mut() {
-            map.remove("scene_id");
-            let ids = map
-                .get("source_beat_ids")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            if ids.len() <= 1 {
-                map.remove("source_beat_ids");
-            }
-        }
-        let shot_dir = scenes_root
-            .join(&scene_id)
-            .join("beats")
-            .join(&beat_id)
-            .join("shots")
-            .join(&shot_id);
-        write_if_missing(&shot_dir.join("shot.json"), &row)?;
-        shot_parent_by_id.insert(shot_id, (scene_id, beat_id));
-    }
-    for package in &packages {
-        let shot_id = package
-            .get("shot_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let Some((scene_id, beat_id)) = shot_parent_by_id.get(&shot_id) else {
-            return Err(format!("package for {shot_id} has no shot"));
-        };
-        let mut row = package.clone();
-        if let Some(map) = row.as_object_mut() {
-            map.remove("scene_id");
-        }
-        write_if_missing(
-            &scenes_root
-                .join(scene_id)
-                .join("beats")
-                .join(beat_id)
-                .join("shots")
-                .join(&shot_id)
-                .join("package.json"),
-            &row,
-        )?;
-    }
-    remove_legacy_artifact_dirs(root)
-}
-
-fn write_if_missing(path: &Path, value: &Value) -> Result<(), String> {
-    if path.exists() {
-        return Ok(());
-    }
-    write_json(path, value)
-}
-
-fn remove_legacy_artifact_dirs(root: &Path) -> Result<(), String> {
-    for name in [
-        "scene-breakdowns",
-        "scene-analyses",
-        "scene-beats",
-        "scene-spaces",
-        "shots",
-        "generation-packages",
-    ] {
-        let path = root.join("artifacts").join(name);
-        if path.exists() {
-            fs::remove_dir_all(&path).map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(())
 }
 
 fn remove_missing_dirs(dir: &Path, keep: &[String]) -> Result<(), String> {
@@ -1365,7 +1169,7 @@ fn read_dir_json(dir: &Path) -> Result<Vec<(String, Value)>, String> {
             .and_then(|name| name.to_str())
             .unwrap_or("")
             .to_string();
-        out.push((id, unwrap_body(read_json(&path)?)));
+        out.push((id, read_json(&path)?));
     }
     out.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(out)
@@ -1424,17 +1228,6 @@ fn inject_locked_scene_fields(
         if let Some(analysis) = artifact.get_mut("analysis").and_then(Value::as_object_mut) {
             analysis.insert("scene_id".into(), json!(scene_id));
         }
-    }
-}
-
-fn unwrap_body(value: Value) -> Value {
-    let is_legacy_envelope = value.get("kind").is_some()
-        && value.get("artifact_id").is_some()
-        && value.get("body").is_some_and(Value::is_object);
-    if is_legacy_envelope {
-        value.get("body").cloned().unwrap_or(value)
-    } else {
-        value
     }
 }
 
@@ -2129,75 +1922,6 @@ fn package_from_shot(shot: &Value) -> Value {
     })
 }
 
-fn fold_shot_owned_files(root: &Path) -> Result<(), String> {
-    let scenes_root = root.join("artifacts/scenes");
-    let Ok(scene_entries) = fs::read_dir(&scenes_root) else {
-        return Ok(());
-    };
-    let mut breakdowns = std::collections::BTreeMap::new();
-    for entry in scene_entries.flatten() {
-        let scene_dir = entry.path();
-        if !scene_dir.is_dir() {
-            continue;
-        }
-        let scene_id = entry.file_name().to_string_lossy().to_string();
-        let breakdown_path = scene_dir.join("breakdown.json");
-        if breakdown_path.exists() {
-            breakdowns.insert(scene_id.clone(), unwrap_body(read_json(&breakdown_path)?));
-        }
-        let beats_dir = scene_dir.join("beats");
-        let Ok(beat_entries) = fs::read_dir(&beats_dir) else {
-            continue;
-        };
-        for beat in beat_entries.flatten() {
-            let shots_dir = beat.path().join("shots");
-            let Ok(shot_entries) = fs::read_dir(&shots_dir) else {
-                continue;
-            };
-            for shot_entry in shot_entries.flatten() {
-                let shot_dir = shot_entry.path();
-                if !shot_dir.is_dir() {
-                    continue;
-                }
-                let shot_path = shot_dir.join("shot.json");
-                if !shot_path.exists() {
-                    continue;
-                }
-                let mut shot = unwrap_body(read_json(&shot_path)?);
-                if let Some(map) = shot.as_object_mut() {
-                    map.entry("scene_id").or_insert(json!(scene_id));
-                }
-                let package_path = shot_dir.join("package.json");
-                let package = if package_path.exists() {
-                    Some(unwrap_body(read_json(&package_path)?))
-                } else {
-                    None
-                };
-                let doc = shot_document(&shot, &breakdowns, package.as_ref());
-                let mut stored = doc;
-                if let Some(map) = stored.as_object_mut() {
-                    map.remove("scene_id");
-                    let ids = map
-                        .get("source_beat_ids")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    if ids.len() <= 1 {
-                        map.remove("source_beat_ids");
-                    }
-                }
-                if stored != unwrap_body(read_json(&shot_path)?) || package_path.exists() {
-                    write_json(&shot_path, &stored)?;
-                }
-                if package_path.exists() {
-                    fs::remove_file(&package_path).map_err(|error| error.to_string())?;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 fn dialogue_occurrence_ids(
     shot: &Value,
     breakdowns: &std::collections::BTreeMap<String, Value>,
@@ -2716,64 +2440,6 @@ mod tests {
         );
         assert_eq!(rows[0]["cast_looks"][0]["look_id"], "look_liuming_default");
         assert_eq!(rows[0]["segment_asset_id"], "fas_keep");
-    }
-
-    #[test]
-    fn migrate_legacy_flat_artifacts_into_the_scene_tree() {
-        let root = std::env::temp_dir().join(format!(
-            "film-artifacts-migrate-{}-{}",
-            std::process::id(),
-            now_rfc3339()
-        ));
-        write_json(
-            &root.join("pipeline.json"),
-            &json!({"scene_index": [{"scene_id": "S001"}], "shot_order": ["S001_SH01"]}),
-        )
-        .expect("index");
-        write_json(
-            &root.join("artifacts/scene-breakdowns/S001.json"),
-            &json!({"scene_id": "S001", "space_id": "sp_1"}),
-        )
-        .expect("breakdown");
-        write_json(
-            &root.join("artifacts/scene-beats/S001_B01.json"),
-            &json!({"beat_id": "S001_B01", "beat_type": "hook"}),
-        )
-        .expect("beat");
-        write_json(
-            &root.join("artifacts/scene-spaces/sp_1.json"),
-            &json!({"space_id": "sp_1", "units": "m", "up_axis": "z"}),
-        )
-        .expect("space");
-        write_json(
-            &root.join("artifacts/shots/S001_SH01.json"),
-            &json!({
-                "shot_id": "S001_SH01",
-                "scene_id": "S001",
-                "source_beat_ids": ["S001_B01"]
-            }),
-        )
-        .expect("shot");
-        write_json(
-            &root.join("artifacts/generation-packages/S001_SH01.json"),
-            &json!({"package_id": "GP_S001_SH01", "shot_id": "S001_SH01", "scene_id": "S001"}),
-        )
-        .expect("package");
-        let assembled = load_workspace(&root).expect("migrate");
-        assert_eq!(assembled["shot_list"][0]["shot_id"], "S001_SH01");
-        assert_eq!(assembled["shot_list"][0]["scene_id"], "S001");
-        assert_eq!(assembled["shot_list"][0]["source_beat_ids"][0], "S001_B01");
-        assert_eq!(assembled["scene_spaces"][0]["space_id"], "sp_1");
-        assert!(!root
-            .join("artifacts/scenes/S001/beats/S001_B01/shots/S001_SH01/package.json")
-            .exists());
-        assert!(!root.join("artifacts/shots").exists());
-        let shot =
-            read_json(&root.join("artifacts/scenes/S001/beats/S001_B01/shots/S001_SH01/shot.json"))
-                .expect("shot");
-        assert!(shot.get("scene_id").is_none());
-        assert!(shot.get("source_beat_ids").is_none());
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

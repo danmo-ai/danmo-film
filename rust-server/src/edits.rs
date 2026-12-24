@@ -243,12 +243,10 @@ pub fn bind_voice(episode_id: &str, body: &Value) -> Result<Value, String> {
     }))
 }
 
+/// An empty `asset_id` removes the episode's background music.
 pub fn bind_music_bed(episode_id: &str, body: &Value) -> Result<Value, String> {
     let asset_id = body.get("asset_id").and_then(Value::as_str).unwrap_or("");
-    if asset_id.is_empty() {
-        return Err("asset_id is required".into());
-    }
-    if crate::assets::get(asset_id)?.is_none() {
+    if !asset_id.is_empty() && crate::assets::get(asset_id)?.is_none() {
         return Err(format!("asset {asset_id} not found"));
     }
     let mut record = find_record("production_pipeline", &format!("prod_{episode_id}"))?
@@ -258,7 +256,7 @@ pub fn bind_music_bed(episode_id: &str, body: &Value) -> Result<Value, String> {
         "gain": body.get("gain").and_then(Value::as_f64).unwrap_or(1.0),
     });
     write_record(episode_id, &record)?;
-    Ok(json!({ "status": "bound" }))
+    Ok(json!({ "status": if asset_id.is_empty() { "removed" } else { "bound" } }))
 }
 
 /// A JPEG of one asset for a vision model; `at` picks a moment of a video.
@@ -476,13 +474,12 @@ mod tests {
         let mut pipe = json!({
             "scene_spaces": [{"space_id": "sp", "units": "m", "up_axis": "z", "entities": [], "anchors": [mark("bed", -1.0), mark("door", 2.0)]}],
             "scene_artifacts": {"S1": {"breakdown": {"space_id": "sp"}, "analysis": {"beats": [{"beat_id": "B1"}]},
-                "staging": {"axis": "kept", "positions": [{"character_id": "a", "anchor_id": "bed"}], "moves": []}}},
+                "staging": {"positions": [{"character_id": "a", "anchor_id": "bed"}], "moves": []}}},
             "shot_list": [{"shot_id": "SH1", "scene_id": "S1", "source_beat_ids": ["B1"], "shot_size": "medium", "spatial_intent": {}}],
         });
         let at_door = json!({"positions": [{"character_id": "a", "anchor_id": "door"}], "moves": []});
         stage_scene(&mut pipe, "S1", &at_door).unwrap();
         assert_eq!(pipe["shot_list"][0]["spatial_intent"]["entry_marks"][0]["anchor_id"], "door");
-        assert_eq!(pipe["scene_artifacts"]["S1"]["staging"]["axis"], "kept");
         let nowhere = json!({"positions": [{"character_id": "a", "anchor_id": "roof"}], "moves": []});
         assert!(stage_scene(&mut pipe, "S1", &nowhere).unwrap_err().contains("roof"));
     }

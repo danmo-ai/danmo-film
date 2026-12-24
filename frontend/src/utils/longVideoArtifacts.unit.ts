@@ -1,16 +1,10 @@
 /** Run: npx tsx frontend/src/utils/longVideoArtifacts.unit.ts */
 import {
-  artifactStatusLabel,
-  artifactStatusTone,
-  artifactWorkspacesForGroup,
-  buildArtifactInventoryProjection,
   buildStoryProjection,
   dialogueSpeechKind,
   dialogueSpeechKindLabel,
   dialogueVisibilityLabel,
-  formatArtifactJson,
   formatSourceLines,
-  normalizeArtifactStatus,
   storyIssueSourceLabel,
 } from './longVideoArtifacts';
 import type { ScriptPipeline } from '@/types';
@@ -193,63 +187,6 @@ assert(dialogueSpeechKind(undefined) === 'dialogue', 'missing speech kind is dia
 assert(dialogueSpeechKindLabel('voiceover', 'zh') === '旁白', 'voiceover speech kind');
 assert(dialogueVisibilityLabel('custom', 'zh') === 'custom', 'unknown values remain visible');
 
-const statuses = ['draft', 'running', 'reviewing', 'repairing', 'ready_for_review', 'accepted', 'decision_required', 'needs_human', 'change_requested', 'stale', 'failed'];
-for (const status of statuses) {
-  assert(normalizeArtifactStatus(status) === status, `canonical status ${status}`);
-  assert(artifactStatusLabel(status, 'zh') !== status || status === 'running', `localized status ${status}`);
-}
-assert(artifactStatusTone('failed') === 'danger' && artifactStatusTone('accepted') === 'success', 'terminal status tones');
-assert(artifactStatusTone('ready_for_review') === 'review' && artifactStatusTone('repairing') === 'active', 'review and active status tones');
-assert(artifactStatusLabel('', 'zh') === '未记录', 'missing status is not inferred from gates');
-assert(normalizeArtifactStatus(' READY_FOR_REVIEW ') === 'ready_for_review', 'status normalisation');
 assert(storyIssueSourceLabel('rule_findings', 'en') === 'Rule findings', 'source labels');
-
-const inventory = buildArtifactInventoryProjection({
-  production_id: 'prod_1',
-  episode_id: 'ep_1',
-  series_id: 'series_1',
-  status: 'blueprint_approved',
-  groups: [
-    {
-      id: 'story',
-      items: [{ aggregate_kind: 'story_artifact', id: 'agg_story', status: 'ready_for_review', revision: 2, ref: { kind: 'episode_story', artifact_id: 'story_1', version: 'v003', hash: 'sha256:story' } }],
-    },
-    {
-      id: 'entities',
-      items: [{ aggregate_kind: 'entity_registry', id: 'agg_registry', status: 'accepted', ref: { kind: 'entity_registry', artifact_id: 'registry_1', version: 'v002', hash: 'sha256:registry' } }],
-    },
-    {
-      id: 'groups',
-      items: [{ aggregate_kind: 'shot_group', id: 'agg_group', status: 'draft', ref: { kind: 'shot_group', artifact_id: 'group_1', version: 'v001', hash: 'sha256:group' } }],
-    },
-    {
-      id: 'media',
-      items: [{ aggregate_kind: 'media_take', id: 'agg_take', status: 'accepted', ref: { kind: 'media_take', artifact_id: 'take_1', version: 'v001', hash: 'sha256:take' } }],
-    },
-    {
-      id: 'delivery',
-      items: [{ aggregate_kind: 'episode_timeline', id: 'agg_edl', status: 'reviewing', ref: { kind: 'episode_timeline', artifact_id: 'edl_1', version: 'v001', hash: 'sha256:edl' } }],
-    },
-    {
-      id: 'future_server_group',
-      items: [{ aggregate_kind: 'future_kind', id: 'agg_future', status: 'draft', ref: { kind: 'future_kind', artifact_id: 'future_1' } }],
-    },
-  ],
-});
-assert(inventory.total === 6, 'all inventory rows are retained');
-assert(inventory.items[0].kind === 'episode_story' && inventory.items[0].artifactId === 'story_1', 'typed artifact ref is projected');
-assert(inventory.items[0].statusTone === 'review', 'status tone is projected');
-assert(inventory.byWorkspace.script.length === 1, 'story artifacts belong to script workspace');
-assert(inventory.byWorkspace.cast.length === 1 && inventory.byWorkspace.scenes.length === 1, 'entity inventory is shared by cast and scene workspaces');
-assert(inventory.byWorkspace.storyboard.map((item) => item.id).join(',') === 'agg_group,agg_take', 'ShotGroup and media belong to storyboard, not the story hierarchy');
-assert(inventory.byWorkspace.delivery.map((item) => item.id).join(',') === 'agg_take,agg_edl', 'media and timeline are visible to delivery');
-assert(inventory.unassigned.length === 1 && inventory.unassigned[0].id === 'agg_future', 'unknown groups remain unassigned rather than guessed');
-assert(buildArtifactInventoryProjection(null).total === 0, 'empty inventory projection');
-assert(artifactWorkspacesForGroup('entities').join(',') === 'cast,scenes', 'workspace routing');
-
-const circular: { name: string; self?: unknown } = { name: 'artifact' };
-circular.self = circular;
-assert(formatArtifactJson(circular).includes('[Circular]'), 'JSON formatter handles circular data');
-assert(formatArtifactJson(undefined) === '', 'undefined JSON has an empty state');
 
 console.log('longVideoArtifacts.unit: ok');

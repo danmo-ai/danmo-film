@@ -216,14 +216,9 @@
               </DqButton>
             </header>
             <LongVideoShotSummary :shot="shot" :names="characterNames" />
-            <details class="lv-shot-preview__raw">
-              <summary>{{ zh ? '原始字段' : 'Raw fields' }}</summary>
-              <LongVideoArtifactFields
-                :title="zh ? '镜头文件' : 'Shot file'"
-                :path="shotPath(shot, index)"
-                :value="shot"
-                :keys="shotFieldKeys"
-              />
+            <details>
+              <summary>{{ zh ? '全部字段' : 'All fields' }}</summary>
+              <LongVideoDataView :value="shot" :title="zh ? '镜头文件' : 'Shot file'" :path="shotPath(shot, index)" :names="characterNames" />
             </details>
             <LongVideoShotExecutionForm
               v-if="shotForSpec(index) && editingShotId === shotForSpec(index)!.id && episodeId"
@@ -300,53 +295,12 @@
     </section>
     <p v-else class="lv-shot-group-preview__empty">{{ $tt('video.longVideoOmniGroupPending') }}</p>
 
-    <section v-if="preview" class="lv-shot-group-preview__section lv-shot-group-preview__final">
-      <div class="lv-prompt-nav">
-        <div class="lv-prompt-tabs" role="tablist" :aria-label="zh ? '提示词类型' : 'Prompt type'">
-        <button
-          id="lv-prompt-tab-video"
-          type="button"
-          role="tab"
-          class="lv-prompt-tab"
-          :class="{ 'is-active': activePromptTab === 'video' }"
-          :aria-selected="activePromptTab === 'video'"
-          aria-controls="lv-final-prompt"
-          @click="selectPromptTab('video')"
-        >{{ zh ? '视频生成提示词' : 'Video generation prompt' }}</button>
-        <button
-          id="lv-prompt-tab-previz"
-          type="button"
-          role="tab"
-          class="lv-prompt-tab"
-          :class="{ 'is-active': activePromptTab === 'previz' }"
-          :aria-selected="activePromptTab === 'previz'"
-          aria-controls="lv-final-prompt"
-          @click="selectPromptTab('previz')"
-        >{{ zh ? '白模预演提示词' : 'White-model previz prompt' }}</button>
-        </div>
-        <DqButton
-          class="lv-prompt-copy"
-          size="sm"
-          type="text"
-          :disabled="!activePromptText"
-          @click="copyPrompt"
-        >{{ copiedPrompt ? (zh ? '已复制' : 'Copied') : (zh ? '复制' : 'Copy') }}</DqButton>
-      </div>
-      <p class="lv-prompt-hint">
-        {{ activePromptTab === 'video'
-          ? (zh ? '视频模型实际收到的文本提示词。' : 'The text prompt sent to the video model.')
-          : (zh
-            ? '复制给外部 3D 工具使用。页面上的「生成白模」直接按空间数据渲染。'
-            : 'For an external 3D tool. Render blockout works from the spatial data directly.') }}
-      </p>
-      <p v-if="activePromptTab === 'previz' && preview.previz_error" class="lv-shot-group-preview__error">{{ preview.previz_error }}</p>
-      <pre
-        v-if="activePromptText"
-        id="lv-final-prompt"
-        class="lv-final-prompt"
-        role="tabpanel"
-        :aria-labelledby="activePromptTab === 'previz' ? 'lv-prompt-tab-previz' : 'lv-prompt-tab-video'"
-      >{{ activePromptText }}</pre>
+    <section v-if="preview?.scene_prompt" class="lv-shot-group-preview__section">
+      <header class="lv-shot-group-preview__section-head">
+        <h4>{{ zh ? '视频生成提示词' : 'Video generation prompt' }}</h4>
+        <DqButton size="sm" type="text" @click="copyPrompt">{{ copiedPrompt ? (zh ? '已复制' : 'Copied') : (zh ? '复制原文' : 'Copy raw') }}</DqButton>
+      </header>
+      <LongVideoPromptView :prompt="preview.scene_prompt" />
     </section>
   </section>
 </template>
@@ -358,10 +312,12 @@ import { api } from '@/utils/api';
 import { confirm, toast } from '@/utils/feedback';
 import LongVideoShotExecutionForm from './LongVideoShotExecutionForm.vue';
 import LongVideoShotSummary from './LongVideoShotSummary.vue';
-import LongVideoArtifactFields from './LongVideoArtifactFields.vue';
+import LongVideoDataView from './LongVideoDataView.vue';
+import LongVideoPromptView from './LongVideoPromptView.vue';
 import type { GroupMediaBoard, MediaGroupPreview } from '@/utils/omniRequestCompile';
 import type { LongVideoCharacter, LongVideoProp, LongVideoScene, LongVideoShotState, MediaReviewResult, ScriptShotListItem } from '@/types';
 import { identityFrontAssetId } from '@/utils/longVideoEpisode';
+import { fieldValue } from '@/utils/artifactFields';
 
 const props = defineProps<{
   preview: MediaGroupPreview | null;
@@ -445,16 +401,6 @@ const tierHint = computed(() => {
 });
 const stillCaption = (shots: number[]) =>
   zh.value ? `镜头 ${shots.join('、')}` : `Shot ${shots.join(', ')}`;
-const activePromptTab = ref<'video' | 'previz'>('video');
-const activePromptText = computed(() =>
-  (activePromptTab.value === 'previz' ? props.preview?.previz_prompt : props.preview?.scene_prompt) ?? '',
-);
-
-function selectPromptTab(tab: 'video' | 'previz') {
-  activePromptTab.value = tab;
-  copiedPrompt.value = false;
-}
-
 // A preview component is reused while the operator moves between groups. Never
 // show the previous group's bound blockout on the newly selected group.
 watch(
@@ -462,7 +408,6 @@ watch(
   () => {
     guideAssetId.value = props.preview?.guide_video_asset_ref ?? '';
     guideError.value = '';
-    activePromptTab.value = 'video';
     copiedPrompt.value = false;
   },
 );
@@ -570,32 +515,6 @@ async function onGuideRemove() {
 
 const characterNames = computed(() => new Map((props.characters ?? []).map((row) => [row.id, row.name])));
 
-const shotFieldKeys = [
-  'shot_id',
-  'scene_id',
-  'source_beat_ids',
-  'shot_size',
-  'shot_function',
-  'duration_sec',
-  'spatial_intent',
-  'transition_in',
-  'control_mode',
-  'source_start_line',
-  'source_end_line',
-  'excerpt',
-  'dialogue_lines',
-  'cast_bindings',
-  'prop_ids',
-  'start_visual',
-  'end_visual',
-  'video_prompt',
-  'audio_prompt',
-  'negative_prompt',
-  'spatial',
-  'input_manifest_hash',
-  'review_status',
-];
-
 const artifactShots = computed(() => {
   if (props.preview?.shots?.length) return props.preview.shots;
   return (props.preview?.shot_ids ?? []).map((shotId) => {
@@ -646,7 +565,8 @@ function shotPath(shot: ScriptShotListItem, index: number): string {
 function shotMeta(shot: ScriptShotListItem, index: number): string {
   const spec = props.preview?.shot_specs?.[index];
   const duration = shot.duration_sec ?? (spec ? spec.end_sec - spec.start_sec : 0);
-  return `${Number(duration || 0).toFixed(1)}s · ${shot.shot_size || spec?.framing || '—'} · ${shot.control_mode || 'reference'}`;
+  const size = fieldValue('shot_size', shot.shot_size || spec?.framing || '—', zh.value);
+  return `${Number(duration || 0).toFixed(1)}s · ${size} · ${fieldValue('control_mode', shot.control_mode || 'reference', zh.value)}`;
 }
 
 function shotForSpec(index: number): LongVideoShotState | undefined {
@@ -817,7 +737,7 @@ const reviewError = ref('');
 const reviewNeedsHuman = computed(() => Boolean(reviewResult.value && !reviewResult.value.auto_accepted_take_id));
 
 async function copyPrompt() {
-  const text = activePromptText.value;
+  const text = props.preview?.scene_prompt;
   if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
@@ -922,15 +842,6 @@ async function runSemanticReview() {
 .lv-ref-role { color: var(--dq-label-tertiary); font-size: var(--film-text-2xs); font-weight: 600; }
 .lv-ref-asset strong { font-size: var(--film-text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lv-ref-asset--audio audio { width: 100%; height: 30px; }
-.lv-prompt-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.lv-prompt-tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--film-radius-md); background: var(--dq-fill-muted-surface); }
-.lv-prompt-tab { padding: 6px 12px; border: 0; border-radius: var(--film-radius-sm); background: transparent; color: var(--dq-label-secondary); font-size: var(--film-text-xs); font-weight: 500; cursor: pointer; }
-.lv-prompt-tab:hover { background: var(--dq-fill-control-hover); }
-.lv-prompt-tab.is-active { background: var(--dq-bg-elevated); color: var(--dq-accent); box-shadow: var(--dq-shadow-sm); font-weight: 600; }
-.lv-prompt-tab:focus-visible { outline: 2px solid color-mix(in srgb, var(--dq-accent) 55%, transparent); outline-offset: 2px; }
-.lv-prompt-copy { flex: 0 0 auto; }
-.lv-prompt-hint { margin: 0; color: var(--dq-label-tertiary); font-size: var(--film-text-2xs); line-height: 1.5; }
-.lv-final-prompt { margin: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--film-radius-md); background: var(--panel); font-family: var(--dq-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: var(--film-text-xs); line-height: 1.65; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto; }
 .lv-shot-specs { display: grid; gap: 8px; }
 .lv-shot-spec-card { display: grid; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--film-radius-sm); background: var(--panel); }
 .lv-shot-spec-card header { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin-bottom: 6px; }

@@ -213,7 +213,6 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'select-scene', sceneId: string): void;
   (e: 'open-shot', shotId: string): void;
-  (e: 'open-artifact'): void;
 }>();
 
 const { t: $tt, locale } = useI18n();
