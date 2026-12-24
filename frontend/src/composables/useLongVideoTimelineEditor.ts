@@ -429,6 +429,8 @@ export function useLongVideoTimelineEditor(  episodeId: Ref<string>,
     }
     if (id !== episodeId.value.trim()) return null;
     if (!confirmed) {
+      // Declining the dialog is a normal cancel, not a failure.
+      if (compileOptions.confirmed === undefined && options.confirmCompile) return null;
       const cause = new Error('explicit confirmation is required before compiling or replacing an EDL');
       reportError('compile', cause);
       return null;

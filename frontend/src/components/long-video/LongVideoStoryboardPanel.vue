@@ -40,6 +40,7 @@
           :shots="shots"
           :selection="selection"
           :group-previews="groupPreviews"
+          :scene-headings="sceneHeadings"
           :output-width="outputWidth"
           :output-height="outputHeight"
           @select-group="$emit('select-group', $event)"
@@ -113,6 +114,7 @@ const props = defineProps<{
   outputHeight?: number;
   /** All server-compiled groups for the episode; the rail mirrors them. */
   groupPreviews?: MediaGroupPreview[];
+  sceneHeadings?: Record<string, string>;
   /** Server-compiled ShotGroup request for the selected shot. */
   groupPreview?: MediaGroupPreview | null;
   groupPreviewError?: string;
