@@ -234,6 +234,7 @@
             :output-width="outputSizePixels.width"
             :output-height="outputSizePixels.height"
             :group-previews="omniGroupPreviews"
+            :scene-headings="sceneHeadings"
             :group-preview="omniPreviewForSelection"
             :group-preview-error="omniPreviewError"
             :group-run-error="selectedGroupRunError"
@@ -5266,6 +5267,10 @@ function scenePromptFacts(sc: LongVideoScene, look: LongVideoSceneLook): {
   if (!fixedProps.length && !anchors.length && !baseLighting && !atmosphere) return undefined;
   return { atmosphere, baseLighting, fixedProps, anchors };
 }
+
+const sceneHeadings = computed(() => Object.fromEntries(
+  (activeScriptPipeline.value?.scene_index ?? []).map((scene) => [scene.scene_id, scene.heading]),
+));
 
 const sceneBindings = computed(() => {
   const out: Record<string, { locationId: string; lookId?: string }> = {};

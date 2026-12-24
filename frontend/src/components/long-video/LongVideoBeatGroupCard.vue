@@ -6,8 +6,10 @@
     :data-group-id="group.groupId"
     @click="$emit('select-group', group.groupId)"
   >
+    <img v-if="thumb" class="lv-beat-group__thumb" :src="thumbURL(thumb)" alt="" loading="lazy" />
     <span class="lv-beat-group__body">
       <strong :title="$tt('video.longVideoShotGroupHint')">{{ groupTitle }}</strong>
+      <span v-if="content" class="lv-beat-group__content">{{ content }}</span>
       <small class="lv-beat-group__meta">
         <span class="lv-beat-group__status" :data-status="groupStatus">{{ groupStatusLabel }}</span>
         <span>
@@ -74,6 +76,19 @@ const groupStatusLabel = computed(() => {
   }
 });
 
+const thumb = computed(() =>
+  props.preview?.still_asset_ref
+  || props.shots[props.group.shotIndices[0]!]?.keyframe_asset_id
+  || '',
+);
+
+const thumbURL = (id: string) => `/api/assets/${encodeURIComponent(id)}/thumbnail`;
+
+const content = computed(() => {
+  const spec = props.preview?.shots?.[0];
+  return spec?.excerpt || spec?.video_prompt || props.shots[props.group.shotIndices[0]!]?.visual_prompt || '';
+});
+
 const groupTitle = computed(() => {
   const first = props.shots[props.group.shotIndices[0]!];
   const shotId = props.preview?.shot_ids?.[0] || first?.id || '';
@@ -108,6 +123,22 @@ const groupTitle = computed(() => {
 .lv-beat-group--list.is-selected {
   background: var(--dq-accent-tint-strong);
   color: var(--accent);
+}
+
+.lv-beat-group__thumb {
+  width: 56px;
+  aspect-ratio: var(--lv-rail-thumb-aspect);
+  flex: 0 0 auto;
+  border-radius: var(--film-radius-sm);
+  object-fit: cover;
+}
+
+.lv-beat-group__content {
+  overflow: hidden;
+  color: var(--dq-label-secondary);
+  font-size: var(--film-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lv-beat-group__body {

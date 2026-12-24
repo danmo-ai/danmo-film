@@ -104,7 +104,7 @@ const editor = useLongVideoTimelineEditor(episodeId, width, height, {
   ),
 });
 const {
-  timeline, currentHash, currentRef, dirty, busy, operation, status,
+  timeline, currentHash, dirty, busy, operation, status,
   renderStatus, renderDirty, renderResult, finalReviewInvalid, finalReviewRef, error,
   selectedClip, currentTime, canUndo, canRedo,
 } = editor;
@@ -516,7 +516,7 @@ async function reimport(): Promise<void> {
   pause();
   // A first import is already an explicit user action; only replacing a live
   // timeline needs the extra confirmation from confirmCompile.
-  await editor.compile({ confirmed: firstImport });
+  await editor.compile({ confirmed: firstImport || undefined });
   await nextTick(syncPreview);
 }
 async function save(): Promise<void> { await editor.save(); }
@@ -679,9 +679,7 @@ onBeforeUnmount(() => {
         <span class="version-pill" :class="{ 'is-dirty': dirty }">{{ editorStatusLabel }}</span>
       </div>
       <div class="cut-version">
-        <span>{{ historyLabel }}</span>
-        <code :title="currentHash">{{ currentRef?.path || '等待服务端版本' }}</code>
-        <small v-if="currentHash">{{ currentHash }}</small>
+        <span v-if="currentHash">{{ historyLabel }}</span>
       </div>
       <div class="cut-actions" aria-label="剪辑版本操作">
         <DqButton
@@ -1107,7 +1105,7 @@ onBeforeUnmount(() => {
 .cut-toolbar, .cut-panel-heading, .timeline-heading, .transport, .inspector-heading, .asset-modal > header { display: flex; align-items: center; gap: 12px; }
 .cut-toolbar { flex-wrap: wrap; padding: 14px 16px; border: 1px solid var(--cut-border); border-radius: var(--film-radius-sm); background: var(--dq-surface); }
 .cut-title { display: flex; align-items: center; gap: 10px; }.cut-title h2 { margin: 0; font-size: var(--film-text-xl); }.cut-kicker { display: block; color: var(--dq-text-tertiary); font: 600 var(--film-text-2xs)/1.4 var(--dq-font-mono); letter-spacing: .09em; }.cut-title .cut-kicker { position: absolute; transform: translateY(-23px); }
-.cut-version { display: grid; gap: 2px; margin-right: auto; font-size: var(--film-text-sm); color: var(--dq-text-secondary); }.cut-version code { max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--film-text-sm); }.cut-version small { color: var(--dq-text-tertiary); }
+.cut-version { display: grid; gap: 2px; margin-right: auto; font-size: var(--film-text-sm); color: var(--dq-text-secondary); }
 .cut-actions { display: flex; gap: 6px; flex-wrap: wrap; }.full-width { width: 100%; }.version-pill { padding: 3px 7px; border-radius: var(--film-radius-sm); background: var(--dq-success-bg); color: var(--dq-success); font-size: var(--film-text-sm); }.version-pill.is-dirty { color: var(--dq-warning); background: var(--dq-warning-bg); }
 .cut-warnings { margin: 0; padding: 8px 14px; border: 1px solid var(--film-line); border-radius: 8px; color: var(--dq-label-secondary); font-size: var(--film-text-sm); }
 .cut-warnings p { margin: 4px 0 0; }

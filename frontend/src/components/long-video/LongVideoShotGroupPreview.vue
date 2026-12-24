@@ -215,12 +215,16 @@
                 {{ zh ? '编辑镜头' : 'Edit shot' }}
               </DqButton>
             </header>
-            <LongVideoArtifactFields
-              :title="zh ? '镜头文件' : 'Shot file'"
-              :path="shotPath(shot, index)"
-              :value="shot"
-              :keys="shotFieldKeys"
-            />
+            <LongVideoShotSummary :shot="shot" :names="characterNames" />
+            <details class="lv-shot-preview__raw">
+              <summary>{{ zh ? '原始字段' : 'Raw fields' }}</summary>
+              <LongVideoArtifactFields
+                :title="zh ? '镜头文件' : 'Shot file'"
+                :path="shotPath(shot, index)"
+                :value="shot"
+                :keys="shotFieldKeys"
+              />
+            </details>
             <LongVideoShotExecutionForm
               v-if="shotForSpec(index) && editingShotId === shotForSpec(index)!.id && episodeId"
               :shot="shotForSpec(index)!"
@@ -353,6 +357,7 @@ import { useI18n } from 'vue-i18n';
 import { api } from '@/utils/api';
 import { confirm, toast } from '@/utils/feedback';
 import LongVideoShotExecutionForm from './LongVideoShotExecutionForm.vue';
+import LongVideoShotSummary from './LongVideoShotSummary.vue';
 import LongVideoArtifactFields from './LongVideoArtifactFields.vue';
 import type { GroupMediaBoard, MediaGroupPreview } from '@/utils/omniRequestCompile';
 import type { LongVideoCharacter, LongVideoProp, LongVideoScene, LongVideoShotState, MediaReviewResult, ScriptShotListItem } from '@/types';
@@ -562,6 +567,8 @@ async function onGuideRemove() {
     guideBusy.value = false;
   }
 }
+
+const characterNames = computed(() => new Map((props.characters ?? []).map((row) => [row.id, row.name])));
 
 const shotFieldKeys = [
   'shot_id',
