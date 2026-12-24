@@ -908,8 +908,8 @@ pub(crate) fn state_language(shot: &Value, pipe: &Value, moving: bool) -> String
             posture
         }
     };
-    let held = |mark: &Value| {
-        mark.get("hand_props")
+    let named = |mark: &Value, key: &str| {
+        mark.get(key)
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
@@ -919,6 +919,8 @@ pub(crate) fn state_language(shot: &Value, pipe: &Value, moving: bool) -> String
             .collect::<Vec<_>>()
             .join("和")
     };
+    let held = |mark: &Value| named(mark, "hand_props");
+    let worn = |mark: &Value| named(mark, "worn_props");
     marks("entry")
         .iter()
         .filter_map(|from| {
@@ -938,6 +940,14 @@ pub(crate) fn state_language(shot: &Value, pipe: &Value, moving: bool) -> String
                 (_, "sit") => facts.push("坐下".to_string()),
                 (_, "lie") => facts.push("躺下".to_string()),
                 _ => {}
+            }
+            let (before, after) = (worn(from), worn(to));
+            match (before.is_empty(), after.is_empty()) {
+                _ if before == after && !before.is_empty() => facts.push(format!("戴着{before}")),
+                _ if before == after => {}
+                (false, true) => facts.push(format!("开始时戴着{before}，随后摘下")),
+                (true, false) => facts.push(format!("戴上{after}")),
+                _ => facts.push(format!("身上从{before}换成{after}")),
             }
             let (before, after) = (held(from), held(to));
             match (before.is_empty(), after.is_empty()) {
@@ -1340,6 +1350,16 @@ mod tests {
         let out = prompt_of(&pipe);
         assert!(
             out.contains("刘明从坐着起身，开始时手里拿着工具箱，随后放下"),
+            "{out}"
+        );
+
+        pipe["shot_list"][0]["spatial"] = json!({
+            "entry": [{"character_id": "chr_liu", "worn_props": ["prp_box"]}],
+            "exit": [{"character_id": "chr_liu", "hand_props": ["prp_box"]}]
+        });
+        let out = prompt_of(&pipe);
+        assert!(
+            out.contains("刘明开始时戴着工具箱，随后摘下，拿起工具箱"),
             "{out}"
         );
     }

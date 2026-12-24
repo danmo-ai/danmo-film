@@ -616,6 +616,11 @@ mod tests {
         assert!(intent.contains("film.direction.shot"));
         assert!(intent.contains("## Shot intent"));
         assert!(!intent.contains("## Execution"));
+        assert!(intent.contains("`worn_props`"));
+        assert!(
+            !intent.contains("沿用同场上一镜"),
+            "props do not carry over between shots"
+        );
         assert!(Kind::Execution.system(&templates).contains("## Execution"));
         assert!(Kind::DirectionReview
             .system(&templates)

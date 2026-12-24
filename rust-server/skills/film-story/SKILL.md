@@ -19,5 +19,5 @@ Author Film story artifacts from the artifact templates. Direction starts only a
 - Exactly one protagonist. Keep stable identity, stable appearance, per-look changes, scene state and production proposals in their own fields.
 - Each scene's `breakdown.json` carries its state sheet: `story_time`, `weather`, `light`, `atmosphere`, `set_dressing` and `cast_state` (one row per present character: `character_id`, `look_id`, `hand_props`). Decide them for the whole episode at once so time of day, weather, looks and carried props follow on from the scene before.
 - A location look is reused by several scenes, so it holds only what is true at any time. Anything that depends on the hour or the event (light, sound, mist, crowds, posted notices, things left lying about) goes in that scene's state sheet. A place that is rebuilt or redecorated gets a second look.
-- Anything the script has someone pick up, put down, take off, put on or hand over is a prop listed in `hand_props`, never part of `visual_identity`, a look's `wardrobe` or `accessories`.
+- Anything the script has someone pick up, put down, take off, put on or hand over is a prop, never part of `visual_identity`, a look's `wardrobe` or `accessories`.
 - Write only scenes in the turn's writable list; other scenes are read-only during incremental reparse.
