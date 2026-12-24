@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::{
     body::Body,
     extract::{Multipart, Path, Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
@@ -468,17 +468,22 @@ pub async fn get_asset(
 
 pub async fn asset_file(
     Path(asset_id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    serve_asset(&asset_id, false).await
+    serve_asset(&asset_id, false, headers.get(header::RANGE)).await
 }
 
 pub async fn asset_thumb(
     Path(asset_id): Path<String>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    serve_asset(&asset_id, true).await
+    serve_asset(&asset_id, true, None).await
 }
 
-async fn serve_asset(asset_id: &str, thumb: bool) -> Result<Response, (StatusCode, Json<Value>)> {
+async fn serve_asset(
+    asset_id: &str,
+    thumb: bool,
+    range: Option<&HeaderValue>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
     let asset = assets::get(asset_id)
         .map_err(|error| fail(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| {
@@ -505,11 +510,48 @@ async fn serve_asset(asset_id: &str, thumb: bool) -> Result<Response, (StatusCod
     } else {
         asset.mime_type.as_str()
     };
-    Ok(Response::builder()
-        .status(StatusCode::OK)
+    Ok(ranged_response(bytes, mime, range))
+}
+
+/// Browsers can only seek audio and video that is served in byte ranges.
+fn ranged_response(bytes: Vec<u8>, mime: &str, range: Option<&HeaderValue>) -> Response {
+    let total = bytes.len();
+    let builder = Response::builder()
         .header(header::CONTENT_TYPE, mime)
-        .body(Body::from(bytes))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()))
+        .header(header::ACCEPT_RANGES, "bytes");
+    let built = match range.and_then(|value| parse_range(value.to_str().ok()?, total)) {
+        None => builder.status(StatusCode::OK).body(Body::from(bytes)),
+        Some(Ok((start, end))) => builder
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+            .body(Body::from(bytes[start..=end].to_vec())),
+        Some(Err(())) => builder
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+            .body(Body::empty()),
+    };
+    built.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// One `bytes=` range as inclusive offsets. `None` serves the whole file.
+fn parse_range(value: &str, total: usize) -> Option<Result<(usize, usize), ()>> {
+    let spec = value.strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (start, end) = spec.split_once('-')?;
+    let (start, end) = match (start.parse::<usize>(), end.parse::<usize>()) {
+        (Ok(start), Ok(end)) => (start, end),
+        (Ok(start), Err(_)) if end.is_empty() => (start, total.saturating_sub(1)),
+        (Err(_), Ok(suffix)) if start.is_empty() => {
+            (total.saturating_sub(suffix), total.saturating_sub(1))
+        }
+        _ => return None,
+    };
+    if start >= total || start > end {
+        return Some(Err(()));
+    }
+    Some(Ok((start, end.min(total - 1))))
 }
 
 pub async fn production_get(
@@ -1534,8 +1576,9 @@ pub async fn edl_render(
 
 pub async fn edl_review(
     Path(episode_id): Path<String>,
+    Json(body): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    edl::final_review(&episode_id)
+    edl::final_review(&episode_id, &body)
         .map(Json)
         .map_err(|error| fail(StatusCode::CONFLICT, error))
 }
@@ -2053,4 +2096,18 @@ pub async fn not_implemented(uri: axum::http::Uri) -> (StatusCode, Json<Value>) 
 
 fn catalog_error(error: CatalogError) -> (StatusCode, Json<Value>) {
     fail(StatusCode::BAD_GATEWAY, error)
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::parse_range;
+
+    #[test]
+    fn byte_ranges_are_clamped_to_the_file() {
+        assert_eq!(parse_range("bytes=0-", 10), Some(Ok((0, 9))));
+        assert_eq!(parse_range("bytes=4-99", 10), Some(Ok((4, 9))));
+        assert_eq!(parse_range("bytes=-3", 10), Some(Ok((7, 9))));
+        assert_eq!(parse_range("bytes=10-", 10), Some(Err(())));
+        assert_eq!(parse_range("bytes=0-1,3-4", 10), None);
+    }
 }

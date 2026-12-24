@@ -28,6 +28,11 @@ pub fn production_snapshot(episode_id: &str) -> Result<Value, String> {
     {
         status = "blueprint_approved".into();
     }
+    // Earlier builds overwrote the production status on final review, which
+    // locked the episode out of every later edit.
+    if status == "final_approved" {
+        status = "blueprint_approved".into();
+    }
     Ok(json!({
         "production_id": agg.get("id").cloned().unwrap_or(json!("")),
         "episode_id": agg.get("episode_id").cloned().unwrap_or(json!(episode_id)),

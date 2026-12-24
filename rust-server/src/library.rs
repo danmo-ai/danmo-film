@@ -2263,6 +2263,13 @@ fn production_status(episode_dir: &Path) -> String {
             continue;
         }
         if let Ok(row) = read_json(&entry.path()) {
+            if row
+                .pointer("/state/final_review/status")
+                .and_then(Value::as_str)
+                == Some("approved")
+            {
+                return "final_approved".into();
+            }
             return row
                 .get("status")
                 .and_then(Value::as_str)

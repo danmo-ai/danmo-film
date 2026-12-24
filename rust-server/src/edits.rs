@@ -243,12 +243,10 @@ pub fn bind_voice(episode_id: &str, body: &Value) -> Result<Value, String> {
     }))
 }
 
+/// An empty `asset_id` removes the episode's background music.
 pub fn bind_music_bed(episode_id: &str, body: &Value) -> Result<Value, String> {
     let asset_id = body.get("asset_id").and_then(Value::as_str).unwrap_or("");
-    if asset_id.is_empty() {
-        return Err("asset_id is required".into());
-    }
-    if crate::assets::get(asset_id)?.is_none() {
+    if !asset_id.is_empty() && crate::assets::get(asset_id)?.is_none() {
         return Err(format!("asset {asset_id} not found"));
     }
     let mut record = find_record("production_pipeline", &format!("prod_{episode_id}"))?
@@ -258,7 +256,7 @@ pub fn bind_music_bed(episode_id: &str, body: &Value) -> Result<Value, String> {
         "gain": body.get("gain").and_then(Value::as_f64).unwrap_or(1.0),
     });
     write_record(episode_id, &record)?;
-    Ok(json!({ "status": "bound" }))
+    Ok(json!({ "status": if asset_id.is_empty() { "removed" } else { "bound" } }))
 }
 
 /// A JPEG of one asset for a vision model; `at` picks a moment of a video.

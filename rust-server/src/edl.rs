@@ -10,7 +10,7 @@ use crate::{
     paths::library_root,
     production::production_snapshot,
     speech,
-    timeline_build::{build_timeline, GroupFacts, LineFacts},
+    timeline_build::{build_timeline, lay_music_bed, GroupFacts, LineFacts},
     timeline_render, video_plan,
 };
 
@@ -25,15 +25,73 @@ pub fn timeline_status(episode_id: &str) -> Result<Value, String> {
         .get("artifact_id")
         .and_then(Value::as_str)
         .unwrap_or("compiled");
+    let state = snap.get("state").cloned().unwrap_or(json!({}));
+    let render_asset_id = state
+        .get("render_asset_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let dirty = render_dirty(&state);
+    let approval = state
+        .get("final_review_ref")
+        .filter(|_| !dirty)
+        .cloned()
+        .unwrap_or(Value::Null);
     Ok(json!({
         "timeline": timeline,
         "timeline_ref": reference,
         "timeline_ref_hash": compiled,
         "timeline_hash": compiled,
-        "render_status": snap.pointer("/state/render_status").cloned().unwrap_or(json!("pending")),
-        "render_dirty": snap.pointer("/state/render_asset_id").is_none(),
-        "render_asset_id": snap.pointer("/state/render_asset_id").cloned().unwrap_or(json!("")),
+        "render_status": state.get("render_status").cloned().unwrap_or(json!("pending")),
+        "render_dirty": dirty,
+        "render_asset_id": render_asset_id,
+        "final_review_invalid": approval.is_null(),
+        "final_review_ref": approval,
     }))
+}
+
+/// The last render no longer shows the saved timeline.
+fn render_dirty(state: &Value) -> bool {
+    state
+        .get("render_dirty")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || state
+            .get("render_asset_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .is_empty()
+}
+
+/// A changed timeline outdates the render and any approval of it.
+fn mark_changed(record: &mut Value) {
+    if let Some(state) = record.get_mut("state").and_then(Value::as_object_mut) {
+        state.insert("render_status".into(), json!("pending"));
+        state.insert("render_dirty".into(), json!(true));
+        state.remove("final_review");
+        state.remove("final_review_ref");
+    }
+}
+
+fn production_record(episode_id: &str) -> Result<Value, String> {
+    find_record("production_pipeline", &format!("prod_{episode_id}"))?
+        .ok_or_else(|| format!("episode {episode_id} has no production"))
+}
+
+/// Repeats the episode's background music under the whole picture.
+pub(crate) fn apply_music_bed(episode_id: &str, timeline: &mut Value) -> Result<(), String> {
+    let snap = production_snapshot(episode_id)?;
+    let Some(bed) = snap.pointer("/state/music_bed") else {
+        return Ok(());
+    };
+    let asset_id = bed.get("asset_id").and_then(Value::as_str).unwrap_or("");
+    if asset_id.is_empty() {
+        return Ok(());
+    }
+    let length = measured_duration(asset_id)
+        .ok_or_else(|| format!("background music {asset_id} has no measured duration"))?;
+    let gain = bed.get("gain").and_then(Value::as_f64).unwrap_or(1.0);
+    lay_music_bed(timeline, asset_id, length, gain);
+    Ok(())
 }
 
 pub fn compile_timeline(episode_id: &str, options: &Value) -> Result<Value, String> {
@@ -55,13 +113,14 @@ pub fn compile_timeline(episode_id: &str, options: &Value) -> Result<Value, Stri
             .and_then(Value::as_i64)
             .filter(|value| *value > 0)
     };
-    let timeline = build_timeline(
+    let mut timeline = build_timeline(
         episode_id,
         option("fps").unwrap_or(24),
         option("width").unwrap_or(i64::from(default_width)),
         option("height").unwrap_or(i64::from(default_height)),
         &groups,
     )?;
+    apply_music_bed(episode_id, &mut timeline)?;
     let episode =
         find_episode(episode_id)?.ok_or_else(|| "long video episode not found".to_string())?;
     let series_id = episode
@@ -85,20 +144,20 @@ pub fn compile_timeline(episode_id: &str, options: &Value) -> Result<Value, Stri
             "body": timeline,
         }),
     )?;
-    let mut record = find_record("production_pipeline", &format!("prod_{episode_id}"))?
-        .ok_or_else(|| format!("episode {episode_id} has no production"))?;
+    let mut record = production_record(episode_id)?;
     record["state"]["timeline_ref"] = json!({
         "kind": "timeline",
         "series_id": series_id,
         "artifact_id": artifact_id,
     });
+    mark_changed(&mut record);
     write_record(episode_id, &record)?;
     timeline_status(episode_id)
 }
 
 pub fn save_timeline(episode_id: &str, timeline: &Value) -> Result<Value, String> {
     crate::media_runtime::require_blueprint_approved(episode_id)?;
-    let mut status = timeline_status(episode_id)?;
+    let status = timeline_status(episode_id)?;
     let series_id = status
         .pointer("/timeline_ref/series_id")
         .and_then(Value::as_str)
@@ -124,8 +183,10 @@ pub fn save_timeline(episode_id: &str, timeline: &Value) -> Result<Value, String
             "body": timeline,
         }),
     )?;
-    status["timeline"] = timeline.clone();
-    Ok(status)
+    let mut record = production_record(episode_id)?;
+    mark_changed(&mut record);
+    write_record(episode_id, &record)?;
+    timeline_status(episode_id)
 }
 
 pub fn render_timeline(episode_id: &str) -> Result<Value, String> {
@@ -148,10 +209,11 @@ pub fn render_timeline(episode_id: &str) -> Result<Value, String> {
     let output = rendered.video;
     let bytes = std::fs::read(&output).map_err(|error| error.to_string())?;
     let asset_id = assets::create_from_bytes("video", "video/mp4", "film-render", &bytes)?;
-    let mut record = find_record("production_pipeline", &format!("prod_{episode_id}"))?
-        .ok_or_else(|| format!("episode {episode_id} has no production"))?;
+    let mut record = production_record(episode_id)?;
+    mark_changed(&mut record);
     record["state"]["render_asset_id"] = json!(asset_id);
     record["state"]["render_status"] = json!("rendered");
+    record["state"]["render_dirty"] = json!(false);
     write_record(episode_id, &record)?;
     Ok(json!({
         "asset_id": asset_id,
@@ -162,20 +224,32 @@ pub fn render_timeline(episode_id: &str) -> Result<Value, String> {
     }))
 }
 
-pub fn final_review(episode_id: &str) -> Result<Value, String> {
+pub fn final_review(episode_id: &str, body: &Value) -> Result<Value, String> {
     crate::media_runtime::require_blueprint_approved(episode_id)?;
-    let snap = production_snapshot(episode_id)?;
-    let render = snap
-        .pointer("/state/render_asset_id")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if render.is_empty() {
-        return Err("final review requires a rendered episode".into());
+    let status = timeline_status(episode_id)?;
+    if status["render_dirty"] != json!(false) {
+        return Err("final review requires a render of the current timeline".into());
     }
-    let mut record = find_record("production_pipeline", &format!("prod_{episode_id}"))?
-        .ok_or_else(|| format!("episode {episode_id} has no production"))?;
-    record["status"] = json!("final_approved");
+    let text = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let approved_by = text("approved_by");
+    if approved_by.is_empty() {
+        return Err("approved_by is required".into());
+    }
+    let mut record = production_record(episode_id)?;
     record["state"]["final_review"] = json!({"status": "approved"});
+    record["state"]["final_review_ref"] = json!({
+        "kind": "final_review",
+        "artifact_id": status["render_asset_id"],
+        "approved_by": approved_by,
+        "note": text("note"),
+        "approved_at": now_stamp(),
+    });
     write_record(episode_id, &record)?;
     production_snapshot(episode_id)
 }

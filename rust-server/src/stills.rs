@@ -167,7 +167,8 @@ pub fn animatic(episode_id: &str) -> Result<Value, String> {
     let size = video_plan::episode_output_size(episode_id, "");
     let (width, height) = video_plan::parse_size(&size)
         .ok_or_else(|| format!("output size {size} must be WIDTHxHEIGHT"))?;
-    let timeline = build_timeline(episode_id, 24, width.into(), height.into(), &facts)?;
+    let mut timeline = build_timeline(episode_id, 24, width.into(), height.into(), &facts)?;
+    edl::apply_music_bed(episode_id, &mut timeline)?;
     let dir = crate::paths::workspace_dir()
         .join("renders")
         .join(episode_id);
