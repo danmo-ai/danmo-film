@@ -160,6 +160,14 @@ fn blueprint_turns(
         authoring::direction_intent_goal_scoped(&[], target, profile),
         Kind::Intent,
     ));
+    if crate::film_settings::blueprint_flag_or("blueprint_intent_review", true) {
+        turns.push(turn(
+            "direction_intent_review",
+            "Direction intent review",
+            "Review the shot intent of each scene against the script.".into(),
+            Kind::IntentReview,
+        ));
+    }
     turns.push(turn(
         "direction_execution",
         "Direction execution",
@@ -523,9 +531,14 @@ mod tests {
         };
         assert_eq!(
             ids(&preview),
-            ["story", "direction_intent", "direction_execution"]
+            [
+                "story",
+                "direction_intent",
+                "direction_intent_review",
+                "direction_execution"
+            ]
         );
-        assert_eq!(preview["policy"]["turns"], 3);
+        assert_eq!(preview["policy"]["turns"], 4);
         let story_goal = preview["turns"][0]["goal"].as_str().unwrap_or("");
         assert!(story_goal.contains("Target duration") || story_goal.contains("90 seconds"));
         assert!(story_goal.contains("keep the radio scene quiet"));
@@ -557,6 +570,7 @@ mod tests {
                 "story",
                 "story_review",
                 "direction_intent",
+                "direction_intent_review",
                 "direction_execution",
                 "direction_review"
             ]
@@ -565,12 +579,12 @@ mod tests {
             .as_str()
             .unwrap_or("")
             .contains("story review rules"));
-        assert!(reviewed["turns"][4]["goal"]
+        assert!(reviewed["turns"][5]["goal"]
             .as_str()
             .unwrap_or("")
             .contains("direction review rules"));
         assert_eq!(reviewed["turns"][1]["model"], "token/qwen4-plus");
-        assert_eq!(reviewed["turns"][4]["model"], "token/qwen4-plus");
+        assert_eq!(reviewed["turns"][5]["model"], "token/qwen4-plus");
         match previous {
             Some(value) => std::env::set_var("DANMO_FILM_USER_DATA_DIR", value),
             None => std::env::remove_var("DANMO_FILM_USER_DATA_DIR"),

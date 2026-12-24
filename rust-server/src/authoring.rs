@@ -273,6 +273,7 @@ enum Stage {
     Story,
     StoryReview,
     Intent,
+    IntentReview,
     Execution,
     DirectionReview,
 }
@@ -283,6 +284,7 @@ impl Stage {
             Stage::Story => "story",
             Stage::StoryReview => "story_review",
             Stage::Intent => "direction_intent",
+            Stage::IntentReview => "direction_intent_review",
             Stage::Execution => "direction_execution",
             Stage::DirectionReview => "direction_review",
         }
@@ -603,6 +605,55 @@ impl Blueprint {
         self.order_shots(&written, false)
     }
 
+    /// Finds problems two ways, fixes them in one repair and leaves the gate to
+    /// confirm: the gate reads the structure while the model reads each scene's
+    /// shots against the script for what no rule can judge. Returns whether a
+    /// repair ran.
+    async fn review_intent(&self) -> Result<bool, String> {
+        let pipeline = self.load()?;
+        let scenes = self.direction_scenes();
+        let users = scenes
+            .iter()
+            .map(|scene_id| {
+                let mine = [scene_id.clone()];
+                Ok(format!(
+                    "{}{}{}",
+                    self.scene_context(&pipeline, None, scene_id)?,
+                    block(
+                        "Current direction files",
+                        stage_calls::files_listing(&self.workspace, |path| {
+                            stage_calls::is_direction_path(path, &mine)
+                        })
+                    ),
+                    block(
+                        "Task",
+                        format!("Review the shot intent of scene {scene_id} against the script.")
+                    )
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut open = self.blockers(Stage::Intent)?;
+        self.log_gate(Stage::IntentReview, open.len());
+        let replies = self
+            .ask_all(Stage::IntentReview, Kind::IntentReview, users)
+            .await?;
+        for reply in replies {
+            if let Some(reply) = readable(reply)? {
+                open.extend(review_findings(&pipeline, &reply));
+            }
+        }
+        if open.is_empty() {
+            return Ok(false);
+        }
+        if let Err(error) = self.repair_intent(&open).await {
+            if !error.contains(stage_calls::UNREADABLE) {
+                return Err(error);
+            }
+            tracing::warn!(%error, "intent review repair ignored");
+        }
+        Ok(true)
+    }
+
     /// One repair call per scene that has findings, side by side.
     async fn repair_intent(&self, open: &[String]) -> Result<(), String> {
         let pipeline = self.load()?;
@@ -809,7 +860,9 @@ impl Blueprint {
                 &self.prepared.catalog,
                 source,
             ),
-            Stage::Intent => direction_gate_blockers(&self.workspace, &self.script, false, source),
+            Stage::Intent | Stage::IntentReview => {
+                direction_gate_blockers(&self.workspace, &self.script, false, source)
+            }
             Stage::Execution | Stage::DirectionReview => {
                 direction_gate_blockers(&self.workspace, &self.script, true, source)
             }
@@ -856,7 +909,7 @@ impl Blueprint {
                     };
                     self.write_story(stage, kind, &task).await
                 }
-                Stage::Intent => self.repair_intent(&open).await,
+                Stage::Intent | Stage::IntentReview => self.repair_intent(&open).await,
                 Stage::Execution | Stage::DirectionReview => {
                     let pipeline = self.load()?;
                     let targets = self.target_shots(&pipeline);
@@ -925,9 +978,33 @@ fn readable(reply: Result<Value, String>) -> Result<Option<Value>, String> {
 
 fn repair_task(open: &[String]) -> String {
     format!(
-        "The gate still blocks. Fix only what these findings name and return only what you change. Do not rewrite, add or delete anything else.\n\n- {}",
+        "The gate and the review found these problems. Fix only what these findings name and return only what you change. Do not rewrite, add or delete anything else.\n\n- {}",
         open.join("\n- ")
     )
+}
+
+/// Model findings as repair lines, led by the shot id that routes them to their
+/// scene. A finding about no existing shot is dropped.
+fn review_findings(pipeline: &Value, reply: &Value) -> Vec<String> {
+    let shots = pipeline
+        .get("shot_list")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|shot| shot.get("shot_id")?.as_str())
+        .collect::<BTreeSet<_>>();
+    reply
+        .get("findings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let text = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or("").trim();
+            let (id, problem) = (text("shot_id"), text("problem"));
+            (shots.contains(id) && !problem.is_empty())
+                .then(|| format!("{id}: {problem} (fix: {})", text("fix")))
+        })
+        .collect()
 }
 
 /// Narrows a story brief to the beats of one part and the lines they cover.
@@ -1209,7 +1286,9 @@ async fn author_episode(
 
     report_progress(progress, "direction_scenes", 0.46);
     run.author_intent().await?;
-    if run.close_gate(Stage::Intent).await? {
+    let reviewed = film_settings::blueprint_flag_or("blueprint_intent_review", true)
+        && run.review_intent().await?;
+    if run.close_gate(Stage::Intent).await? || reviewed {
         repairs.push("direction_intent");
     }
 
@@ -1338,7 +1417,7 @@ pub fn stage_model_label(stage: &str, run_model: &str) -> Result<String, String>
     model_label(&stage_model_ref(stage, run_model))
 }
 
-struct StageModels([(Stage, String); 5]);
+struct StageModels([(Stage, String); 6]);
 
 impl StageModels {
     fn resolve(run_model: &str) -> Result<Self, String> {
@@ -1351,6 +1430,7 @@ impl StageModels {
             pick(Stage::Story)?,
             pick(Stage::StoryReview)?,
             pick(Stage::Intent)?,
+            pick(Stage::IntentReview)?,
             pick(Stage::Execution)?,
             pick(Stage::DirectionReview)?,
         ]))
@@ -1683,6 +1763,25 @@ pub fn store_script(episode_id: &str, script: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_findings_become_repair_lines_for_shots_that_exist() {
+        let pipeline = json!({"shot_list": [{"shot_id": "S001_SH01", "scene_id": "S001"}]});
+        let reply = json!({"findings": [
+            {"shot_id": "S001_SH01", "problem": "the umbrella is missing", "fix": "name it in hand_props"},
+            {"shot_id": "S009_SH09", "problem": "no such shot"},
+            {"shot_id": "S001_SH01", "problem": "  "}
+        ]});
+        let lines = review_findings(&pipeline, &reply);
+        assert_eq!(
+            lines,
+            ["S001_SH01: the umbrella is missing (fix: name it in hand_props)"]
+        );
+        assert_eq!(
+            route_findings(&pipeline, &["S001".into()], &lines),
+            [("S001".to_string(), lines)]
+        );
+    }
 
     #[test]
     fn a_catalog_id_means_the_entity_is_reused() {

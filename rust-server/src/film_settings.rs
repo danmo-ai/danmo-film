@@ -254,6 +254,10 @@ pub fn blueprint_stage_model(key: &str) -> String {
 
 /// Optional blueprint switch under `defaults`; off when unset.
 pub fn blueprint_flag(key: &str) -> bool {
+    blueprint_flag_or(key, false)
+}
+
+pub fn blueprint_flag_or(key: &str, unset: bool) -> bool {
     load()
         .ok()
         .and_then(|settings| {
@@ -261,7 +265,7 @@ pub fn blueprint_flag(key: &str) -> bool {
                 .pointer(&format!("/defaults/{key}"))
                 .and_then(Value::as_bool)
         })
-        .unwrap_or(false)
+        .unwrap_or(unset)
 }
 
 pub fn llm_default_model() -> String {
