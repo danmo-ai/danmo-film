@@ -104,7 +104,7 @@ import LongVideoScriptTools from '@/components/long-video/LongVideoScriptTools.v
 import type { LongVideoChapterAnalysis, ScriptPipeline } from '@/types';
 import { pipelineOpenIssueCount } from '@/utils/longVideoWorkflow';
 import { suggestScriptExpand } from '@/utils/llmMessages';
-import { pipelineAwaitingBlueprint, pipelineBlueprintApproved } from '@/utils/scriptPipeline';
+import { pipelineAwaitingBlueprint, pipelineBlueprintApproved, pipelineStageLabelKey } from '@/utils/scriptPipeline';
 
 const props = defineProps<{
   scriptText: string;
@@ -162,8 +162,7 @@ const editorFootStat = computed(() => {
 const expandHint = computed(() => props.scriptText.trim() && suggestScriptExpand(props.scriptText.trim()) ? $tt('video.longVideoScriptExpandHint') : '');
 const parsePhaseOrder = ['source', 'story_scenes', 'story_review', 'direction_scenes', 'direction_execution', 'direction_review', 'blueprint'];
 function stageLabel(phase: string): string {
-  const keys: Record<string, string> = { source: 'R0', story_scenes: 'R2', story_review: 'R4', direction_scenes: 'R5', direction_execution: 'R5B', direction_review: 'R6', blueprint: 'Blueprint' };
-  return $tt(`video.longVideoPipeStage${keys[phase] || 'R0'}`);
+  return $tt(pipelineStageLabelKey(phase) || 'video.longVideoPipeStageSource');
 }
 function onScriptInput(event: Event) { emit('update:scriptText', (event.target as HTMLTextAreaElement).value); }
 async function onFileSelected(event: Event) {

@@ -65,6 +65,27 @@
       <input v-model="draft.composition" :placeholder="zh ? '例如：前景门框遮挡，人物落在右三分线，左侧留白' : 'e.g. door frame in the foreground, subject on the right third'" />
     </label>
     <fieldset class="lv-shot-edit__seam">
+      <legend>{{ zh ? '画面描述' : 'Picture' }}</legend>
+      <label>
+        <span>{{ zh ? '视频提示词' : 'Video prompt' }}</span>
+        <textarea v-model="picture.video_prompt" :disabled="!loaded" rows="4"></textarea>
+      </label>
+      <div class="lv-shot-edit__row">
+        <label><span>{{ zh ? '起始画面' : 'Opening frame' }}</span><textarea v-model="picture.start_visual" :disabled="!loaded" rows="2"></textarea></label>
+        <label><span>{{ zh ? '结束画面' : 'Closing frame' }}</span><textarea v-model="picture.end_visual" :disabled="!loaded" rows="2"></textarea></label>
+      </div>
+      <div class="lv-shot-edit__row">
+        <label><span>{{ zh ? '声音' : 'Audio' }}</span><textarea v-model="picture.audio_prompt" :disabled="!loaded" rows="2"></textarea></label>
+        <label><span>{{ zh ? '避免出现' : 'Avoid' }}</span><textarea v-model="picture.negative_prompt" :disabled="!loaded" rows="2"></textarea></label>
+      </div>
+      <div v-for="row in performance" :key="row.character_id" class="lv-shot-edit__row">
+        <label><span>{{ personName(row.character_id) }} · {{ zh ? '动作' : 'Action' }}</span><input v-model="row.action" /></label>
+        <label><span>{{ zh ? '情绪' : 'Emotion' }}</span><input v-model="row.emotion" /></label>
+        <label><span>{{ zh ? '潜台词' : 'Subtext' }}</span><input v-model="row.subtext" /></label>
+      </div>
+    </fieldset>
+
+    <fieldset class="lv-shot-edit__seam">
       <legend>{{ zh ? '与上一镜的接缝' : 'Seam with the previous shot' }}</legend>
       <div class="lv-shot-edit__row">
         <label>
@@ -203,6 +224,7 @@ import { toast } from '@/utils/feedback';
 import { marksFromDrafts, splitList, type Posture, type SubjectDraft } from '@/utils/longVideoMarks';
 import type {
   LongVideoShotState,
+  ShotPerformanceNote,
   ShotProductionEditPayload,
   ShotSpatialIntent,
   ShotTransition,
@@ -226,6 +248,14 @@ const draft = reactive<ShotEditDraft>({
   composition: props.shot.composition ?? '',
   duration_sec: props.shot.duration_sec ?? 0,
 });
+// The written picture is read from the pipeline; only edited fields are sent back.
+const PICTURE = ['video_prompt', 'start_visual', 'end_visual', 'audio_prompt', 'negative_prompt'] as const;
+type Picture = Record<(typeof PICTURE)[number], string>;
+const picture = reactive<Picture>({ video_prompt: '', start_visual: '', end_visual: '', audio_prompt: '', negative_prompt: '' });
+const performance = reactive<ShotPerformanceNote[]>([]);
+const loaded = ref(false);
+let original = '';
+const snapshot = () => JSON.stringify([picture, performance]);
 const saving = ref(false);
 const error = ref('');
 
@@ -283,9 +313,15 @@ const side = ref(props.shot.spatial_intent?.side || 'front');
 const sideFixed = computed(() => framed.value.length > 1 || ['wide', 'extreme_wide'].includes(draft.shot_size));
 const people = ref<{ id: string; name: string }[]>(framed.value.map((id) => ({ id, name: id })));
 
-async function loadPeople() {
+async function loadSource() {
   const pipe = (await api.gen.scriptParseGetPipeline(props.episodeId)).script_pipeline;
-  const staging = pipe?.scene_artifacts?.[props.shot.scene_id ?? '']?.staging;
+  const source = pipe?.shot_list?.find((row) => row.shot_id === props.shot.id);
+  if (!source) return;
+  for (const key of PICTURE) picture[key] = source[key] ?? '';
+  performance.splice(0, performance.length, ...(source.performance ?? []).map((row) => ({ ...row })));
+  original = snapshot();
+  loaded.value = true;
+  const staging = pipe?.scene_artifacts?.[source.scene_id ?? '']?.staging;
   const ids = new Set([
     ...(staging?.positions ?? []).map((row) => row.character_id),
     ...(staging?.moves ?? []).map((row) => row.character_id),
@@ -294,7 +330,17 @@ async function loadPeople() {
   const names = new Map((pipe?.entity_registry?.characters ?? []).map((row) => [row.character_id, row.name]));
   people.value = [...ids].map((id) => ({ id, name: names.get(id) || id }));
 }
-if (staged) void loadPeople().catch((e) => { error.value = e instanceof Error ? e.message : String(e); });
+const personName = (id: string) => people.value.find((person) => person.id === id)?.name ?? id;
+void loadSource().catch((e) => { error.value = e instanceof Error ? e.message : String(e); });
+
+function pictureChanges(): Partial<ShotProductionEditPayload> {
+  if (!loaded.value || snapshot() === original) return {};
+  const [before, notes] = JSON.parse(original) as [Picture, ShotPerformanceNote[]];
+  const changed: Partial<ShotProductionEditPayload> = {};
+  for (const key of PICTURE) if (picture[key] !== before[key]) changed[key] = picture[key];
+  if (JSON.stringify(performance) !== JSON.stringify(notes)) changed.performance = [...performance];
+  return changed;
+}
 
 function continuityPayload(): Pick<ShotProductionEditPayload, 'transition_in' | 'spatial_intent'> {
   const transition: ShotTransition = {
@@ -344,6 +390,7 @@ async function save() {
   try {
     await api.production.editShot(props.episodeId, props.shot.id, {
       ...draft,
+      ...pictureChanges(),
       duration_sec: duration,
       ...continuityPayload(),
     });

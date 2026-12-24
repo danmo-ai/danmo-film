@@ -49,6 +49,8 @@ export interface StorySceneProjection {
     light?: string;
     atmosphere?: string;
     cast_state?: ScriptSceneCastState[];
+    set_dressing?: string;
+    space_id?: string;
   } | null;
 }
 
@@ -430,6 +432,8 @@ export function buildStoryProjection(pipeline?: ScriptPipeline | null): StoryPro
             light: breakdown.light,
             atmosphere: breakdown.atmosphere,
             cast_state: breakdown.cast_state,
+            set_dressing: breakdown.set_dressing,
+            space_id: breakdown.space_id,
           }
         : null,
     };

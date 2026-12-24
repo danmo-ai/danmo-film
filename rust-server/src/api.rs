@@ -1460,6 +1460,15 @@ pub async fn edit_production_shot(
         .map_err(|error| fail(StatusCode::CONFLICT, error))
 }
 
+pub async fn put_scene_staging(
+    Path((episode_id, scene_id)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    edits::set_staging(&episode_id, &scene_id, &body)
+        .map(Json)
+        .map_err(|error| fail(StatusCode::CONFLICT, error))
+}
+
 pub async fn edit_parse_shot(
     Path(shot_id): Path<String>,
     Json(body): Json<Value>,

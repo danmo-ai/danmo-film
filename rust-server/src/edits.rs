@@ -36,6 +36,44 @@ const SHOT_FIELDS: &[&str] = &[
     "negative_prompt",
 ];
 
+/// Replaces who stands where in one scene, then recomputes its shots.
+pub fn set_staging(episode_id: &str, scene_id: &str, edit: &Value) -> Result<Value, String> {
+    let mut pipe = load_latest_pipeline(episode_id)?;
+    stage_scene(&mut pipe, scene_id, edit)?;
+    compile_spatial(&mut pipe)?;
+    save_pipeline(episode_id, &pipe)?;
+    reopen_blueprint(episode_id)?;
+    production_snapshot(episode_id)
+}
+
+fn stage_scene(pipe: &mut Value, scene_id: &str, edit: &Value) -> Result<(), String> {
+    let spaces = pipe["scene_spaces"].clone();
+    let artifact = pipe
+        .get_mut("scene_artifacts")
+        .and_then(|scenes| scenes.get_mut(scene_id))
+        .ok_or_else(|| format!("scene {scene_id} not found"))?;
+    for key in ["positions", "moves"] {
+        let rows = edit
+            .get(key)
+            .filter(|rows| rows.is_array())
+            .ok_or_else(|| format!("{key} must be a list"))?;
+        artifact["staging"][key] = rows.clone();
+    }
+    let space_id = artifact["breakdown"]["space_id"].as_str().unwrap_or("");
+    let space = spaces
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|space| space["space_id"] == space_id)
+        .ok_or_else(|| format!("scene {scene_id} has no set"))?;
+    let problems = crate::staging::problems(artifact, space);
+    if !problems.is_empty() {
+        return Err(problems.join("; "));
+    }
+    crate::staging::derive(pipe);
+    Ok(())
+}
+
 pub fn edit_shot(episode_id: &str, shot_id: &str, edit: &Value) -> Result<Value, String> {
     if edit.get("blocking").is_some() {
         return Err("blocking is derived; edit spatial_intent and SceneSpace instead".into());
@@ -431,6 +469,23 @@ fn write_entity_voice(path: &std::path::Path, voice_id: &str) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edited_staging_moves_the_shot_or_is_refused() {
+        let mark = |id: &str, x: f64| json!({"anchor_id": id, "kind": "character_mark", "position": {"x": x, "y": 0.0, "z": 0.0}});
+        let mut pipe = json!({
+            "scene_spaces": [{"space_id": "sp", "units": "m", "up_axis": "z", "entities": [], "anchors": [mark("bed", -1.0), mark("door", 2.0)]}],
+            "scene_artifacts": {"S1": {"breakdown": {"space_id": "sp"}, "analysis": {"beats": [{"beat_id": "B1"}]},
+                "staging": {"axis": "kept", "positions": [{"character_id": "a", "anchor_id": "bed"}], "moves": []}}},
+            "shot_list": [{"shot_id": "SH1", "scene_id": "S1", "source_beat_ids": ["B1"], "shot_size": "medium", "spatial_intent": {}}],
+        });
+        let at_door = json!({"positions": [{"character_id": "a", "anchor_id": "door"}], "moves": []});
+        stage_scene(&mut pipe, "S1", &at_door).unwrap();
+        assert_eq!(pipe["shot_list"][0]["spatial_intent"]["entry_marks"][0]["anchor_id"], "door");
+        assert_eq!(pipe["scene_artifacts"]["S1"]["staging"]["axis"], "kept");
+        let nowhere = json!({"positions": [{"character_id": "a", "anchor_id": "roof"}], "moves": []});
+        assert!(stage_scene(&mut pipe, "S1", &nowhere).unwrap_err().contains("roof"));
+    }
     use crate::library::{create_series, create_series_episode, update_series, workbench_entities};
 
     #[test]

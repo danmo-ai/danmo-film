@@ -187,6 +187,8 @@
             :saving="savingEpisode"
             :registry-locations="activeScriptPipeline?.entity_registry?.locations ?? []"
             :location-scene-facts="locationSceneFacts"
+            :series-id="episode?.series_id"
+            @staging-saved="onShotSaved"
             @restore-series-master="onRestoreSceneFromSeries"
             @promote-to-series="onPromoteSceneToSeries"
             @promote-look-to-series="onPromoteSceneLookToSeries"

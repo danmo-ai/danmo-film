@@ -240,6 +240,10 @@ async fn main() {
             post(api::reparse_run),
         )
         .route(
+            "/api/productions/episode/{episode_id}/scenes/{scene_id}/staging",
+            axum::routing::put(api::put_scene_staging),
+        )
+        .route(
             "/api/productions/episode/{episode_id}/shots/{shot_id}/edit",
             post(api::edit_production_shot),
         )

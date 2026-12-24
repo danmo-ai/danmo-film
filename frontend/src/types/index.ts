@@ -614,6 +614,7 @@ export interface SpaceEntity {
   walkable?: boolean;
 }
 export interface SpaceAnchor {
+  kind?: string;
   anchor_id: string;
   entity_id?: string;
   name: string;
@@ -621,6 +622,8 @@ export interface SpaceAnchor {
   local_offset?: SpatialVec3;
 }
 export interface SceneSpace {
+  /** Set in the shared world this space was built from. */
+  world_set_id?: string;
   space_id: string;
   location_id: string;
   name: string;
@@ -932,6 +935,8 @@ export interface ScriptSceneCastState {
 }
 
 export interface ScriptSceneBreakdown {
+  space_id?: string;
+  set_dressing?: string;
   artifact_id: string;
   scene_id: string;
   heading?: string;
@@ -976,14 +981,33 @@ export interface ScriptSceneAnalysis {
   exit_state?: string;
   pov_character_id?: string;
   dramatic_question?: string;
+  axis?: string;
+  blocking?: string;
+  emotional_arc?: string;
+  size_rhythm?: string;
   deletability?: string;
   confidence?: string;
   open_questions?: string[];
   review_status?: ScriptReviewStatus;
 }
 
+export interface StagingRow {
+  character_id: string;
+  anchor_id?: string;
+  posture?: string;
+  beat_id?: string;
+  exit?: boolean;
+  gaze_ref?: string;
+  worn_props?: string[];
+}
+
+export interface SceneStaging {
+  positions: StagingRow[];
+  moves: StagingRow[];
+}
+
 export interface ScriptSceneArtifact {
-  staging?: { positions?: { character_id: string }[]; moves?: { character_id: string }[] };
+  staging?: SceneStaging;
   scene_id: string;
   breakdown?: ScriptSceneBreakdown;
   analysis?: ScriptSceneAnalysis;
@@ -1418,7 +1442,6 @@ export interface ScriptPipeline {
     director_profile_id?: string;
     style_anchor?: string;
     visual_style_id?: string;
-    core_conflict?: string;
     character_arc?: string;
     hypotheses?: string[];
     open_questions?: string[];
