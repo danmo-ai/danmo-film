@@ -135,7 +135,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'accept-take', takeId: string): void;
   (e: 'group-reviewed'): void;
-  (e: 'open-artifact', shotId: string): void;
   (e: 'retry-failed'): void;
   (e: 'generate-group', groupId: string): void;
   (e: 'update-audio-mode', mode: string): void;

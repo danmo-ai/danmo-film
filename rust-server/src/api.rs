@@ -573,14 +573,6 @@ pub async fn pipeline_get(
         .map_err(|error| fail(StatusCode::BAD_REQUEST, error))
 }
 
-pub async fn artifact_inventory(
-    Path(episode_id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    production::artifact_inventory(&episode_id)
-        .map(Json)
-        .map_err(|error| fail(StatusCode::NOT_FOUND, error))
-}
-
 pub async fn media_candidates(
     Path(episode_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {

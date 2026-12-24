@@ -133,7 +133,6 @@
                 v-if="activeScriptPipeline"
                 :pipeline="activeScriptPipeline"
                 @open-shot="onOpenStoryboardShot"
-                @open-artifact="openArtifactInventory('script')"
               />
             </template>
           </LongVideoBriefPanel>
@@ -250,7 +249,6 @@
             @compile-groups="compileOmniGroups"
             @shot-saved="onShotSaved"
             @accept-take="onAcceptGroupTake"
-            @open-artifact="openShotArtifact"
             @group-reviewed="refreshMediaCandidates"
             @generate-group="onBatchGenerateGroup"
             @update-audio-mode="onUpdateGroupAudioMode"
@@ -295,15 +293,6 @@
       </div>
     </div>
 
-    <LongVideoArtifactDrawer
-      v-if="episode?.episode_id"
-      v-model:open="artifactDrawerOpen"
-      :episode-id="episode.episode_id"
-      :initial-workspace="artifactWorkspace"
-      :initial-artifact-id="artifactFocusId"
-      @open-shot="openArtifactShot"
-      @open-workspace="openArtifactWorkspace"
-    />
     <LongVideoReparseDialog
       :open="reparseOpen"
       :busy="reparseBusy"
@@ -369,11 +358,9 @@ import { ref, reactive, computed, onMounted, onUnmounted, watch, nextTick, injec
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import LongVideoStoryArtifacts from '@/components/long-video/LongVideoStoryArtifacts.vue';
-import LongVideoArtifactDrawer from '@/components/long-video/LongVideoArtifactDrawer.vue';
 import LongVideoRunConfirmDialog from '@/components/long-video/LongVideoRunConfirmDialog.vue';
 import LongVideoTaskReviewDialog from '@/components/long-video/LongVideoTaskReviewDialog.vue';
 import LongVideoReparseDialog from '@/components/long-video/LongVideoReparseDialog.vue';
-import type { ArtifactWorkspace } from '@/utils/longVideoArtifacts';
 import { toast, confirm } from '@/utils/feedback';
 import {
   api,
@@ -2821,32 +2808,6 @@ async function onOpenStoryboardShot(shotId: string) {
   if (index < 0) return;
   onSelectSegment(index);
   onEditorTabChange('storyboard');
-}
-
-const artifactDrawerOpen = ref(false);
-const artifactWorkspace = ref<ArtifactWorkspace | 'all'>('all');
-const artifactFocusId = ref('');
-function openArtifactInventory(tab: LongVideoEditorTab = editorTab.value, artifactId = ''): void {
-  artifactWorkspace.value = ['script', 'cast', 'scenes', 'storyboard', 'delivery'].includes(tab)
-    ? tab as ArtifactWorkspace
-    : 'all';
-  artifactFocusId.value = artifactId;
-  artifactDrawerOpen.value = true;
-}
-function openArtifactWorkspace(workspace: LongVideoEditorTab): void {
-  artifactDrawerOpen.value = false;
-  onEditorTabChange(workspace);
-}
-function openArtifactShot(shotId: string): void {
-  if (!shots.value.some((shot) => shot.id === shotId)) {
-    toast.warning(uiLocale.value.startsWith('zh') ? '当前分镜中未找到此产物关联的镜头。' : 'The shot linked to this artifact is not in the current storyboard.');
-    return;
-  }
-  artifactDrawerOpen.value = false;
-  onOpenStoryboardShot(shotId);
-}
-function openShotArtifact(shotId: string): void {
-  openArtifactInventory('storyboard', shotId);
 }
 
 async function onScriptParse() {

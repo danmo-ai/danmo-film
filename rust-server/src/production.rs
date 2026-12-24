@@ -96,42 +96,6 @@ pub fn pipeline_response(episode_id: &str) -> Result<Value, String> {
     Ok(response)
 }
 
-pub fn artifact_inventory(episode_id: &str) -> Result<Value, String> {
-    let snap = production_snapshot(episode_id)?;
-    let mut groups = Vec::new();
-    for kind in [
-        "story_artifact",
-        "scene_artifact",
-        "shot_artifact",
-        "shot_group",
-        "media_take",
-    ] {
-        let rows = list_episode_records(episode_id, kind)?;
-        groups.push(json!({
-            "id": kind,
-            "items": rows.iter().map(|row| json!({
-                "aggregate_kind": row.get("kind").cloned().unwrap_or(json!("")),
-                "id": row.get("id").cloned().unwrap_or(json!("")),
-                "status": row.get("status").cloned().unwrap_or(json!("")),
-                "updated_at": row.get("updated_at").cloned().unwrap_or(json!("")),
-            })).collect::<Vec<_>>(),
-        }));
-    }
-    Ok(json!({
-        "production_id": snap.get("production_id").cloned().unwrap_or(json!("")),
-        "episode_id": episode_id,
-        "series_id": snap.get("series_id").cloned().unwrap_or(json!("")),
-        "status": snap.get("status").cloned().unwrap_or(json!("")),
-        "locked_script_ref": snap.get("locked_script_ref").cloned().unwrap_or(json!({})),
-        "story_lock_ref": snap.get("story_lock_ref").cloned().unwrap_or(json!({})),
-        "direction_lock_ref": snap.get("direction_lock_ref").cloned().unwrap_or(json!({})),
-        "group_refs": snap.pointer("/state/group_refs").cloned().unwrap_or(json!([])),
-        "shot_refs": snap.pointer("/state/shot_refs").cloned().unwrap_or(json!([])),
-        "registry_ref": snap.pointer("/state/registry_ref").cloned().unwrap_or(json!({})),
-        "groups": groups,
-    }))
-}
-
 pub fn media_candidates(episode_id: &str) -> Result<Value, String> {
     let snap = production_snapshot(episode_id)?;
     let production_id = snap

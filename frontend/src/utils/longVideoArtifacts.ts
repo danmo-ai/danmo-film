@@ -10,22 +10,6 @@ import type {
   ScriptShotListItem,
 } from '@/types';
 
-/** Canonical artifact lifecycle. Missing statuses stay missing; legacy gates are not consulted. */
-export type ArtifactLifecycleStatus =
-  | 'draft'
-  | 'running'
-  | 'reviewing'
-  | 'repairing'
-  | 'ready_for_review'
-  | 'accepted'
-  | 'decision_required'
-  | 'needs_human'
-  | 'change_requested'
-  | 'stale'
-  | 'failed';
-
-export type ArtifactStatusTone = 'neutral' | 'active' | 'review' | 'success' | 'warning' | 'danger' | 'stale';
-
 export interface StoryBeatProjection {
   beat: ScriptSceneBeat;
   /** Shots are related exclusively by shot.source_beat_ids. */
@@ -107,92 +91,6 @@ export interface StoryProjection {
   openQuestionCount: number;
 }
 
-export type ArtifactWorkspace = 'script' | 'cast' | 'scenes' | 'storyboard' | 'delivery';
-
-export interface ArtifactApprovalProjection {
-  id?: string;
-  kind?: string;
-  aggregate_kind?: string;
-  aggregate_id?: string;
-  decision?: string;
-  approved_by?: string;
-  note?: string;
-  created_at?: string;
-  [key: string]: unknown;
-}
-
-export interface ArtifactInventoryItemInput {
-  aggregate_kind?: string;
-  id?: string;
-  status?: string;
-  title?: string;
-  scene_id?: string;
-  shot_id?: string;
-  ref?: Record<string, unknown>;
-  approvals?: ArtifactApprovalProjection[];
-  updated_at?: string;
-  [key: string]: unknown;
-}
-
-export interface ArtifactInventoryGroupInput {
-  id?: string;
-  items?: ArtifactInventoryItemInput[];
-  [key: string]: unknown;
-}
-
-export interface ArtifactInventoryInput {
-  production_id?: string;
-  episode_id?: string;
-  series_id?: string;
-  status?: string;
-  groups?: ArtifactInventoryGroupInput[];
-  [key: string]: unknown;
-}
-
-export interface ArtifactInventoryProjectionItem {
-  key: string;
-  id: string;
-  aggregateKind: string;
-  kind: string;
-  artifactId: string;
-  title: string;
-  status: string;
-  statusTone: ArtifactStatusTone;
-  updatedAt: string;
-  sceneId: string;
-  shotId: string;
-  ref: Record<string, unknown> | null;
-  approvals: ArtifactApprovalProjection[];
-  sourceGroups: string[];
-  workspaces: ArtifactWorkspace[];
-  raw: ArtifactInventoryItemInput;
-}
-
-export interface ArtifactInventoryProjection {
-  productionId: string;
-  episodeId: string;
-  seriesId: string;
-  status: string;
-  items: ArtifactInventoryProjectionItem[];
-  byWorkspace: Record<ArtifactWorkspace, ArtifactInventoryProjectionItem[]>;
-  total: number;
-  unassigned: ArtifactInventoryProjectionItem[];
-}
-
-export interface ArtifactInspectorModel {
-  id?: string;
-  title?: string;
-  kind?: string;
-  artifactId?: string;
-  status?: string;
-  updatedAt?: string;
-  data?: unknown;
-  ref?: Record<string, unknown> | null;
-  [key: string]: unknown;
-}
-
-const ISSUE_SOURCES: StoryIssueSource[] = ['story_review', 'rule_findings', 'continuity'];
-const WORKSPACES: ArtifactWorkspace[] = ['script', 'cast', 'scenes', 'storyboard', 'delivery'];
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -209,57 +107,6 @@ export function formatSourceLines(start?: number | null, end?: number | null): s
   if (from == null && to == null) return '';
   if (from != null && to != null && from !== to) return `L${from}–L${to}`;
   return `L${from ?? to}`;
-}
-
-export function normalizeArtifactStatus(status?: string | null): string {
-  return text(status).toLowerCase();
-}
-
-export function artifactStatusTone(status?: string | null): ArtifactStatusTone {
-  switch (normalizeArtifactStatus(status)) {
-    case 'running':
-    case 'validating':
-    case 'repairing':
-      return 'active';
-    case 'reviewing':
-    case 'ready_for_review':
-    case 'decision_required':
-    case 'needs_human':
-      return 'review';
-    case 'accepted':
-      return 'success';
-    case 'change_requested':
-      return 'warning';
-    case 'failed':
-      return 'danger';
-    case 'stale':
-      return 'stale';
-    default:
-      return 'neutral';
-  }
-}
-
-/** Labels are presentation only. Unknown statuses remain visible verbatim. */
-export function artifactStatusLabel(status?: string | null, locale = 'zh'): string {
-  const normalized = normalizeArtifactStatus(status);
-  const zh = locale.toLowerCase().startsWith('zh');
-  if (!normalized) return zh ? '未记录' : 'Not recorded';
-  const labels: Record<string, [string, string]> = {
-    draft: ['草稿', 'Draft'],
-    running: ['运行中', 'Running'],
-    validating: ['校验中', 'Validating'],
-    reviewing: ['审校中', 'Reviewing'],
-    repairing: ['修复中', 'Repairing'],
-    ready_for_review: ['待审校', 'Ready for review'],
-    accepted: ['已接受', 'Accepted'],
-    decision_required: ['待决策', 'Decision required'],
-    needs_human: ['需人工处理', 'Needs human'],
-    change_requested: ['已要求修改', 'Change requested'],
-    stale: ['已过期', 'Stale'],
-    failed: ['失败', 'Failed'],
-  };
-  const label = labels[normalized];
-  return label ? label[zh ? 0 : 1] : text(status);
 }
 
 export function dialogueVisibilityLabel(visibility?: string | null, locale = 'zh'): string {
@@ -482,109 +329,6 @@ export function buildStorySceneProjection(pipeline?: ScriptPipeline | null): Sto
   return buildStoryProjection(pipeline).scenes;
 }
 
-/** Explicit server-group to workspace routing; unknown groups stay unassigned. */
-export function artifactWorkspacesForGroup(groupId?: string | null): ArtifactWorkspace[] {
-  switch (text(groupId)) {
-    case 'script':
-    case 'story':
-    case 'scenes':
-      return ['script'];
-    case 'entities':
-      return ['cast', 'scenes'];
-    case 'shots':
-    case 'groups':
-      return ['storyboard'];
-    case 'media':
-      return ['storyboard', 'delivery'];
-    case 'delivery':
-      return ['delivery'];
-    default:
-      return [];
-  }
-}
-
-function refText(ref: Record<string, unknown> | undefined, key: string): string {
-  return text(ref?.[key]);
-}
-
-export function buildArtifactInventoryProjection(
-  inventory?: ArtifactInventoryInput | null,
-): ArtifactInventoryProjection {
-  const items: ArtifactInventoryProjectionItem[] = [];
-  const byKey = new Map<string, ArtifactInventoryProjectionItem>();
-  for (const group of inventory?.groups ?? []) {
-    const groupId = text(group.id);
-    const workspaces = artifactWorkspacesForGroup(groupId);
-    for (const raw of group.items ?? []) {
-      const id = text(raw.id);
-      const aggregateKind = text(raw.aggregate_kind);
-      const key = `${aggregateKind}:${id}`;
-      if (!id || byKey.has(key)) continue;
-      const ref = raw.ref && typeof raw.ref === 'object' ? raw.ref : null;
-      const kind = refText(ref ?? undefined, 'kind') || aggregateKind;
-      const artifactId = refText(ref ?? undefined, 'artifact_id');
-      const item: ArtifactInventoryProjectionItem = {
-        key,
-        id,
-        aggregateKind,
-        kind,
-        artifactId,
-        title: text(raw.title) || artifactId || id,
-        status: text(raw.status),
-        statusTone: artifactStatusTone(raw.status),
-        updatedAt: text(raw.updated_at),
-        sceneId: text(raw.scene_id),
-        shotId: text(raw.shot_id),
-        ref,
-        approvals: raw.approvals ?? [],
-        sourceGroups: groupId ? [groupId] : [],
-        workspaces: [...workspaces],
-        raw,
-      };
-      byKey.set(key, item);
-      items.push(item);
-    }
-  }
-  const byWorkspace = {
-    script: [] as ArtifactInventoryProjectionItem[],
-    cast: [] as ArtifactInventoryProjectionItem[],
-    scenes: [] as ArtifactInventoryProjectionItem[],
-    storyboard: [] as ArtifactInventoryProjectionItem[],
-    delivery: [] as ArtifactInventoryProjectionItem[],
-  };
-  for (const item of items) {
-    for (const workspace of item.workspaces) byWorkspace[workspace].push(item);
-  }
-  return {
-    productionId: text(inventory?.production_id),
-    episodeId: text(inventory?.episode_id),
-    seriesId: text(inventory?.series_id),
-    status: text(inventory?.status),
-    items,
-    byWorkspace,
-    total: items.length,
-    unassigned: items.filter((item) => item.workspaces.length === 0),
-  };
-}
-
-/** Stable, readable JSON for the generic inspector, including circular input safety. */
-export function formatArtifactJson(value: unknown): string {
-  if (value === undefined) return '';
-  const seen = new WeakSet<object>();
-  return JSON.stringify(
-    value,
-    (_key, entry: unknown) => {
-      if (typeof entry === 'bigint') return entry.toString();
-      if (entry && typeof entry === 'object') {
-        if (seen.has(entry)) return '[Circular]';
-        seen.add(entry);
-      }
-      return entry;
-    },
-    2,
-  ) ?? '';
-}
-
 export function storyIssueSourceLabel(source: StoryIssueSource, locale = 'zh'): string {
   const zh = locale.toLowerCase().startsWith('zh');
   const labels: Record<StoryIssueSource, [string, string]> = {
@@ -595,4 +339,3 @@ export function storyIssueSourceLabel(source: StoryIssueSource, locale = 'zh'): 
   return labels[source][zh ? 0 : 1];
 }
 
-export { ISSUE_SOURCES as storyIssueSources, WORKSPACES as artifactWorkspaces };

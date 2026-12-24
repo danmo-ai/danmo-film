@@ -304,10 +304,6 @@ async fn main() {
             post(api::blueprint_approve),
         )
         .route(
-            "/api/productions/episode/{episode_id}/artifact-inventory",
-            get(api::artifact_inventory),
-        )
-        .route(
             "/api/productions/episode/{episode_id}/impact-report",
             get(api::impact_report),
         )

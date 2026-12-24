@@ -1764,12 +1764,6 @@ export interface NovelWriteEpisode {
 
 // ---- three-layer production contracts ----
 
-export type {
-  ArtifactInventoryInput,
-  ArtifactInventoryProjectionItem,
-  ArtifactInventoryProjection,
-} from '../utils/longVideoArtifacts';
-
 /** One review finding. */
 export interface ProductionReviewFinding {
   finding_id: string;

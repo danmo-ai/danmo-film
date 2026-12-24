@@ -35,7 +35,6 @@ import type {
   ProductionReferenceBinding,
   ShotProductionEditPayload,
   ArtifactRef,
-  ArtifactInventoryInput,
   ProductionReviewPacket,
   DialogueAudioResult,
   ImpactReport,
@@ -55,7 +54,7 @@ import { DQ_STORAGE, getItem } from '@/utils/storage';
 import { ScriptParseError, type ScriptParseQualityIssue } from '@/utils/scriptParseError';
 import type { MediaGroupView, MediaGroupPreview, GroupMediaBoard, EdlTimeline, OmniGenerationSemantic, PrevizHandoff } from '@/utils/omniRequestCompile';
 
-export type { ProductionRunOptions, ArtifactInventoryInput, ProductionReviewPacket } from '@/types';
+export type { ProductionRunOptions, ProductionReviewPacket } from '@/types';
 
 /** Terminal payload emitted by a job stream. */
 export interface JobDonePayload {
@@ -2292,11 +2291,6 @@ export const api = {
         input,
       );
       return response.data as { binding: ArtifactRef };
-    },
-
-    async artifactInventory(episodeId: string): Promise<ArtifactInventoryInput> {
-      const response = await client.get(`/api/productions/episode/${encodeURIComponent(episodeId)}/artifact-inventory`);
-      return response.data as ArtifactInventoryInput;
     },
 
     async loadArtifact(ref: ArtifactRef): Promise<Record<string, unknown>> {
