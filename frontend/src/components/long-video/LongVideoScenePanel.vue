@@ -352,6 +352,14 @@
           </article>
         </section>
 
+        <LongVideoSceneStaging
+          v-if="episodeId"
+          :episode-id="episodeId"
+          :location-id="selectedScene.id"
+          :series-id="seriesId"
+          @saved="emit('staging-saved')"
+        />
+
         <section v-if="episodeId" class="lv-director-designs lv-space-editor">
           <header class="lv-space-editor__head">
             <div>
@@ -569,6 +577,7 @@
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Close, Delete, Loading, PictureFilled, Plus } from '@danqing/dq-shell';
+import LongVideoSceneStaging from './LongVideoSceneStaging.vue';
 import LongVideoEntityRelatedTasks from './LongVideoEntityRelatedTasks.vue';
 import LongVideoDeleteEntityDialog from './LongVideoDeleteEntityDialog.vue';
 import { api } from '@/utils/api';
@@ -599,6 +608,7 @@ const props = defineProps<{
   batchGenerating?: boolean;
   saving?: boolean;
   seriesLinked?: boolean;
+  seriesId?: string;
   /** Episode output_size — master / variant previews match storyboard ratio. */
   outputSize?: string;
   registryLocations?: NonNullable<import('@/types').ScriptEntityRegistry['locations']>;
@@ -618,6 +628,7 @@ const episodeAspectStyle = computed(() => {
 const emit = defineEmits<{
   (e: 'update:scenes', value: LongVideoScene[]): void;
   (e: 'save'): void;
+  (e: 'staging-saved'): void;
   (e: 'restore-series-master', sceneId?: string): void;
   (e: 'promote-to-series', sceneId: string): void;
   (e: 'promote-look-to-series', sceneId: string, lookId: string): void;

@@ -2200,6 +2200,11 @@ export const api = {
       return response.data as ProductionJobStart;
     },
 
+    async saveSceneStaging(episodeId: string, sceneId: string, staging: import('@/types').SceneStaging): Promise<unknown> {
+      const response = await client.put(`/api/productions/episode/${encodeURIComponent(episodeId)}/scenes/${encodeURIComponent(sceneId)}/staging`, staging);
+      return response.data;
+    },
+
     async listSceneSpaces(episodeId: string): Promise<{ spaces: import('@/types').SceneSpace[]; schema_version: string }> {
       const response = await client.get(`/api/productions/episode/${encodeURIComponent(episodeId)}/spaces`);
       return response.data;

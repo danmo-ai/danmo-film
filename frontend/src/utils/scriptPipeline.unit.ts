@@ -83,7 +83,7 @@ assert(rerunClearsBlueprintApproval('direction_review'), 'direction_review rerun
 assert(!rerunClearsBlueprintApproval('blueprint'), 'blueprint checkpoint is not a rerunnable stage');
 assert(findingAutoRepairable('breakdown.elements'), 'path ok');
 assert(!findingAutoRepairable(''), 'empty path not auto');
-assert(pipelineStageLabelKey('story_review') === 'video.longVideoPipeStageR4', 'story_review pipe key');
+assert(pipelineStageLabelKey('story_review') === 'video.longVideoPipeStageStoryReview', 'story_review pipe key');
 assert(pipelineStageLabelKey('blueprint') === 'video.longVideoPipeStageBlueprint', 'blueprint pipe key');
 assert(pipelineStageLabelKey('gate1') === '', 'removed gate stage has no label');
 assert(pipelineStageLabelKey('beat_plan') === '', 'legacy phase has no i18n fallback');

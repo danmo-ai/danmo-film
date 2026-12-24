@@ -52,7 +52,6 @@
       <section class="lv-review__story">
         <small>{{ locale.startsWith('zh') ? '本阶段产物' : 'Stage artifacts' }}</small>
         <h4>{{ pipe?.story_map?.logline || pipe?.title || item.episodeTitle }}</h4>
-        <p>{{ pipe?.story_map?.core_conflict || $tl('noConflict') }}</p>
       </section>
 
       <div class="lv-review__stats">

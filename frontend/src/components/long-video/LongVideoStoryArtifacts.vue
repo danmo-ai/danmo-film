@@ -2,7 +2,7 @@
   <section class="lv-story-artifacts lv-section" :aria-label="$tt('video.longVideoArtifactsTitle')">
     <header class="lv-story-artifacts__header">
       <div class="lv-story-artifacts__heading">
-        <p>{{ copy('流程：故事 → 导演镜头意图 → 空间编译 → 导演执行 → 确认制作方案（评审可在设置中开启）；镜头组不属于故事层级。', 'Flow: story → direction intent → spatial compile → direction execution → blueprint approval (review passes are a setting); ShotGroups are not story hierarchy.') }}</p>
+        <p>{{ copy('流程：故事 → 分镜意图 → 空间编译 → 画面描述 → 确认制作方案（评审可在设置中开启）；镜头组不属于故事层级。', 'Flow: story → shot intent → spatial compile → picture writing → blueprint approval (review passes are a setting); ShotGroups are not story hierarchy.') }}</p>
       </div>
       <dl v-if="pipeline" class="lv-story-artifacts__totals" aria-label="Story artifact totals">
         <div><dt>{{ copy('场', 'Scenes') }}</dt><dd>{{ story.scenes.length }}</dd></div>
@@ -98,6 +98,9 @@
               <span v-if="activeScene.scene && formatSourceLines(activeScene.scene.source_start_line, activeScene.scene.source_end_line)">{{ formatSourceLines(activeScene.scene.source_start_line, activeScene.scene.source_end_line) }}</span>
             </div>
             <p v-if="activeScene.scene?.synopsis">{{ activeScene.scene.synopsis }}</p>
+            <dl v-if="directorFacts.length" class="lv-story-beat__facts">
+              <div v-for="fact in directorFacts" :key="fact.label"><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>
+            </dl>
             <dl v-if="activeScene.artifact?.analysis?.pov_character_id || activeScene.artifact?.analysis?.dramatic_question" class="lv-story-beat__facts">
               <div v-if="activeScene.artifact?.analysis?.pov_character_id"><dt>{{ copy('视角人物', 'POV') }}</dt><dd>{{ characterName(activeScene.artifact.analysis.pov_character_id) }}</dd></div>
               <div v-if="activeScene.artifact?.analysis?.dramatic_question"><dt>{{ copy('戏剧问题', 'Dramatic question') }}</dt><dd>{{ activeScene.artifact.analysis.dramatic_question }}</dd></div>
@@ -178,6 +181,8 @@
                 <div><dt>{{ copy('场景装扮', 'Scene look') }}</dt><dd>{{ row.state.location_look_id || copy('未记录', 'Not recorded') }}</dd></div>
               </dl>
               <p v-if="sceneAir(row.state)" class="lv-continuity-card__notes">{{ copy('天气与光线', 'Weather and light') }} · {{ sceneAir(row.state) }}</p>
+              <p v-if="row.state.space_id" class="lv-continuity-card__notes">{{ copy('场景空间', 'Space') }} · {{ row.state.space_id }}</p>
+              <p v-if="row.state.set_dressing" class="lv-continuity-card__notes">{{ copy('场内陈设', 'Set dressing') }} · {{ row.state.set_dressing }}</p>
               <p class="lv-continuity-card__notes">{{ copy('出场人物', 'Cast present') }} · {{ castLabel(row.state) }}</p>
             </template>
           </article>
@@ -230,6 +235,18 @@ const activeSceneId = computed(() => {
   return story.value.scenes[0]?.sceneId ?? '';
 });
 const activeScene = computed(() => story.value.scenes.find((scene) => scene.sceneId === activeSceneId.value) ?? null);
+const directorFacts = computed(() => {
+  const plan = activeScene.value?.artifact?.analysis;
+  return [
+    { label: copy('戏剧作用', 'Function'), value: plan?.dramatic_function },
+    { label: copy('开场状态', 'Entry state'), value: plan?.entry_state },
+    { label: copy('结束状态', 'Exit state'), value: plan?.exit_state },
+    { label: copy('情绪走向', 'Emotional arc'), value: plan?.emotional_arc },
+    { label: copy('轴线', 'Axis'), value: plan?.axis },
+    { label: copy('站位与走位', 'Blocking'), value: plan?.blocking },
+    { label: copy('景别节奏', 'Size rhythm'), value: plan?.size_rhythm },
+  ].filter((fact) => typeof fact.value === 'string' && fact.value);
+});
 const dialogueGroups = computed(() => story.value.scenes.map((scene) => ({
   sceneId: scene.sceneId,
   sceneHeading: scene.heading,

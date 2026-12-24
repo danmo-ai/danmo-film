@@ -55,8 +55,8 @@ export function chapterAnalysisFromPipeline(
 }
 
 const STAGE_ORDER: Record<string, number> = {
-  source: 0, story_scenes: 1, story_review: 2, story_repair: 3,
-  direction_scenes: 4, direction_intent: 4, direction_execution: 5, direction_review: 6, direction_repair: 7, blueprint: 8, completed: 9,
+  source: 0, story_scenes: 1, story_review: 2,
+  direction_scenes: 3, direction_intent: 3, direction_execution: 4, direction_review: 5, blueprint: 6, completed: 7,
 };
 
 export function pipelineStageRank(id: string): number {
@@ -65,7 +65,7 @@ export function pipelineStageRank(id: string): number {
 
 /** Stages that can be re-run via /rerun/:stage. */
 export function isRerunnableStage(stage: string): boolean {
-  return ['story_scenes', 'story_review', 'story_repair', 'direction_scenes', 'direction_intent', 'direction_execution', 'direction_review', 'direction_repair'].includes(stage);
+  return ['story_scenes', 'story_review', 'direction_scenes', 'direction_intent', 'direction_execution', 'direction_review'].includes(stage);
 }
 
 /** Any blueprint stage rerun revokes the single blueprint approval
@@ -79,14 +79,13 @@ export function findingAutoRepairable(fieldPath?: string | null): boolean {
 }
 
 const PIPE_STAGE_LABEL_KEYS: Record<string, string> = {
-  source: 'video.longVideoPipeStageR0',
-  story_scenes: 'video.longVideoPipeStageR2',
-  story_review: 'video.longVideoPipeStageR4',
-  story_repair: 'video.longVideoPipeStageRepair',
-  direction_scenes: 'video.longVideoPipeStageR5',
-  direction_intent: 'video.longVideoPipeStageR5',
-  direction_execution: 'video.longVideoPipeStageR5B',
-  direction_review: 'video.longVideoPipeStageR6',
+  source: 'video.longVideoPipeStageSource',
+  story_scenes: 'video.longVideoPipeStageStory',
+  story_review: 'video.longVideoPipeStageStoryReview',
+  direction_scenes: 'video.longVideoPipeStageIntent',
+  direction_intent: 'video.longVideoPipeStageIntent',
+  direction_execution: 'video.longVideoPipeStagePicture',
+  direction_review: 'video.longVideoPipeStageDirectionReview',
   direction_repair: 'video.longVideoPipeStageRepair',
   blueprint: 'video.longVideoPipeStageBlueprint',
   completed: 'video.longVideoPipeStageDone',
