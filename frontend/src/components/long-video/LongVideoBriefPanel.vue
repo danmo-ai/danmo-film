@@ -41,6 +41,11 @@
         :disabled="parsing"
         @applied="(text) => emit('update:scriptText', text)"
       />
+      <DqAlert v-if="failedRunError && !parsing" type="error" :closable="false" :title="$tt('video.longVideoLastRunFailed', { error: failedRunError })">
+        <p class="lv-failed-run__hint">{{ $tt('video.longVideoLastRunHint') }}</p>
+        <DqButton size="sm" type="primary" @click="emit('resume-pipeline')">{{ $tt('video.longVideoRunResume') }}</DqButton>
+        <DqButton size="sm" type="text" @click="emit('parse-script')">{{ $tt('video.longVideoRunAgain') }}</DqButton>
+      </DqAlert>
       <section class="lv-script-editor">
         <div class="lv-script-editor__bar">
           <span class="lv-script-editor__label">{{ locale.startsWith('zh') ? '剧本正文' : 'Script body' }}</span>
@@ -67,9 +72,7 @@
         <DqButton size="sm" type="primary" :loading="parseLoading" @click="emit('generate-storyboard')">{{ $tt('video.longVideoParseBlockedRetry') }}</DqButton>
         <DqButton size="sm" type="text" @click="emit('clear-parse-blocked')">{{ $tt('video.longVideoParseBlockedDismiss') }}</DqButton>
       </DqAlert>
-      <DqAlert v-if="parseError" type="error" :closable="false" :title="parseError">
-        <DqButton v-if="canResumePipeline" size="sm" type="primary" :loading="parseLoading" @click="emit('resume-pipeline')">{{ $tt('video.longVideoPipeResumeFrom', { stage: resumeStageLabel }) }}</DqButton>
-      </DqAlert>
+      <DqAlert v-if="parseError && !failedRunError" type="error" :closable="false" :title="parseError" />
       <DqAlert v-if="qualityNotices.length" type="warning" :closable="false" :title="$tt('video.longVideoParseQualityPanelTitle', { count: qualityNotices.length })">
         <ul class="lv-script-quality-list"><li v-for="(item, index) in qualityNotices" :key="index">{{ item }}</li></ul>
       </DqAlert>
@@ -101,7 +104,7 @@ import LongVideoScriptTools from '@/components/long-video/LongVideoScriptTools.v
 import type { LongVideoChapterAnalysis, ScriptPipeline } from '@/types';
 import { pipelineOpenIssueCount } from '@/utils/longVideoWorkflow';
 import { suggestScriptExpand } from '@/utils/llmMessages';
-import { resumeStageFromPipeline, pipelineAwaitingBlueprint, pipelineBlueprintApproved } from '@/utils/scriptPipeline';
+import { pipelineAwaitingBlueprint, pipelineBlueprintApproved } from '@/utils/scriptPipeline';
 
 const props = defineProps<{
   scriptText: string;
@@ -112,6 +115,8 @@ const props = defineProps<{
   parseProgressMessage?: string;
   generatingStoryboard?: boolean;
   parseError?: string;
+  /** Error of the episode's last blueprint job when that job failed. */
+  failedRunError?: string;
   parseBlocked?: boolean;
   parseBlockedReason?: string;
   scriptPipeline?: ScriptPipeline | null;
@@ -138,8 +143,6 @@ watch(() => props.scriptPipeline, (pipe, previous) => {
   else if (!previous) activeView.value = 'artifacts';
 });
 const parseLoading = computed(() => Boolean(props.parsing || props.generatingStoryboard || props.pipelineApproving || props.pipelineRepairing || props.pipelineApplyingRepair));
-const resumeStageLabel = computed(() => resumeStageFromPipeline(props.scriptPipeline) || '');
-const canResumePipeline = computed(() => Boolean(resumeStageLabel.value));
 const pipelineIssueCount = computed(() => pipelineOpenIssueCount(props.scriptPipeline));
 const awaitingBlueprint = computed(() => pipelineAwaitingBlueprint(props.scriptPipeline));
 const blueprintApproved = computed(() => pipelineBlueprintApproved(props.scriptPipeline));
@@ -223,4 +226,5 @@ async function onFileSelected(event: Event) {
   .lv-script-review { align-items: stretch; flex-direction: column; }
   .lv-script-review__actions { justify-content: flex-start; }
 }
+.lv-failed-run__hint { margin: 0 0 8px; }
 </style>

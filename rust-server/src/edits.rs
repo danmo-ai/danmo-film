@@ -68,10 +68,12 @@ pub fn edit_shot(episode_id: &str, shot_id: &str, edit: &Value) -> Result<Value,
         shot.as_object_mut().map(|obj| obj.remove("spatial"));
         shot.as_object_mut().map(|obj| obj.remove("blocking"));
     }
-    let spatial_changed = ["spatial_intent", "camera_move", "shot_size"]
+    let spatial_changed = ["spatial_intent", "camera_move", "camera_angle", "shot_size"]
         .iter()
         .any(|field| edit.get(*field).is_some());
     if spatial_changed {
+        // Staged scenes take their marks and camera from the staging.
+        crate::staging::derive(&mut pipe);
         compile_spatial(&mut pipe)?;
     }
     save_pipeline(episode_id, &pipe)?;

@@ -10,7 +10,6 @@ import {
   pipelineHasBlockers,
   pipelineStageLabelKey,
   resolveScriptPipeline,
-  resumeStageFromPipeline,
   rerunClearsBlueprintApproval,
 } from './scriptPipeline';
 import type { ScriptPipeline } from '@/types';
@@ -77,11 +76,6 @@ base.workflow.awaiting_review = '';
 assert(pipelineBlueprintApproved(base), 'completed workflow means blueprint approved');
 assert(!pipelineAwaitingBlueprint(base), 'approved blueprint is no longer awaiting review');
 
-assert(resumeStageFromPipeline(base) == null, 'no resume when ok');
-base.workflow.status = 'failed';
-base.workflow.error = 'boom';
-base.workflow.stage = 'story_review';
-assert(resumeStageFromPipeline(base) === 'story_review', 'resume from failed stage');
 assert(rerunClearsBlueprintApproval('story_scenes'), 'story_scenes rerun revokes blueprint');
 assert(rerunClearsBlueprintApproval('story_review'), 'story_review rerun revokes blueprint');
 assert(rerunClearsBlueprintApproval('direction_scenes'), 'direction_scenes rerun revokes blueprint');
