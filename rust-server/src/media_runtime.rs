@@ -108,7 +108,6 @@ pub fn preview_groups(
                 &pipe,
                 planner.as_ref(),
                 &workbench,
-                output_size,
                 style_anchor,
             )
         })
@@ -141,35 +140,15 @@ pub fn group_summary(record: &Value) -> Value {
     })
 }
 
-/// Every live group as `group_summary` with its white-model prompt, compiling
-/// the groups first when there are none.
-pub fn previz_groups(
-    episode_id: &str,
-    pipe: &Value,
-    output_size: &str,
-    only: Option<&str>,
-) -> Result<Vec<Value>, String> {
+/// Every live group as `group_summary`, compiling the groups first when there
+/// are none.
+pub fn previz_groups(episode_id: &str, only: Option<&str>) -> Result<Vec<Value>, String> {
     ensure_groups(episode_id)?;
     Ok(live_groups(episode_id)?
         .iter()
         .filter(|record| only.is_none_or(|wanted| group_public_id(record) == wanted))
-        .map(|record| {
-            let mut row = group_summary(record);
-            let (prompt, error) = previz_prompt_of(pipe, &row, output_size);
-            row["previz_prompt"] = json!(prompt);
-            row["previz_error"] = json!(error);
-            row
-        })
+        .map(group_summary)
         .collect())
-}
-
-fn previz_prompt_of(pipe: &Value, summary: &Value, output_size: &str) -> (String, String) {
-    let shot_ids = summary["shot_ids"].as_array().map(Vec::as_slice);
-    let duration = summary["duration_sec"].as_f64().unwrap_or(0.0);
-    match crate::previz_prompt::build(pipe, shot_ids.unwrap_or(&[]), duration, output_size) {
-        Ok(text) => (text, String::new()),
-        Err(error) => (String::new(), error),
-    }
 }
 
 pub fn compile_groups(episode_id: &str) -> Result<Value, String> {
@@ -486,12 +465,10 @@ fn preview_one(
     pipe: &Value,
     planner: Result<&Planner, &String>,
     workbench: &Value,
-    output_size: &str,
     style_anchor: &str,
 ) -> Value {
     let summary = group_summary(record);
     let shot_ids = summary["shot_ids"].as_array().cloned().unwrap_or_default();
-    let (previz, previz_error) = previz_prompt_of(pipe, &summary, output_size);
     let shot_specs = shot_specs(pipe, &shot_ids);
     let members = shot_ids
         .iter()
@@ -555,8 +532,6 @@ fn preview_one(
     let mut view = json!({
         "scene_prompt": scene_prompt,
         "references": references,
-        "previz_prompt": previz,
-        "previz_error": previz_error,
         "generate_audio": generate_audio,
         "needs_audio_track": needs_audio_track,
         "pending_reason": pending_reason,

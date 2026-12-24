@@ -44,7 +44,12 @@ const LABELS: Record<string, [string, string]> = {
   time_of_day: ['时间', 'Time of day'], title: ['标题', 'Title'], tone: ['基调', 'Tone'], transition_in: ['与上一镜衔接', 'Transition in'],
   units: ['单位', 'Units'], up_axis: ['向上轴', 'Up axis'], value_shift: ['价值变化', 'Value shift'], video_prompt: ['视频提示词', 'Video prompt'],
   visual_style_id: ['视觉风格', 'Visual style'], walkable: ['可通行', 'Walkable'], wardrobe: ['服装', 'Wardrobe'],
-  world_set_id: ['片场', 'Set'], worn_props: ['佩戴道具', 'Worn props'], yaw_deg: ['朝向角', 'Yaw'],
+  artifact_path: ['文件位置', 'File'], axis_id: ['轴线编号', 'Axis id'], entry: ['开始时的站位', 'Start marks'],
+  exit: ['结束时的站位', 'End marks'], entry_marks: ['起始走位点', 'Entry marks'], exit_marks: ['结束走位点', 'Exit marks'],
+  subjects: ['画面人物', 'Subjects'], posture: ['姿态', 'Posture'], gaze_ref: ['视线', 'Gaze'], faces_id: ['面向', 'Faces'],
+  hand_props: ['手持道具', 'Hand props'], enters: ['入画', 'Enters'], exits: ['出画', 'Exits'], space: ['空间', 'Space'],
+  visibility: ['是否在画面内', 'Visibility'], delivery: ['语气', 'Delivery'], speaker_name: ['说话人', 'Speaker'],
+  group_merge: ['并组', 'Merge group'], world_set_id: ['片场', 'Set'], worn_props: ['佩戴道具', 'Worn props'], yaw_deg: ['朝向角', 'Yaw'],
 };
 
 const VALUES: Record<string, Record<string, [string, string]>> = {
@@ -68,6 +73,13 @@ const VALUES: Record<string, Record<string, [string, string]>> = {
     pixel_video: ['延续上一镜视频', 'Extends previous clip'],
   },
   control_mode: { reference: ['参考图', 'Reference'], keyframe: ['首帧静帧', 'Keyframe'] },
+  kind: {
+    hard_cut: ['硬切', 'Hard cut'], cut_on_action: ['动作切', 'Cut on action'], match_cut: ['匹配剪辑', 'Match cut'],
+    insert: ['插入', 'Insert'], dissolve: ['叠化', 'Dissolve'], fade: ['淡入淡出', 'Fade'], sound_bridge: ['声音过桥', 'Sound bridge'],
+    wall: ['墙', 'Wall'], prop: ['道具', 'Prop'], camera_station: ['机位点', 'Camera station'],
+    camera_target: ['对准点', 'Camera target'], character_mark: ['走位点', 'Character mark'],
+  },
+  posture: { stand: ['站', 'Standing'], sit: ['坐', 'Sitting'], lie: ['躺', 'Lying'] },
 };
 
 export function fieldLabel(key: string, zh: boolean): string {

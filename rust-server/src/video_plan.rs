@@ -884,7 +884,7 @@ fn blockout_label(pipe: &Value, group: &Value, row: &Value) -> String {
     let figures = numbers
         .first()
         .and_then(|number| shots.get(number.checked_sub(1)?))
-        .map(|shot| crate::previz_prompt::cast_shades(pipe, &shot["spatial"]))
+        .map(|shot| crate::previz_shades::cast_shades(pipe, &shot["spatial"]))
         .unwrap_or_default()
         .iter()
         .map(|cast| {

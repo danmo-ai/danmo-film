@@ -72,7 +72,7 @@ fn handoff(
     } else {
         output_size.trim().to_string()
     };
-    let rows = previz_groups(episode_id, &pipe, &size, only)?;
+    let rows = previz_groups(episode_id, only)?;
     let spaces = pipe.get("scene_spaces").cloned().unwrap_or(json!([]));
     let world = world_from_series(
         series_id,
@@ -222,7 +222,6 @@ fn handoff_group(
         "segments": segments,
         "duration_sec": duration,
         "duration_frames": frames,
-        "previz_prompt": preview.get("previz_prompt").cloned().unwrap_or(json!("")),
         "status": preview.get("status").cloned().unwrap_or(json!("")),
         "guide_video_asset_ref": guide,
         "guide_video_duration_sec": guide_duration,
@@ -304,7 +303,7 @@ pub fn tier(shots: &[&Value]) -> &'static str {
 
 /// Shades plus the names the renderer uses in its findings.
 fn named_cast(pipe: &Value, spatial: &Value) -> Vec<Value> {
-    let mut cast = crate::previz_prompt::cast_shades(pipe, spatial);
+    let mut cast = crate::previz_shades::cast_shades(pipe, spatial);
     for row in &mut cast {
         let id = row["character_id"].as_str().unwrap_or("").to_string();
         let name = crate::video_prompt::character_name(pipe, &id);

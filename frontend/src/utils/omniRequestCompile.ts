@@ -392,8 +392,6 @@ export interface MediaGroupPreview {
   control_mode?: 'reference' | 'keyframe' | 'continue_tail' | 'extend_tail';
   status?: string;
   scene_prompt: string;
-  previz_prompt: string;
-  previz_error?: string;
   generate_audio: boolean;
   needs_audio_track: boolean;
   shot_specs: OmniShotSpec[];
