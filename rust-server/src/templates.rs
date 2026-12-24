@@ -141,10 +141,7 @@ mod tests {
         assert!(shot.scaffold.get("prop_ids").is_some());
         assert_eq!(shot.scaffold["dialogue_lines"][0]["kind"], "dialogue");
         assert!(shot.scaffold.get("video_prompt").is_some());
-        assert!(shot
-            .scaffold
-            .pointer("/spatial_intent/exit_marks")
-            .is_some());
+        assert!(shot.scaffold.pointer("/spatial_intent/framed").is_some());
         let prop = templates
             .iter()
             .find(|template| template.template_id == "film.story.prop")

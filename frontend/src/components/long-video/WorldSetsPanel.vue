@@ -6,6 +6,7 @@ import { toast } from '@/utils/feedback';
 import type {
   LongVideoSeriesEpisodeSummary,
   PrevizWorldSummary,
+  WorldFixture,
   WorldProposalItem,
   WorldSet,
 } from '@/types';
@@ -25,6 +26,8 @@ const items = ref<DraftItem[] | null>(null);
 const busy = ref(false);
 const error = ref('');
 
+const label = (row: WorldFixture) =>
+  `${row.name || row.entity_id}${row.kind === 'position' ? copy('（位置点）', ' (position)') : ''}`;
 const setName = (id: string) => sets.value.find((set) => set.set_id === id)?.name || id;
 // A later episode's additions to a set are often that story's own things, so
 // only a new set starts with everything ticked.
@@ -134,7 +137,7 @@ onMounted(load);
       </summary>
       <p v-if="set.description" class="world-sets__muted">{{ set.description }}</p>
       <ul>
-        <li v-for="row in set.fixtures" :key="row.entity_id">{{ row.name || row.entity_id }}</li>
+        <li v-for="row in set.fixtures" :key="row.entity_id">{{ label(row) }}</li>
       </ul>
     </details>
 
@@ -168,7 +171,7 @@ onMounted(load);
         </div>
         <label v-for="row in additions(item)" :key="row.entity_id" class="world-sets__fixture">
           <input v-model="item.picked" type="checkbox" :value="row.entity_id" />
-          {{ row.name || row.entity_id }}
+          {{ label(row) }}
         </label>
       </fieldset>
       <div v-if="items.length" class="world-sets__row">

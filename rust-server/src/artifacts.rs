@@ -102,6 +102,8 @@ const STAGING_KEYS: &[&str] = &[
     "key_light",
     "emotional_arc",
     "size_rhythm",
+    "positions",
+    "moves",
 ];
 
 const BEAT_KEYS: &[&str] = &[
@@ -2001,6 +2003,8 @@ fn shot_document(
                 "exit_marks",
                 "enters",
                 "exits",
+                "framed",
+                "side",
             ],
         );
     }

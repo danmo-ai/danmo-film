@@ -172,7 +172,7 @@ pub(crate) fn story_goal_scoped(
     profile: &str,
 ) -> String {
     let goal = format!(
-        "Set up the shared story of this episode in one reply: artifacts/story.json; every character, look, location, location look and prop file; for every writable scene a breakdown.json holding only its state sheet (story_time, weather, light, atmosphere, set_dressing, location_id, location_look_id, space_id and cast_state), with time, looks and carried props following on from scene to scene; and one space.json per place. Scenes in the same place share one set, and scenes with different location_id never do, however close the places are (a room and the corridor outside it are two): write its space.json in the first of them with space_id SPC_<that scene id>, and give the later ones that space_id without writing another. A set holds every character_mark, camera station and target its scenes use (a later scene that reuses it usually brings other characters: give each of them a mark too), and an entity box for each piece of furniture someone sits, lies or works at. Set director_profile_id={profile}. The episode target is {target} seconds. Do not write analysis.json, beats, occurrences or shot files; one call per scene writes the scene's story next.{}",
+        "Set up the shared story of this episode in one reply: artifacts/story.json; every character, look, location, location look and prop file; for every writable scene a breakdown.json holding only its state sheet (story_time, weather, light, atmosphere, set_dressing, location_id, location_look_id, space_id and cast_state), with time, looks and carried props following on from scene to scene; and one space.json per place (walls, fixed furniture, and a named character_mark for every place someone starts, walks to or comes in by; no cameras). Scenes in the same place share one set, and scenes with different location_id never do, however close the places are (a room and the corridor outside it are two): write its space.json in the first of them with space_id SPC_<that scene id>, and give the later ones that space_id without writing another. A set holds the marks of all its scenes, enough for everyone who is on it at once, and an entity box for each piece of furniture someone sits, lies or works at. Set director_profile_id={profile}. The episode target is {target} seconds. Do not write analysis.json, beats, occurrences or shot files; one call per scene writes the scene's story next.{}",
         scope_rule(scene_ids, "story")
     );
     with_instruction(goal, instruction)
@@ -186,7 +186,7 @@ fn story_scene_goal(instruction: &str, scene_id: &str, seconds: f64, opening: bo
     };
     let turns = (seconds / 25.0).ceil().max(1.0);
     let goal = format!(
-        "Write the story of scene {scene_id} only: its analysis.json, including the director's plan for the scene on the set in space.json (axis, blocking, emotional_arc, size_rhythm), and every beats/<beat_id>/beat.json, with beat ids {scene_id}_B001 upward. If its breakdown.json has no dialogue_occurrences or action_occurrences yet, add them to it; otherwise leave that file alone. Use the registry ids of the story setup. This scene runs about {seconds:.0} seconds of the episode: give it at least {turns} hook or turn beats, one near its start and no stretch over 25 seconds without one (only those two beat types count; a reveal does not), splitting a long stretch into several beats.{opening} Write no other file."
+        "Write the story of scene {scene_id} only: its analysis.json, including the director's plan for the scene on the set in space.json (axis, blocking, emotional_arc, size_rhythm), every beats/<beat_id>/beat.json, with beat ids {scene_id}_B001 upward, and staging.json: the mark each character starts on, and by beat who walks, sits down, stands up, comes in or leaves. If its breakdown.json has no dialogue_occurrences or action_occurrences yet, add them to it; otherwise leave that file alone. Use the registry ids of the story setup. This scene runs about {seconds:.0} seconds of the episode: give it at least {turns} hook or turn beats, one near its start and no stretch over 25 seconds without one (only those two beat types count; a reveal does not), splitting a long stretch into several beats.{opening} Write no other file."
     );
     with_instruction(goal, instruction)
 }
@@ -472,6 +472,7 @@ impl Blueprint {
             })?;
             self.note_rejected(Stage::Story, &applied.rejected);
         }
+        self.complete_sets()?;
         crate::artifacts::normalize_duplicate_beat_ids(&self.workspace)?;
         Ok(())
     }
@@ -485,7 +486,28 @@ impl Blueprint {
             stage_calls::is_story_path(path, scope)
         })?;
         self.note_rejected(stage, &applied.rejected);
+        self.complete_sets()?;
         crate::artifacts::normalize_duplicate_beat_ids(&self.workspace)?;
+        Ok(())
+    }
+
+    /// Completes each staged set with the marks its scenes name.
+    fn complete_sets(&self) -> Result<(), String> {
+        let pipeline = self.load()?;
+        for scene_id in self.scene_ids() {
+            let path = self.workspace.join(self.space_path(&pipeline, &scene_id));
+            let staging = self
+                .workspace
+                .join(format!("artifacts/scenes/{scene_id}/staging.json"));
+            let (Ok(staging), Ok(mut space)) = (read_json(&staging), read_json(&path)) else {
+                continue;
+            };
+            let added = crate::staging::add_missing_marks(&staging, &mut space);
+            if !added.is_empty() {
+                tracing::warn!(%scene_id, ?added, "added marks the staging names");
+                write_json(&path, &space)?;
+            }
+        }
         Ok(())
     }
 
@@ -720,6 +742,7 @@ impl Blueprint {
             let mine = [scene_id.clone()];
             let space = self.space_path(&pipeline, scene_id);
             let own_space = format!("artifacts/scenes/{scene_id}/space.json");
+            let staging = format!("artifacts/scenes/{scene_id}/staging.json");
             let beats = format!("artifacts/scenes/{scene_id}/beats/");
             let applied = stage_calls::apply_files(&self.workspace, &reply, |path| {
                 // A blocked repair may need a camera station the scene lacks, or
@@ -727,6 +750,7 @@ impl Blueprint {
                 stage_calls::is_direction_path(path, &mine)
                     || path == space
                     || path == own_space
+                    || path == staging
                     || (pacing && path.starts_with(&beats) && path.ends_with("/beat.json"))
             })?;
             self.note_rejected(Stage::Intent, &applied.rejected);
@@ -872,13 +896,20 @@ impl Blueprint {
     fn blockers(&self, stage: Stage) -> Result<Vec<String>, String> {
         let source = &self.prepared.pipeline;
         match stage {
-            Stage::Story | Stage::StoryReview => story_gate_blockers(
-                &self.workspace,
-                &self.script,
-                &self.episode_id,
-                &self.prepared.catalog,
-                source,
-            ),
+            Stage::Story | Stage::StoryReview => {
+                let mut blockers = story_gate_blockers(
+                    &self.workspace,
+                    &self.script,
+                    &self.episode_id,
+                    &self.prepared.catalog,
+                    source,
+                )?;
+                blockers.extend(unstaged_scenes(
+                    &self.workspace,
+                    &self.prepared.story_scene_ids,
+                ));
+                Ok(blockers)
+            }
             Stage::Intent | Stage::IntentReview => {
                 direction_gate_blockers(&self.workspace, &self.script, false, source)
             }
@@ -1332,8 +1363,7 @@ async fn author_episode(
     let mut repairs = Vec::new();
     let mut reviews = serde_json::Map::new();
 
-    let story_wanted =
-        !run.prepared.story_scene_ids.is_empty() || !options.instruction.is_empty();
+    let story_wanted = !run.prepared.story_scene_ids.is_empty() || !options.instruction.is_empty();
     if done < Done::Story && story_wanted {
         report_progress(progress, "story_scenes", 0.1);
         run.author_story(&options.instruction).await?;
@@ -1535,6 +1565,25 @@ impl StageModels {
             .map(|(_, model)| model.as_str())
             .unwrap_or("")
     }
+}
+
+/// A scene written now states its positions; the gate alone cannot ask for
+/// them, since earlier episodes were shot from camera anchors instead.
+fn unstaged_scenes(workspace: &std::path::Path, scene_ids: &[String]) -> Vec<String> {
+    scene_ids
+        .iter()
+        .filter(|id| {
+            let path = workspace.join(format!("artifacts/scenes/{id}/staging.json"));
+            read_json(&path).ok().is_none_or(|staging| {
+                !staging.get("body").unwrap_or(&staging)["positions"].is_array()
+            })
+        })
+        .map(|id| {
+            format!(
+                "scene {id}: write artifacts/scenes/{id}/staging.json with the positions everyone starts from and the moves"
+            )
+        })
+        .collect()
 }
 
 /// The blocking findings of the story gate; empty when the stage may move on.

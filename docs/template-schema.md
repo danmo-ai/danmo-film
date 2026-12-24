@@ -11,6 +11,7 @@ artifacts/
     breakdown.json
     analysis.json
     space.json
+    staging.json
     beats/{{beat_id}}/
       beat.json
       shots/{{shot_id}}/
@@ -207,7 +208,7 @@ scaffold:
 
 ### `artifacts/scenes/{{scene_id}}/space.json`
 
-米制，Z-up。`position` 是底面中心。每场必须有 SceneSpace、至少一个 `camera_station` 和 `camera_target`；`cast_present` 中每个角色必须有显式绑定 `character_id` 的 `character_mark`。固定道具用 `prop_id` 连接共享 registry。人能坐上或躺上的东西（床、椅、台阶、当座位的木箱等）写 `support: true`，其他实体不写。
+米制，Z-up。`position` 是底面中心。每场必须有 SceneSpace。`entities` 是墙和固定大件，固定道具用 `prop_id` 连接共享 registry；人能坐上或躺上的东西（床、椅、台阶、当座位的木箱等）写 `support: true`，其他实体不写。`anchors` 只写有名字的位置点（`kind: character_mark`）：剧本让人起始、走到或进门的每个地方各一个，名称说明它在哪（如“床边”“门口”）。坐或躺的位置点放在那件家具上。机位由 server 放，不写。
 
 ```yaml
 template_id: film.story.scene_space
@@ -227,17 +228,41 @@ scaffold:
       support: "{{optional}}"
   anchors:
     - anchor_id: "{{anchor_id}}"
-      kind: "{{camera_station|camera_target|character_mark}}"
-      character_id: "{{optional}}"
-      prop_id: "{{optional}}"
+      kind: character_mark
+      name: "{{name}}"
       position: {x: 0, y: 0, z: 0}
 ```
+
+### `artifacts/scenes/{{scene_id}}/staging.json`
+
+本场的场面调度：谁从哪个位置点开始，之后在哪个节拍走动、坐下、起身、进场或离场。同一件事只写在这里，每个镜头的站位由 server 按节拍顺序推出。
+
+```yaml
+template_id: film.story.scene_staging
+template_version: t1
+path: artifacts/scenes/{{scene_id}}/staging.json
+scaffold:
+  positions:
+    - character_id: "{{chr_id}}"
+      anchor_id: "{{anchor_id}}"
+      posture: stand
+      gaze_ref: "{{optional}}"
+      worn_props: []
+  moves:
+    - beat_id: "{{beat_id}}"
+      character_id: "{{chr_id}}"
+      anchor_id: "{{anchor_id}}"
+      posture: stand
+      exit: false
+```
+
+`positions` 只写本场开头就在的人。`moves` 按发生顺序写：走到别处写 `anchor_id`；原地坐下、躺下或起身只写 `posture`；中途进场的人用一条带 `anchor_id` 的 move；离场写 `exit: true`。`worn_props` 是戴在或背在身上的道具 ID，穿脱时在 move 里写新的完整列表。手里拿着什么不记在这里。
 
 ## 分镜
 
 ### `artifacts/scenes/{{scene_id}}/beats/{{beat_id}}/shots/{{shot_id}}/shot.json`
 
-只选择已有 SceneSpace 锚点。本镜发声、出场角色和造型、本镜道具、起始画面、结束画面、视频提示、声音提示都写在这个镜头文件里。一个镜头一个连续机位。`start_visual`、`end_visual` 和 `video_prompt` 用连贯叙述写目标画面，点名出场角色。外貌以角色和造型文件为准，提示词不重复堆外形，也不写修改指令。`video_prompt` 只写起始画面之后发生的动作、表演、声画和镜头变化，不复述 `start_visual` 里已经写过的环境、站位和外形。
+站位和机位由 server 按本场 `staging.json` 推出。本镜发声、出场角色和造型、本镜道具、起始画面、结束画面、视频提示、声音提示都写在这个镜头文件里。一个镜头一个连续机位。`start_visual`、`end_visual` 和 `video_prompt` 用连贯叙述写目标画面，点名出场角色。外貌以角色和造型文件为准，提示词不重复堆外形，也不写修改指令。`video_prompt` 只写起始画面之后发生的动作、表演、声画和镜头变化，不复述 `start_visual` 里已经写过的环境、站位和外形。
 
 ```yaml
 template_id: film.direction.shot
@@ -249,26 +274,8 @@ scaffold:
   camera_move: static
   duration_sec: "{{duration_sec}}"
   spatial_intent:
-    space_id: "{{space_id}}"
-    camera_station_id: "{{anchor_id}}"
-    camera_target_id: "{{anchor_id}}"
-    camera_end_station_id: "{{optional}}"
-    camera_end_target_id: "{{optional}}"
-    lens_mm: 35
-    axis_from_ref: "{{optional}}"
-    axis_to_ref: "{{optional}}"
-    entry_marks:
-      - character_id: "{{chr_id}}"
-        anchor_id: "{{anchor_id}}"
-        posture: stand
-        gaze_ref: "{{optional}}"
-    exit_marks:
-      - character_id: "{{chr_id}}"
-        anchor_id: "{{anchor_id}}"
-        posture: stand
-        gaze_ref: "{{optional}}"
-    enters: []
-    exits: []
+    framed: ["{{chr_id}}"]
+    side: front
   transition_in:
     kind: hard_cut
   source_start_line: "{{source_start_line}}"
@@ -286,10 +293,10 @@ scaffold:
   negative_prompt: "{{optional}}"
 ```
 
-`shot_size` 只取 `extreme_wide`（大远景）、`wide`（全景）、`medium`（中景）、`medium_close`（中近景）、`close`（近景特写）、`extreme_close`（大特写）、`insert`（物件插入）、`empty`（空镜）。`extreme_wide` 和 `wide` 要求镜头两端所有在场角色都入画。`medium`、`medium_close`、`close`、`extreme_close` 由 server 按景别取景：对准本镜主体（目标锚点指向的角色，否则画内说话人），沿机位到主体的直线推近，画面竖向分别容纳约 1.3、0.95、0.68、0.42 米；固定机位的主体会走出画面时保留原机位。编译结果里的 `camera.start/end` 是取景后的实际机位和焦距，`authored_lens_mm` 是分镜写的焦距。`camera_angle` 取 `eye`、`high`、`low`、`overhead`。`camera_move` 取 `static`、`push_in`、`pull_out`、`pan`、`track`、`handheld`：`static` 和 `pan` 不得设置不同的 `camera_end_station_id`；`push_in`、`pull_out`、`track` 必须设置不同的终点机位，`push_in` 的终点离拍摄目标更近，`pull_out` 更远。景别、角度和运镜在 intent 通过后锁定。
+`shot_size` 只取 `extreme_wide`（大远景）、`wide`（全景）、`medium`（中景）、`medium_close`（中近景）、`close`（近景特写）、`extreme_close`（大特写）、`insert`（物件插入）、`empty`（空镜）。`extreme_wide` 和 `wide` 要求镜头两端所有在场角色都入画。`medium`、`medium_close`、`close`、`extreme_close` 由 server 按景别取景：对准本镜主体，沿机位到主体的直线推近，画面竖向分别容纳约 1.3、0.95、0.68、0.42 米；固定机位的主体会走出画面时保留原机位。编译结果里的 `camera.start/end` 是取景后的实际机位和焦距，`authored_lens_mm` 是分镜写的焦距。`camera_angle` 取 `eye`、`high`、`low`、`overhead`。`camera_move` 取 `static`、`push_in`、`pull_out`、`pan`、`track`、`handheld`，终点机位由 server 放。景别、角度和运镜在 intent 通过后锁定。
 
-道具在本镜的 `prp_id` 写进 `prop_ids`，不从 `cast_state` 或上一镜延续。戴在或背在身上的另写进 mark 的 `worn_props`，`exit_marks` 不重写时沿用本镜入口。mark 不记录手持物：拿着什么、何时拿起放下，按剧本写在镜头文字里。
+道具在本镜的 `prp_id` 写进 `prop_ids`，不从 `cast_state` 或上一镜延续。拿着什么、何时拿起放下，按剧本写在镜头文字里；戴在身上的道具写在 `staging.json` 的 `worn_props`。
 
-`composition` 写画面构图（前景遮挡、三分位、留白、纵深、对称……），`performance` 每项为 `{character_id, action, emotion, subtext}`，只写本镜出场角色，`action` 必须是看得见的表演动作，`subtext` 从节拍的潜台词落到这一镜。两者由 execution 写，可以为空。`entry_marks` / `exit_marks` 分别描述镜头两端的真实位置；未写 `exit_marks` 时由 server 继承入口。`posture` 取 `stand`、`sit`、`lie`，坐着、躺着或起身时写，单纯站着可以不写（画面按站立搭建，提示词不提姿势）；同一锚点上的 `exit_marks` 不写时沿用入口姿势；`sit` 和 `lie` 的支撑物是锚点正下方标了 `support: true` 的实体，高度取它的顶面；没有时坐按椅高、躺按地面算。`cast_bindings` 由 server 按 marks 和 `enters` / `exits` 生成，造型取本场 `cast_state`；只有剧本写了换装，才为换装的角色写 `cast_bindings: [{character_id, look_id}]`。角色原地不动时不写 `exit_marks`。`enters` / `exits` 的元素为出场或离场角色的 `character_id` 字符串。`camera_end_station_id` 缺省时机位不移动。`camera_end_target_id` 是镜头末尾对准的另一个 `camera_target`，`static` 不可设置；`pan` 和 `track` 未设置时，末尾转向本镜走动距离最远角色的终点（仅当尾帧构图仍满足景别时）。
+`composition` 写画面构图（前景遮挡、三分位、留白、纵深、对称……），`performance` 每项为 `{character_id, action, emotion, subtext}`，只写本镜出场角色，`action` 必须是看得见的表演动作，`subtext` 从节拍的潜台词落到这一镜。两者由 execution 写，可以为空。`spatial_intent.framed` 列出本镜画面里看得见的角色，第一个是主体；`extreme_wide` 和 `wide` 由 server 放入所有在场的人，插入和空镜可以为空。`side` 是从哪侧拍主体：`front`（缺省，从对方那一端拍主体的脸）、`profile`（侧面，两人并排最清楚）、`back`（过主体肩看向对方）。机位、焦距、屏幕左右和轴线由 server 计算，不会越轴。`cast_bindings` 由 server 按 `framed` 生成，造型取本场 `cast_state`；只有剧本写了换装，才为换装的角色写 `cast_bindings: [{character_id, look_id}]`。
 
-`dialogue_lines` 按说话先后列出本镜说出的对白 `occurrence_id`，台词原文、说话人和可见性由 server 从该 occurrence 带入。`kind` 取 `dialogue`（缺省）或 `voiceover`，`voiceover` 只用于没有说话人的旁白。只给画面里看得见的角色写 mark；说话人本镜没有 mark（电话里、门外、反应镜头里的画外人）时，server 把这句记为画外 `off_camera`。对应的原文行要落在 `source_start_line` 到 `source_end_line` 内。`prop_ids` 只列本镜画面或手中出现的道具。`control_mode` 缺省为 `reference`，需要先出首帧静图时写 `keyframe`。`transition_in.kind` 取 `hard_cut`、`cut_on_action`、`match_cut`、`insert`、`dissolve`、`fade`、`sound_bridge`。`continuity` 缺省为 `narrative`，只有接上一镜画面时才写 `pixel_frame` 或 `pixel_video`。
+`dialogue_lines` 按说话先后列出本镜说出的对白 `occurrence_id`，台词原文、说话人和可见性由 server 从该 occurrence 带入。`kind` 取 `dialogue`（缺省）或 `voiceover`，`voiceover` 只用于没有说话人的旁白。只把画面里看得见的角色写进 `framed`；说话人不在 `framed` 里（电话里、门外、反应镜头里的画外人）时，server 把这句记为画外 `off_camera`。对应的原文行要落在 `source_start_line` 到 `source_end_line` 内。`prop_ids` 只列本镜画面或手中出现的道具。`control_mode` 缺省为 `reference`，需要先出首帧静图时写 `keyframe`。`transition_in.kind` 取 `hard_cut`、`cut_on_action`、`match_cut`、`insert`、`dissolve`、`fade`、`sound_bridge`。`continuity` 缺省为 `narrative`，只有接上一镜画面时才写 `pixel_frame` 或 `pixel_video`。

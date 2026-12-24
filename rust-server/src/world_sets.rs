@@ -9,7 +9,14 @@ use serde_json::{json, Value};
 use crate::library::{find_episode, get_series, load_latest_pipeline};
 use crate::paths::workspace_dir;
 
-const GEOMETRY: &[&str] = &["kind", "shape", "position", "dimensions", "yaw_deg", "support"];
+const GEOMETRY: &[&str] = &[
+    "kind",
+    "shape",
+    "position",
+    "dimensions",
+    "yaw_deg",
+    "support",
+];
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
@@ -32,6 +39,30 @@ fn is_fixture(entity: &Value) -> bool {
     !text(entity, "entity_id").is_empty()
         && text(entity, "prop_id").is_empty()
         && text(entity, "kind") != "mark"
+}
+
+/// A named standing point of the place, as opposed to one bound to a character.
+const POSITION: &str = "position";
+
+fn is_named_position(anchor: &Value) -> bool {
+    text(anchor, "kind") == "character_mark"
+        && text(anchor, "character_id").is_empty()
+        && !text(anchor, "name").is_empty()
+}
+
+/// What a space could give its set: its furniture and its named positions.
+fn dressing(space: &Value) -> Vec<Value> {
+    let positions = rows(space, "anchors")
+        .iter()
+        .filter(|row| is_named_position(row))
+        .map(|row| {
+            json!({"entity_id": row["anchor_id"], "name": row["name"], "kind": POSITION, "position": row["position"]})
+        });
+    rows(space, "entities")
+        .iter()
+        .cloned()
+        .chain(positions)
+        .collect()
 }
 
 /// Whether the episode registers this entity as a prop, linked or only by name.
@@ -67,6 +98,7 @@ fn location_name(pipeline: &Value, space: &Value) -> String {
 fn carried(set: &Value, space: &Value) -> usize {
     rows(set, "fixtures")
         .iter()
+        .filter(|fixture| text(fixture, "kind") != POSITION)
         .filter(|fixture| {
             rows(space, "entities").iter().any(|row| {
                 text(row, "entity_id") == text(fixture, "entity_id")
@@ -85,20 +117,33 @@ fn set_of<'a>(manifest: &'a Value, pipeline: &Value, space: &Value) -> Option<&'
     if let Some(set) = sets.iter().find(|set| text(set, "set_id") == named) {
         return Some(set);
     }
-    let names = [location_name(pipeline, space), text(space, "name").to_string()]
-        .map(|name| key_of(&name));
+    let names = [
+        location_name(pipeline, space),
+        text(space, "name").to_string(),
+    ]
+    .map(|name| key_of(&name));
     let by_name = sets.iter().find(|set| {
         std::iter::once(set.get("name"))
             .flatten()
             .chain(rows(set, "location_names"))
             .filter_map(Value::as_str)
-            .any(|known| names.iter().any(|name| !name.is_empty() && *name == key_of(known)))
+            .any(|known| {
+                names
+                    .iter()
+                    .any(|name| !name.is_empty() && *name == key_of(known))
+            })
     });
     by_name.or_else(|| {
         sets.iter()
             .map(|set| (carried(set, space), set))
             // One shared piece (a bed, a desk) is common to unrelated rooms.
-            .filter(|(count, set)| *count >= 2 && count * 2 >= rows(set, "fixtures").len())
+            .filter(|(count, set)| {
+                let pieces = rows(set, "fixtures")
+                    .iter()
+                    .filter(|row| text(row, "kind") != POSITION)
+                    .count();
+                *count >= 2 && count * 2 >= pieces
+            })
             .max_by_key(|(count, _)| *count)
             .map(|(_, set)| set)
     })
@@ -119,7 +164,17 @@ pub fn overlay(pipeline: &mut Value, manifest: &Value) -> bool {
         let before = space.clone();
         space["world_set_id"] = json!(text(set, "set_id"));
         let mut entities = rows(space, "entities").to_vec();
+        let mut anchors = rows(space, "anchors").to_vec();
         for fixture in rows(set, "fixtures") {
+            if text(fixture, "kind") == POSITION {
+                let id = text(fixture, "entity_id");
+                match anchors.iter_mut().find(|row| text(row, "anchor_id") == id) {
+                    Some(row) => row["position"] = fixture["position"].clone(),
+                    None => anchors.push(json!({"anchor_id": id, "kind": "character_mark",
+                        "name": fixture["name"], "position": fixture["position"]})),
+                }
+                continue;
+            }
             match entities.iter_mut().find(|row| same_fixture(row, fixture)) {
                 Some(row) => {
                     for key in GEOMETRY {
@@ -139,6 +194,9 @@ pub fn overlay(pipeline: &mut Value, manifest: &Value) -> bool {
             }
         }
         space["entities"] = json!(entities);
+        if !anchors.is_empty() {
+            space["anchors"] = json!(anchors);
+        }
         changed |= *space != before;
     }
     changed
@@ -230,7 +288,7 @@ fn describe(manifest: &Value) -> String {
                     "name": row["name"],
                     "kind": row["kind"],
                     "position": row["position"],
-                    "dimensions": row["dimensions"],
+                    "dimensions": row.get("dimensions"),
                 })).collect::<Vec<_>>(),
             })
             .to_string()
@@ -238,7 +296,7 @@ fn describe(manifest: &Value) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "## Permanent sets of this series' world\nThese places already exist, and a script may word one of them differently. When a scene happens in one of them, name its location as the set is named and give its space.json the field \"world_set_id\" next to \"space_id\", for example {{\"space_id\":\"SPC_S001\",\"world_set_id\":\"<id from the list>\",...}}. Keep each fixture's entity_id and geometry, place marks and cameras around them, and add only what the set lacks.\n{listed}\n\n"
+        "## Permanent sets of this series' world\nThese places already exist, and a script may word one of them differently. When a scene happens in one of them, name its location as the set is named and give its space.json the field \"world_set_id\" next to \"space_id\", for example {{\"space_id\":\"SPC_S001\",\"world_set_id\":\"<id from the list>\",...}}. Keep each fixture's entity_id and geometry, keep the anchor_id and coordinates of each listed position as a character_mark, and add only what the set lacks.\n{listed}\n\n"
     )
 }
 
@@ -255,11 +313,10 @@ fn proposals(manifest: &Value, pipeline: &Value) -> Vec<Value> {
         .filter_map(|space| {
             let set = set_of(manifest, pipeline, space);
             let known = set.map(|set| rows(set, "fixtures")).unwrap_or_default();
-            let fresh = rows(space, "entities")
-                .iter()
+            let fresh = dressing(space)
+                .into_iter()
                 .filter(|row| is_fixture(row) && !is_story_prop(pipeline, row))
                 .filter(|row| !known.iter().any(|old| same_fixture(old, row)))
-                .cloned()
                 .collect::<Vec<_>>();
             if set.is_some() && fresh.is_empty() {
                 return None;
@@ -320,7 +377,10 @@ fn merge(
             if name.is_empty() {
                 return Err(format!("space {space_id} needs a set name"));
             }
-            match sets.iter().position(|set| key_of(text(set, "name")) == key_of(&name)) {
+            match sets
+                .iter()
+                .position(|set| key_of(text(set, "name")) == key_of(&name))
+            {
                 Some(at) => at,
                 None => {
                     let id = uuid::Uuid::new_v4().simple().to_string();
@@ -353,7 +413,7 @@ fn merge(
             return Err(format!("set {target} has no fixture list"));
         };
         let wanted = rows(item, "entity_ids");
-        for entity in rows(space, "entities") {
+        for entity in &dressing(space) {
             let picked = wanted
                 .iter()
                 .any(|id| id.as_str() == Some(text(entity, "entity_id")));
@@ -370,7 +430,10 @@ fn merge(
     let mut entities = rows(manifest, "entities").to_vec();
     for set in rows(manifest, "sets") {
         for fixture in rows(set, "fixtures") {
-            if !entities.iter().any(|row| row["entity_id"] == fixture["entity_id"]) {
+            if !entities
+                .iter()
+                .any(|row| row["entity_id"] == fixture["entity_id"])
+            {
                 entities.push(fixture.clone());
             }
         }
@@ -404,6 +467,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn named_positions_join_the_set_and_come_back_as_marks() {
+        let at = json!({"x": 1.0, "y": 0.0, "z": 0.0});
+        let pipeline = json!({"scene_spaces": [{"space_id": "sp", "name": "病房", "entities": [], "anchors": [
+            {"anchor_id": "mark_door", "name": "门口", "kind": "character_mark", "position": at},
+            {"anchor_id": "mark_zhou", "name": "周衡", "kind": "character_mark", "character_id": "chr_zhou", "position": at},
+        ]}]});
+        let mut manifest = json!({});
+        let items = proposals(&manifest, &pipeline);
+        assert_eq!(items[0]["new_fixtures"].as_array().unwrap().len(), 1);
+        merge(
+            &mut manifest,
+            &pipeline,
+            "ep",
+            &[json!({"space_id": "sp", "set_id": "", "name": "病房",
+            "entity_ids": ["mark_door"]})],
+        )
+        .unwrap();
+        let mut next = json!({"scene_spaces": [{"space_id": "sp2", "name": "病房"}]});
+        assert!(overlay(&mut next, &manifest));
+        assert_eq!(
+            next["scene_spaces"][0]["anchors"][0]["anchor_id"],
+            "mark_door"
+        );
+        assert_eq!(
+            next["scene_spaces"][0]["anchors"][0]["kind"],
+            "character_mark"
+        );
+    }
+
+    #[test]
     fn a_registered_prop_is_not_offered_as_dressing() {
         let pipeline = json!({
             "entity_registry": {"props": [{"prop_id": "prp_wheel", "name": "轮椅"}]},
@@ -417,8 +510,10 @@ mod tests {
 
     #[test]
     fn a_reworded_place_is_known_by_its_dressing() {
-        let fixture = |id: &str, name: &str| json!({"entity_id": id, "name": name,
-            "position": {"x": 1, "y": 0, "z": 0}});
+        let fixture = |id: &str, name: &str| {
+            json!({"entity_id": id, "name": name,
+            "position": {"x": 1, "y": 0, "z": 0}})
+        };
         let manifest = json!({"sets": [{"set_id": "set_ward", "name": "病房",
             "fixtures": [fixture("bed", "病床"), fixture("iv", "输液架"), fixture("chair", "陪护椅")]}]});
         let mut pipeline = json!({"scene_spaces": [
@@ -482,7 +577,10 @@ mod tests {
         let mut manifest = json!({});
         accept(
             &mut manifest,
-            &episode("sp_1", json!([entity("bench", "长椅", 1.0), entity("lamp", "路灯", 2.0)])),
+            &episode(
+                "sp_1",
+                json!([entity("bench", "长椅", 1.0), entity("lamp", "路灯", 2.0)]),
+            ),
         );
         let mut later = episode("sp_2", json!([entity("seat", "长椅", 5.0)]));
         assert!(overlay(&mut later, &manifest));
