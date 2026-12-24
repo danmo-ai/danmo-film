@@ -518,11 +518,9 @@ fn world_from_series(series_id: &str, spaces: &[Value]) -> Result<Option<Value>,
             }
         }
     }
+    // Dressing the episode never added to the world is built from its SceneSpace.
     if !missing.is_empty() {
-        return Err(format!(
-            "world {world_id} does not contain SceneSpace entities: {}",
-            missing.join(",")
-        ));
+        world["episode_entities"] = json!(missing);
     }
     world["compatibility"] = json!("verified");
     Ok(Some(world))

@@ -172,7 +172,7 @@ pub(crate) fn story_goal_scoped(
     profile: &str,
 ) -> String {
     let goal = format!(
-        "Set up the shared story of this episode in one reply: artifacts/story.json; every character, look, location, location look and prop file; for every writable scene a breakdown.json holding only its state sheet (story_time, weather, light, atmosphere, set_dressing, location_id, location_look_id, space_id and cast_state), with time, looks and carried props following on from scene to scene; and one space.json per place. Scenes in the same place share one set: write its space.json in the first of them with space_id SPC_<that scene id>, and give the later ones that space_id without writing another. A set holds every character_mark, camera station and target its scenes use (a later scene that reuses it usually brings other characters: give each of them a mark too), and an entity box for each piece of furniture someone sits, lies or works at. Set director_profile_id={profile}. The episode target is {target} seconds. Do not write analysis.json, beats, occurrences or shot files; one call per scene writes the scene's story next.{}",
+        "Set up the shared story of this episode in one reply: artifacts/story.json; every character, look, location, location look and prop file; for every writable scene a breakdown.json holding only its state sheet (story_time, weather, light, atmosphere, set_dressing, location_id, location_look_id, space_id and cast_state), with time, looks and carried props following on from scene to scene; and one space.json per place. Scenes in the same place share one set, and scenes with different location_id never do, however close the places are (a room and the corridor outside it are two): write its space.json in the first of them with space_id SPC_<that scene id>, and give the later ones that space_id without writing another. A set holds every character_mark, camera station and target its scenes use (a later scene that reuses it usually brings other characters: give each of them a mark too), and an entity box for each piece of furniture someone sits, lies or works at. Set director_profile_id={profile}. The episode target is {target} seconds. Do not write analysis.json, beats, occurrences or shot files; one call per scene writes the scene's story next.{}",
         scope_rule(scene_ids, "story")
     );
     with_instruction(goal, instruction)
@@ -344,6 +344,13 @@ impl Blueprint {
         block("Script (line numbers)", stage_calls::numbered(&self.script))
     }
 
+    fn world_block(&self) -> String {
+        crate::world_sets::story_block(&self.episode_id).unwrap_or_else(|error| {
+            tracing::warn!(%error, "world sets unavailable");
+            String::new()
+        })
+    }
+
     fn story_context(&self) -> String {
         let scene_index = self
             .prepared
@@ -352,10 +359,11 @@ impl Blueprint {
             .cloned()
             .unwrap_or_default();
         format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             self.script_block(),
             block("Scene index (locked)", scene_index),
             block("Catalog", &self.prepared.catalog),
+            self.world_block(),
             block(
                 "Current story files",
                 stage_calls::files_listing(&self.workspace, |path| {
@@ -404,6 +412,8 @@ impl Blueprint {
             stage_calls::is_story_setup_path(path, scope)
         })?;
         self.note_rejected(Stage::Story, &applied.rejected);
+        // The scene calls stage their action on the set as it really is.
+        crate::world_sets::overlay_workspace(&self.workspace)?;
 
         let all = self.scene_ids();
         let scenes = if scope.is_empty() { &all } else { scope };
@@ -1536,6 +1546,7 @@ fn story_gate_blockers(
     source_lock: &Value,
 ) -> Result<Vec<String>, String> {
     crate::artifacts::resolve_occurrence_speakers(workspace)?;
+    crate::world_sets::overlay_workspace(workspace)?;
     let mut story_pipeline = crate::artifacts::load_workspace(workspace)?;
     apply_source_lock(&mut story_pipeline, source_lock);
     normalize_entity_ownership(&mut story_pipeline, episode_id, catalog);
@@ -1554,6 +1565,7 @@ fn direction_gate_blockers(
     execution: bool,
     source_lock: &Value,
 ) -> Result<Vec<String>, String> {
+    crate::world_sets::overlay_workspace(workspace)?;
     let mut pipeline = crate::artifacts::load_workspace(workspace)?;
     apply_source_lock(&mut pipeline, source_lock);
     if !execution {

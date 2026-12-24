@@ -798,6 +798,35 @@ pub async fn list_worlds() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     Ok(Json(json!({ "items": items })))
 }
 
+pub async fn world_sets(
+    Path(world_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::world_sets::sets(&world_id)
+        .map(Json)
+        .map_err(|error| fail(StatusCode::NOT_FOUND, error))
+}
+
+pub async fn world_proposal(
+    Path(episode_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::world_sets::proposal(&episode_id)
+        .map(Json)
+        .map_err(|error| fail(StatusCode::BAD_REQUEST, error))
+}
+
+pub async fn confirm_world_proposal(
+    Path(episode_id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let items = body
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| fail(StatusCode::BAD_REQUEST, "items required"))?;
+    crate::world_sets::confirm(&episode_id, items)
+        .map(Json)
+        .map_err(|error| fail(StatusCode::BAD_REQUEST, error))
+}
+
 pub async fn model_logs(Query(query): Query<LimitQuery>) -> Json<Value> {
     Json(
         json!({ "items": logs::model_calls(query.limit.max(1), &query.kind, &query.model, &query.status, &query.job_id) }),
