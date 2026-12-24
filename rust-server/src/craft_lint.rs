@@ -107,7 +107,6 @@ pub fn lint_craft(pipeline: &Value, execution: bool) -> CraftReport {
     check_line_of_action(&shots, &mut report);
     check_reverse_pairs(&shots, &mut report);
     check_generation_risks(&shots, execution, &mut report);
-    check_staging(pipeline, &shots, &mut report);
     if execution {
         check_performance(&shots, &mut report);
     }
@@ -557,25 +556,6 @@ fn check_generation_risks(shots: &[Value], execution: bool, report: &mut CraftRe
     }
 }
 
-fn check_staging(pipeline: &Value, shots: &[Value], report: &mut CraftReport) {
-    let scenes: BTreeSet<String> = shots.iter().map(|shot| text(shot, "scene_id")).collect();
-    for scene in scenes {
-        report.checks += 1;
-        let planned = pipeline
-            .pointer(&format!("/scene_artifacts/{scene}/staging/blocking"))
-            .and_then(Value::as_str)
-            .is_some_and(|plan| !plan.trim().is_empty());
-        if !planned {
-            report.push(
-                "craft.staging",
-                &format!("scene {scene}"),
-                format!("scene {scene} has no staging plan"),
-                "write staging.json: line of action, blocking, emotional arc, size rhythm".into(),
-            );
-        }
-    }
-}
-
 fn check_performance(shots: &[Value], report: &mut CraftReport) {
     for (index, shot) in shots.iter().enumerate() {
         if cast(shot).is_empty()
@@ -791,7 +771,7 @@ mod tests {
     fn pipeline(shots: Vec<Value>) -> Value {
         json!({
             "story_map": {"director_profile_id": "default"},
-            "scene_artifacts": {"S1": {"staging": {"blocking": "两人对坐"}, "analysis": {"beats": [
+            "scene_artifacts": {"S1": {"analysis": {"beats": [
                 {"beat_id": "b1", "beat_type": "setup"},
                 {"beat_id": "b2", "beat_type": "reveal"}
             ]}}},

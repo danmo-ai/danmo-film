@@ -95,12 +95,10 @@ fn markdown_section(doc: &str, title: &str) -> String {
     out.trim_end().to_string()
 }
 
-/// Story templates, and the shot template plus the per-scene staging card.
+/// Story templates, and the shot template.
 fn split_templates(templates: &str) -> (String, String) {
     let (story, direction) = templates.split_once("\n## 分镜").unwrap_or((templates, ""));
-    let staging = markdown_section(story, "### `artifacts/scenes/{{scene_id}}/staging.json`");
-    let story = story.replace(&staging, "");
-    (story, format!("{staging}\n\n## 分镜{direction}"))
+    (story.to_string(), format!("## 分镜{direction}"))
 }
 
 /// The shot template as the intent call sees it, without the fields the
@@ -238,10 +236,7 @@ pub fn is_direction_path(path: &str, scope: &[String]) -> bool {
         return false;
     };
     let parts = rest.split('/').collect::<Vec<_>>();
-    let direction_file = matches!(
-        parts.as_slice(),
-        [_, "staging.json"] | [_, "beats", _, "shots", _, "shot.json"]
-    );
+    let direction_file = matches!(parts.as_slice(), [_, "beats", _, "shots", _, "shot.json"]);
     direction_file && in_scope(path, scope)
 }
 
@@ -616,10 +611,9 @@ mod tests {
         let story = Kind::Story.system(&templates);
         assert!(story.contains("film.story.scene_beat"));
         assert!(!story.contains("film.direction.shot"));
-        assert!(!story.contains("film.direction.staging"));
+        assert!(story.contains("  blocking:"));
         let intent = Kind::Intent.system(&templates);
         assert!(intent.contains("film.direction.shot"));
-        assert!(intent.contains("film.direction.staging"));
         assert!(intent.contains("## Shot intent"));
         assert!(!intent.contains("## Execution"));
         assert!(Kind::Execution.system(&templates).contains("## Execution"));
