@@ -44,6 +44,18 @@ const LABELS: Record<string, [string, string]> = {
   time_of_day: ['时间', 'Time of day'], title: ['标题', 'Title'], tone: ['基调', 'Tone'], transition_in: ['与上一镜衔接', 'Transition in'],
   units: ['单位', 'Units'], up_axis: ['向上轴', 'Up axis'], value_shift: ['价值变化', 'Value shift'], video_prompt: ['视频提示词', 'Video prompt'],
   visual_style_id: ['视觉风格', 'Visual style'], walkable: ['可通行', 'Walkable'], wardrobe: ['服装', 'Wardrobe'],
+  import_kind: ['导入方式', 'Import kind'], locale: ['语言', 'Locale'], text_hash: ['原文指纹', 'Text hash'],
+  chapter_order: ['章节顺序', 'Chapter order'], chapter_refs: ['章节引用', 'Chapter refs'], series_id: ['剧集系列', 'Series'],
+  source_id: ['原著', 'Source'], source_ref: ['原著引用', 'Source ref'], bible_id: ['原著圣经', 'Bible'], bible_ref: ['原著圣经', 'Bible'],
+  plan: ['大纲', 'Plan'], plan_id: ['分集大纲', 'Plan'], plan_ref: ['分集大纲', 'Plan'], candidate_id: ['候选剧本', 'Candidate'],
+  candidate_ref: ['候选剧本', 'Candidate'], episode_id: ['分集', 'Episode'], episode_number: ['集数', 'Episode number'],
+  updated_at: ['更新时间', 'Updated'], created_at: ['创建时间', 'Created'], approval_ref: ['验收记录', 'Approval'], approved: ['已验收', 'Approved'],
+  blockers: ['待处理疑点', 'Blockers'], findings: ['审校发现', 'Findings'], script_md: ['剧本正文', 'Script'], script_text: ['剧本正文', 'Script'],
+  script_hash: ['剧本指纹', 'Script hash'], scene_refs: ['场次引用', 'Scene refs'], event_refs: ['事件引用', 'Event refs'],
+  outline_refs: ['大纲引用', 'Outline refs'], paragraph_refs: ['段落引用', 'Paragraph refs'], outline: ['大纲', 'Outline'],
+  start_line: ['起始行', 'Start line'], end_line: ['结束行', 'End line'], char_count: ['字数', 'Characters'], config: ['生成配置', 'Settings'],
+  order: ['顺序', 'Order'], index: ['序号', 'Index'], run_id: ['运行编号', 'Run'], producer: ['生成来源', 'Producer'],
+  lock_ref: ['锁本', 'Lock'], locks: ['锁本', 'Locks'], revision_note: ['修订说明', 'Revision note'], revised_by: ['修订人', 'Revised by'],
   artifact_path: ['文件位置', 'File'], axis_id: ['轴线编号', 'Axis id'], entry: ['开始时的站位', 'Start marks'],
   exit: ['结束时的站位', 'End marks'], entry_marks: ['起始走位点', 'Entry marks'], exit_marks: ['结束走位点', 'Exit marks'],
   subjects: ['画面人物', 'Subjects'], posture: ['姿态', 'Posture'], gaze_ref: ['视线', 'Gaze'], faces_id: ['面向', 'Faces'],
@@ -80,6 +92,8 @@ const VALUES: Record<string, Record<string, [string, string]>> = {
     camera_target: ['对准点', 'Camera target'], character_mark: ['走位点', 'Character mark'],
   },
   posture: { stand: ['站', 'Standing'], sit: ['坐', 'Sitting'], lie: ['躺', 'Lying'] },
+  import_kind: { paste: ['粘贴', 'Pasted'], txt: ['TXT 文件', 'TXT file'], md: ['Markdown 文件', 'Markdown file'] },
+  locale: { zh: ['中文', 'Chinese'], en: ['英文', 'English'] },
 };
 
 export function fieldLabel(key: string, zh: boolean): string {

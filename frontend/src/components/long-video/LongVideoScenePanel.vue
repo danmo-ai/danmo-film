@@ -370,6 +370,7 @@
               {{ spaceEditing ? (uiLocale === 'zh' ? '收起' : 'Close') : (uiLocale === 'zh' ? '编辑空间档' : 'Edit space') }}
             </DqButton>
           </header>
+          <LongVideoDataView v-if="space && !spaceEditing" class="lv-space-editor__view" :value="space" />
           <div v-if="spaceEditing" class="lv-space-editor__body">
             <textarea v-model="spaceText" class="lv-space-editor__json" rows="18" spellcheck="false"></textarea>
             <div class="lv-space-editor__actions">
@@ -973,6 +974,7 @@ function onLookVisionDescription(si: number, li: number, visionDescription: stri
 }
 
 import type { SceneSpace } from '@/types';
+import LongVideoDataView from './LongVideoDataView.vue';
 
 const space = ref<SceneSpace | null>(null);
 const spaceText = ref('');
@@ -1057,6 +1059,7 @@ function exportSpace() {
 </script>
 
 <style scoped>
+.lv-space-editor__view { max-height: 420px; overflow: auto; }
 .lv-scene-workshop {
   flex: 1;
   min-height: 0;
