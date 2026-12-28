@@ -163,6 +163,37 @@ mod tests {
     }
 
     #[test]
+    fn recent_seedance_and_wan_variants_match_vendor_limits() {
+        let flash = spec_for("volcengine_video", "doubao-seedance-2-6-flash", None).unwrap();
+        assert!(flash.multi_shot);
+        assert_eq!(flash.capability.max_duration_sec, Some(30.0));
+        assert_eq!(flash.capability.max_reference_images, Some(10));
+        assert_eq!(
+            flash.capability.supported_resolutions,
+            vec!["480P", "720P", "1080P"]
+        );
+        let old_flash = spec_for("volcengine_video", "doubao-seedance-2-5-flash", None).unwrap();
+        assert_eq!(old_flash.capability.max_reference_images, Some(10));
+
+        for model in ["wan2.7-t2v", "wan2.7-i2v", "wan2.6-t2v", "wan2.6-i2v-flash"] {
+            let spec = spec_for("alibaba_video_synthesis", model, None).unwrap();
+            assert!(spec.verified, "{model}");
+            assert!(spec.multi_shot, "{model}");
+            assert_eq!(spec.capability.max_duration_sec, Some(15.0), "{model}");
+        }
+        let prime = spec_for("alibaba_video_synthesis", "happywan-prime", None).unwrap();
+        assert!(prime.multi_shot);
+        assert!(prime
+            .capability
+            .supported_resolutions
+            .contains(&"4K".into()));
+        let horse = spec_for("alibaba_video_synthesis", "happyhorse-1.1-r2v", None).unwrap();
+        assert!(horse.verified);
+        assert!(!horse.multi_shot);
+        assert_eq!(horse.capability.max_reference_images, Some(9));
+    }
+
+    #[test]
     fn every_table_row_parses() {
         let table: Value = serde_json::from_str(TABLE).unwrap();
         for row in table["entries"].as_array().unwrap() {
