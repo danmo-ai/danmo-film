@@ -29,6 +29,9 @@ const SHOT_FIELDS: &[&str] = &[
     "dialogue_lines",
     "cast_bindings",
     "prop_ids",
+    "visual_focus",
+    "readable_text",
+    "prop_transfer",
     "start_visual",
     "end_visual",
     "video_prompt",
@@ -106,9 +109,15 @@ pub fn edit_shot(episode_id: &str, shot_id: &str, edit: &Value) -> Result<Value,
         shot.as_object_mut().map(|obj| obj.remove("spatial"));
         shot.as_object_mut().map(|obj| obj.remove("blocking"));
     }
-    let spatial_changed = ["spatial_intent", "camera_move", "camera_angle", "shot_size"]
-        .iter()
-        .any(|field| edit.get(*field).is_some());
+    let spatial_changed = [
+        "spatial_intent",
+        "camera_move",
+        "camera_angle",
+        "shot_size",
+        "prop_transfer",
+    ]
+    .iter()
+    .any(|field| edit.get(*field).is_some());
     if spatial_changed {
         // Staged scenes take their marks and camera from the staging.
         crate::staging::derive(&mut pipe);
@@ -477,11 +486,18 @@ mod tests {
                 "staging": {"positions": [{"character_id": "a", "anchor_id": "bed"}], "moves": []}}},
             "shot_list": [{"shot_id": "SH1", "scene_id": "S1", "source_beat_ids": ["B1"], "shot_size": "medium", "spatial_intent": {}}],
         });
-        let at_door = json!({"positions": [{"character_id": "a", "anchor_id": "door"}], "moves": []});
+        let at_door =
+            json!({"positions": [{"character_id": "a", "anchor_id": "door"}], "moves": []});
         stage_scene(&mut pipe, "S1", &at_door).unwrap();
-        assert_eq!(pipe["shot_list"][0]["spatial_intent"]["entry_marks"][0]["anchor_id"], "door");
-        let nowhere = json!({"positions": [{"character_id": "a", "anchor_id": "roof"}], "moves": []});
-        assert!(stage_scene(&mut pipe, "S1", &nowhere).unwrap_err().contains("roof"));
+        assert_eq!(
+            pipe["shot_list"][0]["spatial_intent"]["entry_marks"][0]["anchor_id"],
+            "door"
+        );
+        let nowhere =
+            json!({"positions": [{"character_id": "a", "anchor_id": "roof"}], "moves": []});
+        assert!(stage_scene(&mut pipe, "S1", &nowhere)
+            .unwrap_err()
+            .contains("roof"));
     }
     use crate::library::{create_series, create_series_episode, update_series, workbench_entities};
 

@@ -305,7 +305,7 @@ fn still_request(sources: &Sources, workbench: &Value, style: &str, size: &str) 
         },
         false,
     );
-    let (images, _) = video_prompt::arrange(refs.images, Dialect::Plain, None);
+    let (images, _) = video_prompt::arrange(refs.images, Dialect::Plain, None, false);
     let compiled = video_prompt::compile_still(&CompileInput {
         pipe: sources.pipe,
         group: sources.group,
@@ -640,7 +640,30 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         }
     };
 
+    let shots = group_shots(input.pipe, input.group);
+    for shot in &shots {
+        if let Err(reason) = crate::gate_stages::check_transfer(shot) {
+            blockers.push(format!("{}：{reason}", text(shot, "shot_id")));
+        }
+    }
+    let detail = shots
+        .iter()
+        .any(|shot| crate::video_prompt::needs_detail(shot));
+    if !detail && input.group.pointer("/state/guide_video_stale") == Some(&Value::Bool(true)) {
+        blockers.push("白模引导已过期，请重新生成、绑定或移除引导".into());
+    }
     let bound = state_text(input.group, "guide_video_asset_ref").map(str::to_string);
+    if detail
+        && (bound.is_some()
+            || input
+                .group
+                .pointer("/state/guide_stills")
+                .and_then(Value::as_array)
+                .is_some_and(|rows| !rows.is_empty()))
+    {
+        warnings.push("关键细节镜头以道具、人物参考与动作描述为准，跳过白模引导".into());
+    }
+    let bound = bound.filter(|_| !detail);
     if bound.is_some() && !cap.reference_video {
         warnings.push("该模型不接收参考视频，白模视频未发送".into());
     }
@@ -681,7 +704,7 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
     // Frame anchoring and reference media are separate vendor modes. A first
     // frame drops the references, so a group of shots, whose later cuts need
     // them, sends its opening still as one more reference.
-    let multi_shot = group_shots(input.pipe, input.group).len() > 1;
+    let multi_shot = shots.len() > 1;
     let keeps_references = multi_shot && cap.reference_image;
     let first_frame = if guide.is_some() || extends_video || !cap.first_frame || keeps_references {
         None
@@ -726,7 +749,7 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    if guide.is_none() && !blockouts.is_empty() {
+    if !detail && guide.is_none() && !blockouts.is_empty() {
         if first_frame.is_some() {
             warnings.push("以首帧生成时不发送白模静帧".into());
         } else if !cap.reference_image {
@@ -735,7 +758,13 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
             for row in blockouts {
                 let asset = row["asset_ref"].as_str().unwrap_or("");
                 let label = blockout_label(input.pipe, input.group, row);
-                push_reference(&mut refs.images, asset.to_string(), RefKind::Blockout, "", &label);
+                push_reference(
+                    &mut refs.images,
+                    asset.to_string(),
+                    RefKind::Blockout,
+                    "",
+                    &label,
+                );
             }
         }
     }
@@ -750,8 +779,15 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         warnings.push("该模型不接收参考图，场景与道具参考图未发送".into());
         images.clear();
     }
+    // Keep the exchanged object ahead of incidental accessories at the cap.
+    if let Some(prop) = shots
+        .iter()
+        .find_map(|shot| shot.pointer("/prop_transfer/prop_id")?.as_str())
+    {
+        images.sort_by_key(|item| item.entity_id != prop);
+    }
     let (images, dropped) =
-        video_prompt::arrange(images, input.spec.dialect, cap.max_reference_images);
+        video_prompt::arrange(images, input.spec.dialect, cap.max_reference_images, detail);
     if dropped.iter().any(|row| row.kind == RefKind::Character) {
         blockers.push(format!(
             "出场角色超过该模型 {} 张参考图的上限，请拆镜或换模型",
@@ -792,10 +828,7 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         None => blockers.push(format!("输出尺寸 {} 格式应为 宽x高", input.output_size)),
     }
 
-    let lines: Vec<&Value> = group_shots(input.pipe, input.group)
-        .into_iter()
-        .flat_map(speech::spoken_lines)
-        .collect();
+    let lines: Vec<&Value> = shots.into_iter().flat_map(speech::spoken_lines).collect();
     let dubbed = lines.iter().any(|line| speech::audio_asset(line).is_some())
         && lines
             .iter()
@@ -811,7 +844,7 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
         blockers.push("该模型只支持首帧生视频，请先为本镜生成并通过静帧".into());
     }
 
-    let compiled = video_prompt::compile(&CompileInput {
+    let mut compiled = video_prompt::compile(&CompileInput {
         pipe: input.pipe,
         group: input.group,
         workbench: &input.workbench,
@@ -825,6 +858,10 @@ pub fn build_plan(input: PlanInput) -> VideoPlan {
     });
     if compiled.prompt.is_empty() {
         blockers.push("镜头组没有可用的提示词".into());
+    } else if planned > 0.0 && duration.is_some_and(|seconds| seconds > planned + 0.1) {
+        compiled.prompt.push_str(&format!(
+            "\n在第 {planned} 秒前完成全部动作、台词和揭示，剩余时间保持结束状态自然延续，不新增动作或切镜。"
+        ));
     }
     let adapters = if images.is_empty() {
         Vec::new()
@@ -1107,16 +1144,92 @@ mod tests {
     fn a_white_model_goes_out_in_the_form_the_model_can_read() {
         let state = json!({"guide_video_asset_ref": "fas_guide",
             "guide_stills": [{"asset_ref": "fas_block", "shots": [1]}]});
-        let video = plan_from(&pipe("fas_cast", ""), "volcengine_video", "doubao-seedance-2-0", "720x1280", &state);
-        assert_eq!(video.request.reference_video_url.as_deref(), Some("fas_guide"));
+        let video = plan_from(
+            &pipe("fas_cast", ""),
+            "volcengine_video",
+            "doubao-seedance-2-0",
+            "720x1280",
+            &state,
+        );
+        assert_eq!(
+            video.request.reference_video_url.as_deref(),
+            Some("fas_guide")
+        );
         assert!(video.request.prompt.contains("灰模预演"));
-        assert!(!video.request.reference_image_urls.contains(&"fas_block".to_string()));
+        assert!(!video
+            .request
+            .reference_image_urls
+            .contains(&"fas_block".to_string()));
 
         let stills = json!({"guide_stills": state["guide_stills"]});
-        let still = plan_from(&pipe("fas_cast", ""), "volcengine_video", "doubao-seedance-2-0", "720x1280", &stills);
+        let still = plan_from(
+            &pipe("fas_cast", ""),
+            "volcengine_video",
+            "doubao-seedance-2-0",
+            "720x1280",
+            &stills,
+        );
         assert!(still.request.reference_video_url.is_none());
-        assert!(still.request.reference_image_urls.contains(&"fas_block".to_string()));
-        assert!(still.request.prompt.contains("镜头 1 的灰模站位图"), "{}", still.request.prompt);
+        assert!(still
+            .request
+            .reference_image_urls
+            .contains(&"fas_block".to_string()));
+        assert!(
+            still.request.prompt.contains("镜头 1 的灰模站位图"),
+            "{}",
+            still.request.prompt
+        );
+    }
+
+    #[test]
+    fn detail_requests_keep_story_text_and_exclude_blockouts() {
+        let mut data = pipe("fas_cast", "");
+        let shot = &mut data["shot_list"][0];
+        shot["shot_size"] = json!("insert");
+        shot["visual_focus"] = json!("信封上的姓名");
+        shot["readable_text"] = json!("小满");
+        shot["start_visual"] = json!("信封写着小满");
+        shot["negative_prompt"] = json!("画面文字，水印");
+        let state = json!({"guide_video_asset_ref":"fas_guide",
+            "guide_video_stale":true,"guide_stills":[{"asset_ref":"fas_block","shots":[1]}]});
+        let plan = plan_from(
+            &data,
+            "volcengine_video",
+            "doubao-seedance-2-0",
+            "720x1280",
+            &state,
+        );
+        assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+        assert!(plan.request.reference_video_url.is_none());
+        assert!(!plan
+            .request
+            .reference_image_urls
+            .contains(&"fas_block".to_string()));
+        assert!(plan.request.prompt.contains("信封上的姓名"));
+        assert!(plan.request.prompt.contains("「小满」"));
+        assert!(!plan.request.prompt.contains("画面文字"));
+        assert!(plan.request.prompt.contains("水印"));
+    }
+
+    #[test]
+    fn a_handoff_needs_a_reachable_pair_before_submission() {
+        let mut data = pipe("fas_cast", "");
+        let positions = json!([
+            {"character_id":"chr_a","position":{"x":-3.6,"y":0}},
+            {"character_id":"chr_b","position":{"x":1.2,"y":-0.9}}
+        ]);
+        let shot = &mut data["shot_list"][0];
+        shot["prop_ids"] = json!(["key"]);
+        shot["prop_transfer"] = json!({"from":"chr_a","to":"chr_b","prop_id":"key"});
+        shot["spatial"] = json!({"entry":positions,"exit":positions});
+        let mut legacy = shot.clone();
+        legacy["prop_transfer"] = Value::Null;
+        legacy["performance"] = json!([{"action":"右手把钥匙按进她左掌后撤回"}]);
+        assert!(crate::gate_stages::check_transfer(&legacy).is_err());
+        let result = plan(&data, "volcengine_video", "doubao-seedance-2-0", "720x1280");
+        assert!(result.blockers.iter().any(|line| line.contains("4.88")));
+        data["shot_list"][0]["spatial"]["exit"][0]["position"]["x"] = json!(1.0);
+        assert!(crate::gate_stages::check_transfer(&data["shot_list"][0]).is_ok());
     }
 
     #[test]

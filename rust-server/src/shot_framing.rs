@@ -30,6 +30,23 @@ pub struct Framed {
     pub subject_id: String,
 }
 
+/// Whether a compiled camera pose actually holds what `shot_size` names.
+/// Wide, insert and empty sizes have no tight-frame height. The 25% headroom
+/// allows for a pan that sizes between a nearer start and a farther arrival.
+pub(crate) fn holds_size(size: &str, pose: &Value) -> bool {
+    let Some((height, _)) = framing_of(size) else {
+        return true;
+    };
+    let lens = number(pose, "lens_mm");
+    let aspect = number(pose, "frame_aspect");
+    if lens <= 0.0 || aspect <= 0.0 {
+        return false;
+    }
+    let sensor = number(pose, "sensor_width_mm").max(1.0);
+    let reach = distance(point(&pose["position"]), point(&pose["target"]));
+    reach * sensor / (lens * aspect) <= height * 1.25
+}
+
 /// The poses that frame the subject at the shot's size, or `None` to keep the
 /// authored ones: wide and insert sizes, shots without cast, and a locked-off
 /// camera whose subject would walk out of the tighter frame.
@@ -42,6 +59,10 @@ pub fn reframe(
     exit: &[Value],
 ) -> Option<Framed> {
     let size = shot.get("shot_size").and_then(Value::as_str)?;
+    // A handoff must keep the two-person frame chosen by staging.
+    if !shot["prop_transfer"].is_null() {
+        return None;
+    }
     let (height, lens_floor) = framing_of(size)?;
     let subject = subject(shot, &point(start.get("target")?), entry)?;
     let subject_id = text(subject, "character_id").to_string();

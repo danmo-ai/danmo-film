@@ -626,6 +626,38 @@ fn check_characters(registry: &Value, request: &StoryGateRequest, findings: &mut
             .get("identity_baseline")
             .and_then(Value::as_str)
             .unwrap_or("");
+        // Flag unsupported specific family ties without guessing a family tree.
+        if !catalog.contains(id) && !request.source_text.is_empty() {
+            for relation in [
+                "外甥女",
+                "外甥",
+                "侄女",
+                "侄子",
+                "舅舅",
+                "姑父",
+                "姨父",
+                "继父",
+                "继母",
+            ] {
+                if identity.contains(relation) && !request.source_text.contains(relation) {
+                    push(
+                        findings,
+                        "story.unverified_relationship",
+                        &format!("entities/characters/{id}.json"),
+                        "identity_baseline",
+                        "minor",
+                        &format!("剧本未明确称谓「{relation}」，请核实人物关系"),
+                        "人物关系应有剧本或既有角色档案支持",
+                        "needs_llm",
+                        "authored",
+                        "保留明确身份，未证实关系放入 open_questions",
+                        &[],
+                        &[],
+                    );
+                    break;
+                }
+            }
+        }
         if identity.contains('“') || identity.contains('"') || identity.contains("说道") {
             push(
                 findings,
@@ -1424,10 +1456,7 @@ fn check_breakdown(
             );
         }
     }
-    if let Some(cast) = breakdown
-        .get("cast_present")
-        .and_then(Value::as_array)
-    {
+    if let Some(cast) = breakdown.get("cast_present").and_then(Value::as_array) {
         for (index, row) in cast.iter().enumerate() {
             let id = row
                 .as_str()
@@ -1610,13 +1639,15 @@ fn check_breakdown(
     let heading = scene.get("heading").and_then(Value::as_str).unwrap_or("");
     let missing = (start..=end)
         .filter(|line| {
-            source_lines
-                .get(*line - 1)
-                .is_some_and(|text| !text.trim().is_empty() && !covered[*line - 1])
-                && !(*line == start
-                    && source_lines
-                        .get(*line - 1)
-                        .is_some_and(|text| text.trim() == heading.trim()))
+            source_lines.get(*line - 1).is_some_and(|text| {
+                let trimmed = text.trim();
+                let skip = trimmed.is_empty()
+                    || covered[*line - 1]
+                    || crate::story_context::is_scene_heading(trimmed)
+                    || crate::script_scan::is_document_header(trimmed)
+                    || (*line == start && trimmed == heading.trim());
+                !skip
+            })
         })
         .collect::<Vec<_>>();
     if !missing.is_empty() {
@@ -2227,6 +2258,39 @@ mod tests {
     }
 
     #[test]
+    fn episode_title_before_first_heading_is_exempt_from_occurrence_coverage() {
+        let script = "第1集 雨夜\n内景 房间 夜\n林夏：等一下。";
+        let index = crate::story_context::build_scene_index(script, &[]).unwrap();
+        assert_eq!(index.len(), 1);
+        let lines: Vec<&str> = script.split('\n').collect();
+        let (mut dialogue, actions) =
+            crate::script_scan::occurrences("S001", &lines, 1, 3).unwrap();
+        assert!(actions.is_empty());
+        dialogue[0]["speaker_id"] = json!("chr_lin");
+        let mut request = valid_request();
+        request.source_text = script.into();
+        request.pipeline["scene_index"] = json!(index);
+        let mut artifact = request.pipeline["scene_artifacts"]["sc1"].clone();
+        artifact["breakdown"]["heading"] = json!("内景 房间 夜");
+        artifact["breakdown"]["source_start_line"] = json!(1);
+        artifact["breakdown"]["source_end_line"] = json!(3);
+        artifact["breakdown"]["dialogue_occurrences"] = json!(dialogue);
+        artifact["breakdown"]["action_occurrences"] = json!(actions);
+        artifact["analysis"]["beats"][0]["occurrence_ids"] = json!(["S001_D01"]);
+        artifact["analysis"]["beats"][0]["source_start_line"] = json!(3);
+        artifact["analysis"]["beats"][0]["source_end_line"] = json!(3);
+        request.pipeline["scene_artifacts"] = json!({"S001": artifact});
+        let gate = run_story_gate(&request);
+        assert!(
+            gate.findings
+                .iter()
+                .all(|row| row.rule != "coverage.scene_occurrences"),
+            "{:?}",
+            gate.findings
+        );
+    }
+
+    #[test]
     fn valid_story_has_no_blocking_findings() {
         let result = run_story_gate(&valid_request());
         assert!(!result.blocking, "{:?}", result.findings);
@@ -2327,12 +2391,12 @@ mod tests {
             "scope":"series","owner_episode_id":"","name":"Lin","role":"protagonist","looks":[]
         });
         reused.pipeline["story_map"]["character_ids"] = json!(["chr_old"]);
-        reused.pipeline["scene_artifacts"]["sc1"]["breakdown"]["cast_present"] =
-            json!(["chr_old"]);
+        reused.pipeline["scene_artifacts"]["sc1"]["breakdown"]["cast_present"] = json!(["chr_old"]);
         reused.pipeline["scene_artifacts"]["sc1"]["breakdown"]["dialogue_occurrences"][0]
             ["speaker_id"] = json!("chr_old");
         reused.pipeline["scene_spaces"][0]["anchors"][0]["character_id"] = json!("chr_old");
-        reused.pipeline["scene_artifacts"]["sc1"]["staging"]["positions"][0]["character_id"] = json!("chr_old");
+        reused.pipeline["scene_artifacts"]["sc1"]["staging"]["positions"][0]["character_id"] =
+            json!("chr_old");
         let accepted = run_story_gate(&reused);
         assert!(!accepted.blocking, "{:?}", accepted.findings);
 

@@ -67,6 +67,29 @@
     <fieldset class="lv-shot-edit__seam">
       <legend>{{ zh ? '画面描述' : 'Picture' }}</legend>
       <label>
+        <span>{{ zh ? '视觉重点' : 'Visual focus' }}</span>
+        <input v-model="picture.visual_focus" :disabled="!loaded" :placeholder="zh ? '观众必须看清的动作或细节' : 'Action or detail the viewer must see'" />
+      </label>
+      <label>
+        <span>{{ zh ? '道具上必须读清的原文' : 'Exact text on the prop' }}</span>
+        <input v-model="picture.readable_text" :disabled="!loaded" />
+      </label>
+      <label v-if="shotProps.length">
+        <span>{{ zh ? '交接道具' : 'Prop handoff' }}</span>
+        <DqSelect v-model="transfer.prop_id" size="sm">
+          <DqOption value="" :label="zh ? '无交接' : 'None'" />
+          <DqOption v-for="item in shotProps" :key="item.id" :value="item.id" :label="item.name" />
+        </DqSelect>
+      </label>
+      <div v-if="transfer.prop_id" class="lv-shot-edit__row">
+        <label v-for="key in transferRoles" :key="key">
+          <span>{{ key === 'from' ? (zh ? '交出者' : 'Giver') : (zh ? '接收者' : 'Receiver') }}</span>
+          <DqSelect v-model="transfer[key]" size="sm">
+            <DqOption v-for="person in people" :key="person.id" :value="person.id" :label="person.name" />
+          </DqSelect>
+        </label>
+      </div>
+      <label>
         <span>{{ zh ? '视频提示词' : 'Video prompt' }}</span>
         <textarea v-model="picture.video_prompt" :disabled="!loaded" rows="4"></textarea>
       </label>
@@ -249,13 +272,16 @@ const draft = reactive<ShotEditDraft>({
   duration_sec: props.shot.duration_sec ?? 0,
 });
 // The written picture is read from the pipeline; only edited fields are sent back.
-const PICTURE = ['video_prompt', 'start_visual', 'end_visual', 'audio_prompt', 'negative_prompt'] as const;
+const transferRoles = ['from', 'to'] as const;
+const transfer = reactive({ prop_id: '', from: '', to: '' });
+const shotProps = ref<{ id: string; name: string }[]>([]);
+const PICTURE = ['visual_focus', 'readable_text', 'video_prompt', 'start_visual', 'end_visual', 'audio_prompt', 'negative_prompt'] as const;
 type Picture = Record<(typeof PICTURE)[number], string>;
-const picture = reactive<Picture>({ video_prompt: '', start_visual: '', end_visual: '', audio_prompt: '', negative_prompt: '' });
+const picture = reactive<Picture>({ visual_focus: '', readable_text: '', video_prompt: '', start_visual: '', end_visual: '', audio_prompt: '', negative_prompt: '' });
 const performance = reactive<ShotPerformanceNote[]>([]);
 const loaded = ref(false);
 let original = '';
-const snapshot = () => JSON.stringify([picture, performance]);
+const snapshot = () => JSON.stringify([picture, performance, transfer]);
 const saving = ref(false);
 const error = ref('');
 
@@ -319,12 +345,16 @@ async function loadSource() {
   if (!source) return;
   for (const key of PICTURE) picture[key] = source[key] ?? '';
   performance.splice(0, performance.length, ...(source.performance ?? []).map((row) => ({ ...row })));
+  Object.assign(transfer, source.prop_transfer ?? {});
+  const propNames = new Map((pipe.entity_registry?.props ?? []).map((row) => [row.prop_id, row.name]));
+  shotProps.value = (source.prop_ids ?? []).map((id) => ({ id, name: propNames.get(id) || id }));
   original = snapshot();
   loaded.value = true;
   const staging = pipe?.scene_artifacts?.[source.scene_id ?? '']?.staging;
   const ids = new Set([
     ...(staging?.positions ?? []).map((row) => row.character_id),
     ...(staging?.moves ?? []).map((row) => row.character_id),
+    ...(source.cast_bindings ?? []).map((row) => row.character_id),
     ...framed.value,
   ]);
   const names = new Map((pipe?.entity_registry?.characters ?? []).map((row) => [row.character_id, row.name]));
@@ -335,10 +365,13 @@ void loadSource().catch((e) => { error.value = e instanceof Error ? e.message : 
 
 function pictureChanges(): Partial<ShotProductionEditPayload> {
   if (!loaded.value || snapshot() === original) return {};
-  const [before, notes] = JSON.parse(original) as [Picture, ShotPerformanceNote[]];
+  const [before, notes, previousTransfer] = JSON.parse(original) as [Picture, ShotPerformanceNote[], typeof transfer];
   const changed: Partial<ShotProductionEditPayload> = {};
   for (const key of PICTURE) if (picture[key] !== before[key]) changed[key] = picture[key];
   if (JSON.stringify(performance) !== JSON.stringify(notes)) changed.performance = [...performance];
+  if (JSON.stringify(previousTransfer) !== JSON.stringify(transfer)) {
+    changed.prop_transfer = transfer.prop_id ? { ...transfer } : null;
+  }
   return changed;
 }
 
@@ -376,6 +409,10 @@ function continuityPayload(): Pick<ShotProductionEditPayload, 'transition_in' | 
   return { transition_in: transition, spatial_intent: hasSpatial ? intent : null };
 }
 async function save() {
+  if (transfer.prop_id && (!transfer.from || !transfer.to || transfer.from === transfer.to)) {
+    error.value = zh ? '请选择不同的交出者和接收者' : 'Choose a different giver and receiver';
+    return;
+  }
   const duration = Number(draft.duration_sec);
   if (!(duration > 0)) {
     error.value = zh ? '时长必须大于 0' : 'Duration must be greater than 0';

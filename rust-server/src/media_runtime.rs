@@ -102,15 +102,7 @@ pub fn preview_groups(
     };
     let groups = records
         .iter()
-        .map(|record| {
-            preview_one(
-                record,
-                &pipe,
-                planner.as_ref(),
-                &workbench,
-                style_anchor,
-            )
-        })
+        .map(|record| preview_one(record, &pipe, planner.as_ref(), &workbench, style_anchor))
         .collect::<Vec<_>>();
     Ok(json!({ "groups": groups }))
 }
@@ -508,6 +500,8 @@ fn preview_one(
                     "resolution": request.resolution,
                     "aspect_ratio": request.aspect_ratio,
                     "reference_asset_ids": request.reference_image_urls,
+                    "reference_video_asset_id": request.reference_video_url,
+                    "negative_prompt": request.negative_prompt,
                     "first_frame_asset_id": request.first_frame_image,
                 }),
             )

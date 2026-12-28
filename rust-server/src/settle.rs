@@ -18,7 +18,7 @@ const TURN_GAP_SEC: f64 = 30.0;
 /// Returns the prop ids it removed because no entity registers them.
 pub fn settle(pipeline: &mut Value, script: &str) -> Vec<String> {
     fill_defaults(pipeline);
-    crate::staging::derive(pipeline);
+    crate::staging::derive_for_intent(pipeline);
     let dropped = drop_unknown_props(pipeline);
     lock_spaces(pipeline);
     bind_cast(pipeline);
@@ -400,7 +400,17 @@ fn fit_durations(pipeline: &mut Value) {
         .get("target_duration_sec")
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
-    if target > 0.0 {
+    // Never stretch a partial repair to fill the whole episode.
+    let covered: std::collections::BTreeSet<_> = shots
+        .iter()
+        .filter_map(|shot| shot["source_beat_ids"].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let complete = crate::gate_stages::collect_beat_ids(pipeline)
+        .iter()
+        .all(|id| covered.contains(id.as_str()));
+    if target > 0.0 && complete {
         let total: f64 = durations.iter().sum();
         if total > target * 1.1 {
             let count = durations.len();
@@ -937,6 +947,15 @@ mod tests {
             "老范进门。\n老范坐下。\n老范把泡面放下，走了。"
         );
         assert_eq!(pipeline["shot_list"][1]["excerpt"], "x");
+    }
+
+    #[test]
+    fn incomplete_coverage_does_not_stretch_the_opening() {
+        let mut pipeline = json!({"target_duration_sec":120,
+            "scene_beats":[{"beat_id":"B1"},{"beat_id":"B2"}],
+            "shot_list":[{"source_beat_ids":["B1"],"duration_sec":2.5}]});
+        fit_durations(&mut pipeline);
+        assert_eq!(pipeline["shot_list"][0]["duration_sec"], 2.5);
     }
 
     #[test]

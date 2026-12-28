@@ -37,6 +37,22 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub(crate) fn is_review(self) -> bool {
+        matches!(
+            self,
+            Kind::StoryReview | Kind::IntentReview | Kind::DirectionReview
+        )
+    }
+
+    /// Top-level array every reply of this kind must carry (empty for a no-op review).
+    pub(crate) fn container(self) -> &'static str {
+        match self {
+            Kind::Story | Kind::StoryReview | Kind::Intent => "files",
+            Kind::IntentReview => "findings",
+            Kind::Execution | Kind::DirectionReview => "shots",
+        }
+    }
+
     pub fn system(self, templates: &str) -> String {
         let (story_templates, direction_templates) = split_templates(templates);
         let (rules, templates, reply) = match self {
@@ -72,7 +88,7 @@ impl Kind {
 
 fn direction_rules(section: &str) -> String {
     let common = DIRECTION_RULES
-        .split("\n## ")
+        .split("\n## Shot intent")
         .next()
         .unwrap_or_default()
         .trim_end();
@@ -290,20 +306,16 @@ pub fn apply_files(
         .into_iter()
         .flatten()
     {
-        let path = file
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        if !permitted(path) || !file.get("content").is_some_and(Value::is_object) {
-            applied.rejected.push(path.to_string());
+        let path = clean_file_path(file.get("path").and_then(Value::as_str).unwrap_or(""));
+        if !permitted(&path) || !file.get("content").is_some_and(Value::is_object) {
+            applied.rejected.push(path);
             continue;
         }
         let mut content = file["content"].clone();
         coerce_numbers(&mut content);
-        applied.written.push(path.to_string());
-        if scene_of(path).is_some() && path.ends_with("/space.json") {
-            spaces.push((path.to_string(), content));
+        applied.written.push(path.clone());
+        if scene_of(&path).is_some() && path.ends_with("/space.json") {
+            spaces.push((path, content));
             continue;
         }
         // Patching keeps what a partial reply leaves out, including the
@@ -311,7 +323,7 @@ pub fn apply_files(
         files.push(json!({
             "path": path,
             "content": content,
-            "merge": workspace.join(path).exists(),
+            "merge": workspace.join(&path).exists(),
         }));
     }
     for path in reply
@@ -569,11 +581,33 @@ pub fn apply_shots(pipeline: &mut Value, reply: &Value, ids: &[String]) -> usize
                 shot[*field] = value.clone();
             }
         }
+        keep_bound_performance(shot);
         add_props(shot, patch, &registered);
         shot_prose::clean(shot, &names);
         patched += 1;
     }
     patched
+}
+
+/// Performance annotates the shot's locked cast bindings: it can never name
+/// someone the structure did not bind. Empty actions on bound characters are
+/// kept so the gate can ask for their wording; unbound rows are unrepresentable
+/// while structure is locked and are dropped at the write boundary.
+fn keep_bound_performance(shot: &mut Value) {
+    let bound = shot["cast_bindings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.get("character_id").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect::<std::collections::BTreeSet<_>>();
+    if let Some(rows) = shot.get_mut("performance").and_then(Value::as_array_mut) {
+        rows.retain(|row| {
+            row.get("character_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| bound.contains(id))
+        });
+    }
 }
 
 /// A call that writes a shot's text may name a registered prop its structure
@@ -622,6 +656,94 @@ pub fn pick(value: &Value, keys: &[&str]) -> Value {
     )
 }
 
+pub(crate) fn clean_file_path(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == char::from(39) || c == char::from(96))
+        .trim();
+    trimmed
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string()
+}
+
+/// Checks the structural container of a stage reply and normalizes
+/// JSON-stringified content objects. A model answering {} when the contract
+/// asks for a files or shots array is invalid even though {} parses as JSON;
+/// empty arrays remain valid for a no-op review.
+fn check_reply_contract(
+    value: &mut Value,
+    container: &str,
+    allow_empty_shell: bool,
+) -> Result<(), String> {
+    if allow_empty_shell && value.as_object().is_some_and(|object| object.is_empty()) {
+        *value = json!({ container: [] });
+        return Ok(());
+    }
+    // A list reply is commonly returned as a bare JSON array rather than
+    // wrapped in its named key; both carry the identical list payload.
+    if value.is_array() {
+        let rows = std::mem::replace(value, Value::Null);
+        *value = json!({ container: rows });
+    }
+    let rows = value
+        .get_mut(container)
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| format!("missing top-level array field {container:?}"))?;
+    for row in rows.iter_mut() {
+        if !row.is_object() {
+            return Err(format!("{container} entries must be JSON objects"));
+        }
+        if container == "files" {
+            let path = row
+                .get("path")
+                .and_then(Value::as_str)
+                .map(clean_file_path)
+                .unwrap_or_default();
+            if path.is_empty() {
+                return Err(format!("every {container} entry needs a non-empty path"));
+            }
+            if let Some(text) = row.get("content").and_then(Value::as_str) {
+                if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                    if parsed.is_object() {
+                        row["content"] = parsed;
+                    }
+                }
+            }
+            if !row.get("content").is_some_and(Value::is_object) {
+                return Err(format!("{path}: content must be a JSON object"));
+            }
+            row["path"] = json!(path);
+        } else if container == "shots" {
+            if row
+                .get("shot_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+            {
+                return Err("every shots entry needs a non-empty shot_id".into());
+            }
+        } else if container == "findings" {
+            let shot_id = row
+                .get("shot_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let problem = row
+                .get("problem")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if shot_id.is_empty() || problem.is_empty() {
+                return Err("every findings entry needs a non-empty shot_id and problem".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Marks a stage error whose reply could not be read, even when asked again.
 pub const UNREADABLE: &str = "unreadable reply: ";
 
@@ -636,14 +758,17 @@ pub struct Caller {
 }
 
 impl Caller {
-    /// Sends one stage call and parses its JSON reply, retrying once when the
-    /// reply is not JSON.
+    /// Sends one stage call and checks JSON syntax plus its top-level reply
+    /// contract, retrying with the specific failure reason when a model emits
+    /// broken JSON or an empty shell such as an empty object.
     pub async fn ask(
         &self,
         stage: &str,
         model: &str,
         system: &str,
         user: &str,
+        container: &str,
+        allow_empty_shell: bool,
     ) -> Result<Value, String> {
         let mut scope = logs::Scope::operation("blueprint")
             .episode(&self.episode_id)
@@ -657,26 +782,111 @@ impl Caller {
             .await
             .map_err(|error| error.to_string())?;
         logs::scoped(scope, async {
-            let reply = llm::chat_authoring(system, user, model, thinking).await?;
-            match llm::parse_json_object(&reply) {
-                Ok(value) => Ok(value),
-                Err(error) => {
-                    let user = format!(
-                        "{user}\n\nYour previous reply could not be read: {error}. This was it:\n{reply}\nSend the same content again as one valid JSON object."
-                    );
-                    let reply = llm::chat_authoring(system, &user, model, thinking).await?;
-                    llm::parse_json_object(&reply).map_err(|error| format!("{UNREADABLE}{error}"))
+            let mut last_problem = String::new();
+            for _attempt in 0..3 {
+                let prompt = if last_problem.is_empty() {
+                    user.to_string()
+                } else {
+                    format!(
+                        "{user}\n\nYour previous reply violated the reply contract: {last_problem}. Send the complete reply again as one JSON object whose top-level \"{container}\" is an array of objects (use an empty {container} array only when nothing at all needs changing). Fill every placeholder with a concrete id from the task."
+                    )
+                };
+                let raw = llm::chat_authoring(system, &prompt, model, thinking).await?;
+                match llm::parse_json_object(&raw) {
+                    Ok(mut value) => match check_reply_contract(
+                        &mut value,
+                        container,
+                        allow_empty_shell,
+                    ) {
+                        Ok(()) => return Ok(value),
+                        Err(problem) => {
+                            last_problem = format!("{problem} (reply: {})", truncate(&raw, 1200));
+                        }
+                    },
+                    Err(error) => {
+                        last_problem = format!("{error} (reply: {})", truncate(&raw, 1200));
+                    }
                 }
             }
+            Err(format!("{UNREADABLE}{last_problem}"))
         })
         .await
         .map_err(|error| format!("{stage}: {error}"))
     }
 }
 
+fn truncate(text: &str, max_chars: usize) -> String {
+    let mut out = text.chars().take(max_chars).collect::<String>();
+    if text.chars().count() > max_chars {
+        out.push_str("...");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_contract_rejects_empty_shells_and_parses_string_content() {
+        let mut empty = json!({});
+        assert!(check_reply_contract(&mut empty, "files", false).is_err());
+        let mut review_noop = json!({});
+        check_reply_contract(&mut review_noop, "shots", true).unwrap();
+        assert_eq!(review_noop["shots"], json!([]));
+        let mut bad_rows = json!({"shots": ["not an object"]});
+        assert!(check_reply_contract(&mut bad_rows, "shots", false).is_err());
+        let mut missing_shot_id = json!([{"start_visual": "门开了"}]);
+        assert!(check_reply_contract(&mut missing_shot_id, "shots", false).is_err());
+        let mut malformed_findings = json!([{"shot_id": "S1", "start_visual": "不是 finding"}]);
+        assert!(check_reply_contract(&mut malformed_findings, "findings", true).is_err());
+        let mut good_findings =
+            json!([{"shot_id": "S1", "problem": "走位出画", "fix": "重选机位"}]);
+        check_reply_contract(&mut good_findings, "findings", true).unwrap();
+        let mut ok = json!({"files":[
+            {"path":"./artifacts/scenes/S1/beat.json","content":"{\"beat_type\":\"hook\"}"}
+        ]});
+        check_reply_contract(&mut ok, "files", false).unwrap();
+        assert_eq!(ok["files"][0]["path"], "artifacts/scenes/S1/beat.json");
+        assert_eq!(ok["files"][0]["content"]["beat_type"], "hook");
+        let mut bare = json!([{"shot_id": "S1_SH01", "start_visual": "门开了"}]);
+        check_reply_contract(&mut bare, "shots", false).unwrap();
+        assert_eq!(bare["shots"][0]["shot_id"], "S1_SH01");
+        let mut noop = json!({"shots": []});
+        assert!(check_reply_contract(&mut noop, "shots", false).is_ok());
+    }
+
+    #[test]
+    fn performance_is_closed_over_locked_cast_bindings() {
+        let mut pipeline = json!({
+            "shot_list": [
+                {"shot_id": "S1_SH01", "cast_bindings": [{"character_id": "A"}], "performance": []},
+                {"shot_id": "S1_SH02", "cast_bindings": [], "performance": []}
+            ]
+        });
+        let reply = json!({"shots": [
+            {"shot_id": "S1_SH01", "performance": [
+                {"character_id": "A", "action": "回头"},
+                {"character_id": "B", "action": "走进来"}
+            ]},
+            {"shot_id": "S1_SH02", "performance": [
+                {"character_id": "A", "action": "钻入洞口"}
+            ]}
+        ]});
+        apply_shots(&mut pipeline, &reply, &["S1_SH01".into(), "S1_SH02".into()]);
+        assert_eq!(
+            pipeline["shot_list"][0]["performance"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            pipeline["shot_list"][0]["performance"][0]["character_id"],
+            "A"
+        );
+        assert_eq!(pipeline["shot_list"][1]["performance"], json!([]));
+    }
 
     #[test]
     fn a_text_call_adds_registered_props_and_removes_none() {
@@ -727,6 +937,16 @@ mod tests {
     #[test]
     fn each_stage_gets_only_its_rules_and_templates() {
         let templates = templates();
+        for stage in [
+            Kind::Intent,
+            Kind::IntentReview,
+            Kind::Execution,
+            Kind::DirectionReview,
+        ] {
+            let prompt = stage.system(&templates);
+            assert!(prompt.contains("## What to pin down, what to leave open"));
+            assert!(prompt.contains("transition_in.handoff"));
+        }
         let story = Kind::Story.system(&templates);
         assert!(story.contains("film.story.scene_beat"));
         assert!(!story.contains("film.direction.shot"));
