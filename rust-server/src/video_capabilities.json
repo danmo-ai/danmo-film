@@ -33,8 +33,17 @@
       "models": ["doubao-seedance-2-5-flash"],
       "capability": {
         "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
-        "native_audio": true, "multi_shot": true, "min_duration_sec": 4, "max_duration_sec": 30, "max_reference_images": 30,
+        "native_audio": true, "multi_shot": true, "min_duration_sec": 4, "max_duration_sec": 30, "max_reference_images": 10,
         "first_frame_sets_aspect": true, "supported_resolutions": ["480P", "720P"]
+      }
+    },
+    {
+      "protocol": "volcengine_video",
+      "models": ["doubao-seedance-2-6-flash"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "multi_shot": true, "min_duration_sec": 4, "max_duration_sec": 30, "max_reference_images": 10,
+        "first_frame_sets_aspect": true, "supported_resolutions": ["480P", "720P", "1080P"]
       }
     },
     {
@@ -84,11 +93,103 @@
     },
     {
       "protocol": "alibaba_video_synthesis",
+      "models": ["happywan"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "multi_shot": true, "min_duration_sec": 2, "max_duration_sec": 45, "max_reference_images": 50,
+        "supported_resolutions": ["480P", "720P", "1080P"]
+      }
+    },
+    {
+      "protocol": "alibaba_video_synthesis",
+      "models": ["happywan-prime", "happywan-prime-us"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "multi_shot": true, "min_duration_sec": 2, "max_duration_sec": 45, "max_reference_images": 50,
+        "supported_resolutions": ["480P", "720P", "1080P", "4K"]
+      }
+    },
+    {
+      "protocol": "alibaba_video_synthesis",
+      "models": ["happyhorse-1.1-t2v"],
+      "capability": {
+        "native_audio": true, "min_duration_sec": 3, "max_duration_sec": 15,
+        "supported_resolutions": ["480P", "720P", "1080P"]
+      }
+    },
+    {
+      "protocol": "alibaba_video_synthesis",
+      "models": ["happyhorse-1.1-i2v"],
+      "capability": {
+        "first_frame": true, "native_audio": true, "min_duration_sec": 3, "max_duration_sec": 15,
+        "supported_resolutions": ["480P", "720P", "1080P"]
+      }
+    },
+    {
+      "protocol": "alibaba_video_synthesis",
+      "models": ["happyhorse-1.1-r2v"],
+      "capability": {
+        "reference_image": true, "native_audio": true, "min_duration_sec": 3, "max_duration_sec": 15, "max_reference_images": 9,
+        "supported_resolutions": ["480P", "720P", "1080P"]
+      }
+    },
+    {
+      "protocol": "alibaba_video_synthesis",
       "models": ["wan3.0-video", "wan3.0-video-prime"],
       "capability": {
         "first_frame": true, "last_frame": true, "reference_image": true, "reference_video": true, "reference_audio": true,
         "native_audio": true, "multi_shot": true, "min_duration_sec": 2, "max_duration_sec": 30, "max_reference_images": 10,
         "supported_resolutions": ["480P", "720P", "1080P"]
+      }
+    },
+    {
+      "protocol": "alibaba_video_synthesis",
+      "models": ["wan2.7-t2v", "wan2.7-t2v-2026-06-12", "wan2.7-t2v-2026-04-25"],
+      "capability": {
+        "native_audio": true, "multi_shot": true, "min_duration_sec": 2, "max_duration_sec": 15,
+        "supported_resolutions": ["720P", "1080P"]
+      }
+    },
+    {
+      "protocol": "alibaba_video_synthesis",
+      "models": ["wan2.7-i2v", "wan2.7-i2v-2026-04-25"],
+      "capability": {
+        "first_frame": true, "last_frame": true, "native_audio": true, "multi_shot": true, "min_duration_sec": 2, "max_duration_sec": 15,
+        "supported_resolutions": ["720P", "1080P"]
+      }
+    },
+    {
+      "protocol": "alibaba_video_synthesis",
+      "models": ["wan2.7-r2v", "wan2.7-r2v-2026-06-12"],
+      "capability": {
+        "reference_image": true, "reference_video": true, "reference_audio": true,
+        "native_audio": true, "min_duration_sec": 2, "max_duration_sec": 10, "max_reference_images": 5,
+        "supported_resolutions": ["720P", "1080P"]
+      }
+    },
+    {
+      "protocol": "alibaba_video_synthesis",
+      "models": ["wan2.6-t2v"],
+      "capability": {
+        "native_audio": true, "multi_shot": true, "min_duration_sec": 2, "max_duration_sec": 15,
+        "supported_resolutions": ["720P", "1080P"]
+      }
+    },
+    {
+      "protocol": "alibaba_video_synthesis",
+      "models": ["wan2.6-i2v", "wan2.6-i2v-flash"],
+      "capability": {
+        "first_frame": true, "native_audio": true, "multi_shot": true, "min_duration_sec": 2, "max_duration_sec": 15,
+        "supported_resolutions": ["720P", "1080P"]
+      }
+    },
+    {
+      "protocol": "alibaba_video_synthesis",
+      "models": ["wan2.6-r2v", "wan2.6-r2v-flash"],
+      "capability": {
+        "reference_image": true, "reference_video": true,
+        "native_audio": true, "min_duration_sec": 2, "max_duration_sec": 10,
+        "supported_resolutions": ["720P", "1080P"]
       }
     },
     {
