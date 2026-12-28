@@ -300,11 +300,37 @@ pub fn parse_json_object(text: &str) -> Result<Value, String> {
     if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
         return Ok(value);
     }
-    let start = trimmed
-        .find('{')
-        .ok_or_else(|| "model response is not JSON".to_string())?;
-    let end = trimmed
-        .rfind('}')
-        .ok_or_else(|| "model response is not JSON".to_string())?;
-    serde_json::from_str(&trimmed[start..=end]).map_err(|error| format!("model JSON: {error}"))
+    if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}')) {
+        if start < end {
+            if let Ok(value @ Value::Object(_)) =
+                serde_json::from_str::<Value>(&trimmed[start..=end])
+            {
+                return Ok(value);
+            }
+        }
+    }
+    // A list reply may be fenced or wrapped in prose; extract the outer array
+    // after object extraction failed on its inner elements.
+    if let (Some(start), Some(end)) = (trimmed.find('['), trimmed.rfind(']')) {
+        if start < end {
+            if let Ok(value @ Value::Array(_)) =
+                serde_json::from_str::<Value>(&trimmed[start..=end])
+            {
+                return Ok(value);
+            }
+        }
+    }
+    Err("model response is not JSON".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parses_fenced_bare_arrays_and_objects() {
+        let bare = "```json\n[{\"shot_id\":\"A\"},{\"shot_id\":\"B\"}]\n```";
+        let value = super::parse_json_object(bare).unwrap();
+        assert_eq!(value[1]["shot_id"], "B");
+        let object = "Here is JSON:\n{\"files\":[]}\nthanks";
+        assert!(super::parse_json_object(object).unwrap().is_object());
+    }
 }

@@ -10,6 +10,10 @@ Shots are generated separately and cannot see each other. Sort each detail by wh
 2. **Yours to fill**: connecting actions, small business, reactions and set texture the script skips. Add them when they make the moment playable, as long as they change no event and agree with the shots around them.
 3. **Fine to leave unsaid**: props and postures that carry no story. Naming them only gives the model something to get wrong.
 
+Use the smallest visible bridge a cut needs. Keep the same physical landmarks, eyelines, hand, posture, prop orientation and condition, light direction and set dressing when they recur. A reverse angle changes screen sides, not the room. Follow the compiled marks and bound looks. Do not introduce people, evidence, relationships, dialogue, story events or earlier reveals. Scripted changes, time jumps and location changes override carryover.
+
+Record the incoming visible state in `transition_in.handoff` in Chinese, using names and physical landmarks, only where a mismatch would matter. For example: 小满仍背对父亲，左拳垂在身侧，红绳露在指缝外。 Keep the reason for cutting in `motivation`. A handoff describes the opening instant, not a new action or the outcome of the shot. Use existing registered props and anchors.
+
 Examples (the props and people are illustrative, not from your script):
 
 - Script: 他听完电话，决定出门。
@@ -31,6 +35,7 @@ Examples (the props and people are illustrative, not from your script):
 - Cover every assigned beat. One shot is one continuous take and never crosses a scene.
 - Opening and recurring pacing are computed from the bound story beats' `beat_type`, not `shot_function`. The opening shot must bind a `hook`/`turn` beat.
 - Choose the camera like a director, from the beat's craft in the story brief: `shot_size` (`extreme_wide`, `wide`, `medium`, `medium_close`, `close`, `extreme_close`, `insert`, `empty`), `camera_angle` (`eye`, `high`, `low`, `overhead`) and `camera_move` (`static`, `push_in`, `pull_out`, `pan`, `track`, `handheld`). Open a new space with a wide establishing view, land reveals and turns on a closer size or an insert, cover the listener's reaction in dialogue, and do not cut between two shots of the same subject at the same size from the same side.
+- Set visual_focus in Chinese to what must be visible and when, mandatory for inserts. Use readable_text only for exact plot-critical lettering, never dialogue. Separate a reveal from its reaction. For a visible handoff set prop_transfer={"prop_id":"prp_id","from":"chr_giver","to":"chr_receiver"}, list that prop in prop_ids, frame both actors and keep both hands visible. Repair staging if beyond reach. Do not spend time on repeated establishing views while a reveal or reaction is rushed.
 - Own shot size/function, camera angle/move, duration, source span/excerpt, ordered `dialogue_lines`, `cast_bindings`, `prop_ids`, `spatial_intent` and `transition_in`.
 - A line's `kind` is `dialogue` when a character says it, on or off screen, and `voiceover` only for narration with no speaker.
 - Where people are comes from the scene's staging in the story brief; a shot does not place anyone. Write in `spatial_intent` only `framed` (the characters the frame shows, the subject first) and `side` (`front`, `profile` or `back`). A speaker who is not framed (on the phone, behind a door, out of frame during a reaction) is heard off camera. The server places the camera, keeps it on one side of the line between two characters, and works out who is left and right.
@@ -43,7 +48,7 @@ Examples (the props and people are illustrative, not from your script):
 - Every story dialogue occurrence is spoken in exactly one shot. Episode duration, shot count and hook/turn pacing are checked on this reply because these fields lock after it.
 
 - When the next shot shows a character with other things in hand, or staging has them move between the two, the viewer needs the reason: say it in that shot's `transition_in.motivation`.
-  - Good: the previous shot ends with her holding the cup, this one starts with cup and thimble → `"motivation": "切镜间隙她顺手捡起顶针"`.
+  - Good: the previous shot ends with her holding a cup. She turns to the window, keeping the cup in the same hand. Write `"handoff": "她仍用右手握杯，杯口朝上，面对窗户"`.
   - Bad: the same change with no motivation.
 
 ## Intent review
@@ -55,7 +60,7 @@ Look for:
 - Someone the script has sitting or lying whom staging leaves standing, or puts off the seat or bed.
 - A walk, entrance or exit in the script that staging leaves out or puts on the wrong beat, and a shot that frames the wrong person for its line or action.
 
-Do not report what the script leaves open, props that carry no story, or a framing you would merely choose differently. Name the shot, the problem with the script's words, and the change.
+Compare consecutive shots, including across part boundaries. Flag a missing bridge if a character teleports, a prop switches hand or state, or a recurring set changes without cause. Propose the smallest consistent handoff or staging fix, preserving the earlier established choice. Accept compatible additions where the script is silent. Name the shot, the problem with the script's words, and the change.
 - Good: `{"shot_id":"S002_SH04","problem":"她撑着伞进门（“收起伞”还没发生），prop_ids 里没有伞","fix":"prop_ids 加上伞"}`
 - Bad: `{"shot_id":"S002_SH04","problem":"道具不够丰富","fix":"加一些杯子"}`
 
@@ -63,7 +68,8 @@ Do not report what the script leaves open, props that carry no story, or a frami
 
 - Shot ids, coverage, dialogue, cast, shot size, camera angle/move, duration, spatial intent and transitions are locked. You write the execution fields, then `props_in_text`.
 - `video_prompt` carries only what happens after `start_visual`: action, performance, sound-bearing moments and camera change. Do not restate the setting, positions or appearance already in `start_visual`.
-- Light, weather, sound and dressing come from the scene's state sheet in the story brief; do not invent others. Wardrobe follows the bound look.
+- Match start_visual to the incoming handoff. For continuous action match end_visual to the next handoff where visible, even across batches. Respect offscreen space and cut timing. Carry the details into each independently generated shot in concrete language, never "same as before". Opening hand props describe only the start of a scene. Follow subsequent transfers and releases.
+- Follow the scene state sheet and bound wardrobe. Fill unspecified set texture and light direction consistently where needed to recognize a recurring space.
 - The shot's own text is the only place the video model learns posture and what is in someone's hands: write them in `start_visual` where they show, and write a pick-up, put-down, sit or rise in `video_prompt`. Take hands from the script up to this shot's lines: something put down or handed over stays there until the script picks it up again.
 - After a shot's text, read it back and list in `props_in_text` the id of every registry prop it shows or someone handles, whether or not the shot's `prop_ids` has it (a listed prop gets its reference image).
   - Good: 她提着保温饭盒站在台前 → `["PRP_FANHE"]`, although `prop_ids` was `[]`.
@@ -76,9 +82,11 @@ Do not report what the script leaves open, props that carry no story, or a frami
 - Use coherent target-picture narration and keep appearance definitions in entity files. Performance, lighting, motion and sound must agree with the compiled camera and blocking.
 - Prose goes to the video model as written: call characters, looks and props by their Chinese names, never by an id.
 - Who is on the left or right of the frame is computed. Say 左/右 about a character only as that shot's `screen_positions` states it; never derive it from coordinates, and never place a character by a side of the furniture or room (no 桌左, 餐桌右侧): write 桌边 or 桌对面.
+- Follow visual_focus, prop_transfer and readable_text. Describe the giver releasing and receiver retaining the same object, including the correct hands. Preserve exact story lettering at its reveal, exclude unrelated overlays only. Give the listener a visible reaction tied to the triggering words.
 - `negative_prompt` is a comma-separated list of what must not appear (e.g. `画面文字，水印`). The field already negates, so never write 不要, 避免 or 禁止 in it.
 
 ## Review
 
+- Retain compatible director additions. Reconcile opening and closing states with the whole cut, including neighboring shots outside the batch.
 - Apply the review rules in the message to the execution fields. Return only the shots you change, each with every execution field you are replacing.
 - Structural problems (size, camera, timing, coverage, dialogue) stay locked: leave them.

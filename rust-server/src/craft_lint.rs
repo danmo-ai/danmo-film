@@ -101,7 +101,7 @@ pub fn lint_craft(pipeline: &Value, execution: bool) -> CraftReport {
     check_dramatic_beats(pipeline, &shots, &mut report);
     check_jump_cuts(&shots, &mut report);
     check_scene_variety(&shots, &mut report);
-    check_dialogue_reactions(&shots, &mut report);
+    check_dialogue_reactions(&shots, execution, &mut report);
     check_camera_angles(&shots, &mut report);
     check_thirty_degrees(&shots, &mut report);
     check_line_of_action(&shots, &mut report);
@@ -279,13 +279,28 @@ fn check_scene_variety(shots: &[Value], report: &mut CraftReport) {
     }
 }
 
-fn check_dialogue_reactions(shots: &[Value], report: &mut CraftReport) {
+fn check_dialogue_reactions(shots: &[Value], execution: bool, report: &mut CraftReport) {
     let mut scenes: BTreeMap<String, (BTreeSet<String>, bool)> = BTreeMap::new();
     for shot in shots {
         let speakers = speakers(shot);
         let entry = scenes.entry(text(shot, "scene_id")).or_default();
         entry.0.extend(speakers.iter().cloned());
-        if cast(shot).iter().any(|id| !speakers.contains(id)) {
+        let reacting = cast(shot).into_iter().any(|id| {
+            !speakers.contains(&id)
+                && (!execution
+                    || shot["performance"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|row| {
+                            row["character_id"] == id && !text(row, "action").trim().is_empty()
+                        }))
+        });
+        if reacting
+            && (!speakers.is_empty()
+                || shot["shot_function"] == "emotion"
+                || shot["shot_function"] == "reaction")
+        {
             entry.1 = true;
         }
     }

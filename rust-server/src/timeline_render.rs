@@ -365,7 +365,10 @@ pub fn render(
         let Some(audio) = track(timeline, kind).filter(|track| !muted(track)) else {
             continue;
         };
-        for clip in rows(Some(audio), "clips").into_iter().filter(|clip| !muted(clip)) {
+        for clip in rows(Some(audio), "clips")
+            .into_iter()
+            .filter(|clip| !muted(clip))
+        {
             let (source_in, length) = clip_range(clip)?;
             command.arg("-i").arg(absolute(clip_asset(clip)?)?);
             let index = inputs.len();
@@ -396,7 +399,7 @@ pub fn render(
         .and_then(Value::as_f64)
         .unwrap_or(-14.0);
     graph.push(format!(
-        "{}amix=inputs={}:duration=first:normalize=0,loudnorm=I={target}:TP=-1.5:LRA=11,aresample={SAMPLE_RATE}[aout]",
+        "{}amix=inputs={}:duration=first:normalize=0,loudnorm=I={target}:TP=-1.5:LRA=11,aresample={SAMPLE_RATE},aformat=channel_layouts=stereo[aout]",
         inputs.join(""),
         inputs.len()
     ));

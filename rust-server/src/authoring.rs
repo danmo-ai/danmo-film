@@ -186,7 +186,7 @@ fn story_scene_goal(instruction: &str, scene_id: &str, seconds: f64, opening: bo
     };
     let turns = (seconds / 25.0).ceil().max(1.0);
     let goal = format!(
-        "Write the story of scene {scene_id} only: its analysis.json, including the director's plan for the scene on the set in space.json (axis, blocking, emotional_arc, size_rhythm), every beats/<beat_id>/beat.json, with beat ids {scene_id}_B001 upward, and staging.json: the mark each character starts on, and by beat who walks, sits down, stands up, comes in or leaves. If its breakdown.json has no dialogue_occurrences or action_occurrences yet, add them to it; otherwise leave that file alone. Use the registry ids of the story setup. This scene runs about {seconds:.0} seconds of the episode: give it at least {turns} hook or turn beats, one near its start and no stretch over 25 seconds without one (only those two beat types count; a reveal does not), splitting a long stretch into several beats.{opening} Write no other file."
+        "Write the story of scene {scene_id} only: its analysis.json, including the director's plan for the scene on the set in space.json (axis, blocking, emotional_arc, size_rhythm), every beats/<beat_id>/beat.json, with beat ids {scene_id}_B001 upward, and staging.json: the mark each character starts on, and by beat who walks, sits down, stands up, comes in or leaves. Never retype, replace or delete dialogue_occurrences or action_occurrences when breakdown.json already has them: they are server-verified verbatim script facts with fixed occurrence_id values, and your beats must reference those ids. Only if neither array exists yet, add them to breakdown.json. Use the registry ids of the story setup. This scene runs about {seconds:.0} seconds of the episode: give it at least {turns} hook or turn beats, one near its start and no stretch over 25 seconds without one (only those two beat types count; a reveal does not), splitting a long stretch into several beats.{opening} Write no other file."
     );
     with_instruction(goal, instruction)
 }
@@ -257,6 +257,9 @@ const SHOT_STRUCTURE: &[&str] = &[
     "source_beat_ids",
     "shot_size",
     "shot_function",
+    "visual_focus",
+    "readable_text",
+    "prop_transfer",
     "camera_angle",
     "camera_move",
     "duration_sec",
@@ -336,7 +339,14 @@ impl Blueprint {
     async fn ask(&self, stage: Stage, kind: Kind, user: &str) -> Result<Value, String> {
         let model = self.models.of(stage);
         self.caller
-            .ask(stage.key(), model, &kind.system(&self.templates), user)
+            .ask(
+                stage.key(),
+                model,
+                &kind.system(&self.templates),
+                user,
+                kind.container(),
+                kind.is_review(),
+            )
             .await
     }
 
@@ -390,8 +400,19 @@ impl Blueprint {
         for (index, user) in users.into_iter().enumerate() {
             let (caller, system) = (self.caller.clone(), system.clone());
             let model = self.models.of(stage).to_string();
+            let container = kind.container();
+            let allow_empty_shell = kind.is_review();
             calls.spawn(async move {
-                let reply = caller.ask(stage.key(), &model, &system, &user).await;
+                let reply = caller
+                    .ask(
+                        stage.key(),
+                        &model,
+                        &system,
+                        &user,
+                        container,
+                        allow_empty_shell,
+                    )
+                    .await;
                 (index, reply)
             });
         }
@@ -412,6 +433,7 @@ impl Blueprint {
             stage_calls::is_story_setup_path(path, scope)
         })?;
         self.note_rejected(Stage::Story, &applied.rejected);
+        self.restore_prefill()?;
         // The scene calls stage their action on the set as it really is.
         crate::world_sets::overlay_workspace(&self.workspace)?;
 
@@ -472,6 +494,7 @@ impl Blueprint {
             })?;
             self.note_rejected(Stage::Story, &applied.rejected);
         }
+        self.restore_prefill()?;
         self.complete_sets()?;
         crate::artifacts::normalize_duplicate_beat_ids(&self.workspace)?;
         Ok(())
@@ -486,8 +509,43 @@ impl Blueprint {
             stage_calls::is_story_path(path, scope)
         })?;
         self.note_rejected(stage, &applied.rejected);
+        self.restore_prefill()?;
         self.complete_sets()?;
         crate::artifacts::normalize_duplicate_beat_ids(&self.workspace)?;
+        Ok(())
+    }
+
+    /// Occurrences the scanner can read verbatim are mechanical facts. A
+    /// story setup, scene or repair reply may write around them, but never
+    /// delete or renumber their ids.
+    fn restore_prefill(&self) -> Result<(), String> {
+        let lines = self.script.split('\n').collect::<Vec<_>>();
+        for scene in self
+            .prepared
+            .pipeline
+            .get("scene_index")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let id = scene.get("scene_id").and_then(Value::as_str).unwrap_or("");
+            let line = |key: &str| scene.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
+            let (start, end) = (line("source_start_line"), line("source_end_line"));
+            if id.is_empty() || start == 0 {
+                continue;
+            }
+            let Some((dialogue, actions)) = crate::script_scan::occurrences(id, &lines, start, end)
+            else {
+                continue;
+            };
+            let path = self
+                .workspace
+                .join(format!("artifacts/scenes/{id}/breakdown.json"));
+            let mut breakdown = read_json(&path).unwrap_or_else(|_| json!({}));
+            breakdown["dialogue_occurrences"] = json!(dialogue);
+            breakdown["action_occurrences"] = json!(actions);
+            write_json(&path, &breakdown)?;
+        }
         Ok(())
     }
 
@@ -522,12 +580,14 @@ impl Blueprint {
                 let id = scene.get("scene_id").and_then(Value::as_str).unwrap_or("");
                 scene_ids.iter().any(|item| item == id)
             });
-            // The opening hands of a scene would read as the hands of every shot.
+            // Label opening props explicitly so a transfer can supersede them.
             for scene in scenes {
                 let cast = scene.get_mut("cast_state").and_then(Value::as_array_mut);
                 for row in cast.into_iter().flatten() {
                     if let Some(row) = row.as_object_mut() {
-                        row.remove("hand_props");
+                        if let Some(props) = row.remove("hand_props") {
+                            row.insert("scene_opening_hand_props".into(), props);
+                        }
                     }
                 }
             }
@@ -591,6 +651,11 @@ impl Blueprint {
         if let Some(part) = part {
             keep_part(&mut brief, part);
         }
+        if part.is_none() {
+            // Initial intent calls run in parallel. Review and repair can see
+            // the assembled cut, including other scenes they cannot edit.
+            brief["continuity"] = json!(continuity_cut(pipeline, &[]));
+        }
         let space = self.space_path(pipeline, scene_id);
         Ok(format!(
             "{}{}{}",
@@ -628,12 +693,71 @@ impl Blueprint {
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let replies = self.ask_all(Stage::Intent, Kind::Intent, users).await?;
-        // A garbled part leaves its beats uncovered, which the gate hands to repair.
-        let replies = replies
+        let replies = self
+            .ask_all(Stage::Intent, Kind::Intent, users.clone())
+            .await?;
+        // Retry incomplete parts before replacing any scene's current shots.
+        let mut replies = replies
             .into_iter()
             .map(|reply| Ok(readable(reply)?.unwrap_or_default()))
             .collect::<Result<Vec<Value>, String>>()?;
+        for ((part, user), reply) in parts.iter().zip(users).zip(&mut replies) {
+            let mut raw_sample = sample_file_paths(reply);
+            normalize_part_reply(part, reply);
+            let mut missing = missing_beats(part, reply);
+            for _attempt in 0..2 {
+                if missing.is_empty() {
+                    break;
+                }
+                let _ = logs::append(json!({
+                    "kind":"gate", "operation":"blueprint", "episode_id":self.episode_id,
+                    "run_id":self.caller.run_id, "step":Stage::Intent.key(),
+                    "gate":"intent_coverage", "status":"completed", "blocking":true,
+                    "scene_id":part.scene_id, "missing_beats":missing, "blocking_findings":missing.len(),
+                    "sample_files":raw_sample
+                }));
+                // Concrete examples with real ids: models copy placeholder
+                // syntax when a prompt shows <beat_id> literally.
+                let examples = missing
+                    .iter()
+                    .take(3)
+                    .map(|beat| {
+                        format!(
+                            "{{\"path\":\"artifacts/scenes/{scene}/beats/{beat}/shots/{beat}_shot_01/shot.json\",\"content\":{{\"source_beat_ids\":[\"{beat}\"]}}}}",
+                            scene = part.scene_id,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let retry = format!(
+                    "{user}\nReturn the COMPLETE part again. Missing beats: {}. Fill every path and source_beat_ids with real ids (never angle brackets or double braces). Concrete example file objects: [{}].",
+                    missing.join(", "),
+                    examples
+                );
+                let candidate = match self.ask(Stage::Intent, Kind::Intent, &retry).await {
+                    Ok(candidate) => candidate,
+                    Err(error) if error.contains(stage_calls::UNREADABLE) => continue,
+                    Err(error) => return Err(error),
+                };
+                let mut candidate = candidate;
+                let candidate_sample = sample_file_paths(&candidate);
+                normalize_part_reply(part, &mut candidate);
+                let candidate_missing = missing_beats(part, &candidate);
+                if candidate_missing.len() < missing.len() {
+                    *reply = candidate;
+                    raw_sample = candidate_sample;
+                    missing = candidate_missing;
+                }
+            }
+            if missing.len() == part.beats.len() {
+                return Err(format!(
+                    "{}: no usable shots for {}; received sample files: {}",
+                    part.scene_id,
+                    missing.join(", "),
+                    json!(raw_sample)
+                ));
+            }
+        }
         remove_shots(&self.workspace, &scenes)?;
         let mut written = Vec::new();
         let mut counts = BTreeMap::<String, usize>::new();
@@ -841,19 +965,7 @@ impl Blueprint {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let sequence = shots
-            .iter()
-            .map(|shot| {
-                format!(
-                    "{} {} {} {}",
-                    text(shot, "shot_id"),
-                    text(shot, "shot_size"),
-                    text(shot, "camera_move"),
-                    text(shot, "excerpt")
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let sequence = continuity_cut(pipeline, ids);
         Ok(format!(
             "{}{}{}{}{}",
             block("Task", task),
@@ -879,7 +991,9 @@ impl Blueprint {
             let model = self.models.of(Stage::Execution).to_string();
             calls.spawn(async move {
                 let stage = Stage::Execution.key();
-                let reply = caller.ask(stage, &model, &system, &user).await;
+                let reply = caller
+                    .ask(stage, &model, &system, &user, "shots", false)
+                    .await;
                 (batch, reply)
             });
         }
@@ -1028,7 +1142,7 @@ fn readable(reply: Result<Value, String>) -> Result<Option<Value>, String> {
 
 fn repair_task(open: &[String]) -> String {
     format!(
-        "The gate and the review found these problems. Fix only what these findings name and return only what you change. Do not rewrite, add or delete anything else.\n\n- {}",
+        "The gate and the review found these problems. Fix only what these findings name and return only what you change. For missing beats or dialogue add the missing shot files under their exact beat paths. Preserve all unaffected shots.\n\n- {}",
         open.join("\n- ")
     )
 }
@@ -1081,10 +1195,269 @@ fn keep_part(brief: &mut Value, part: &Part) {
     }
 }
 
+/// Shared editorial order for parallel batches. Never feed the output of a
+/// concurrently finishing batch into another batch's prompt.
+fn continuity_cut(pipeline: &Value, batch: &[String]) -> String {
+    let mut lines = Vec::new();
+    let shots = pipeline["shot_list"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let in_batch = |shot: &Value| batch.iter().any(|id| shot["shot_id"] == *id);
+    for (index, shot) in shots.iter().enumerate() {
+        let handoff = crate::video_prompt::text_field(&shot["transition_in"], "handoff");
+        let transfer = &shot["prop_transfer"];
+        let mut facts = Vec::new();
+        if !handoff.is_empty() {
+            facts.push(format!("handoff={handoff}"));
+        }
+        if !transfer.is_null() {
+            facts.push(format!("prop_transfer={transfer}"));
+        }
+        if batch.is_empty() && facts.is_empty() {
+            continue;
+        }
+        if !batch.is_empty() {
+            facts.push(crate::video_prompt::text_field(shot, "excerpt"));
+            // On review or partial rewrites, include only the facing edge of
+            // the adjacent finished shot. A scene break may reset continuity.
+            if !in_batch(shot) {
+                for (neighbor, field) in [
+                    (shots.get(index + 1), "end_visual"),
+                    (
+                        index.checked_sub(1).and_then(|i| shots.get(i)),
+                        "start_visual",
+                    ),
+                ] {
+                    if neighbor.is_some_and(in_batch) {
+                        let visual = crate::video_prompt::text_field(shot, field);
+                        if !visual.is_empty() {
+                            facts.push(format!("{field}={visual}"));
+                        }
+                    }
+                }
+            }
+        }
+        lines.push(format!(
+            "{} {} {} {} {}",
+            crate::video_prompt::text_field(shot, "scene_id"),
+            crate::video_prompt::text_field(shot, "shot_id"),
+            crate::video_prompt::text_field(shot, "shot_size"),
+            crate::video_prompt::text_field(shot, "camera_move"),
+            facts.join(" | ")
+        ));
+    }
+    lines.join("\n")
+}
+
+fn missing_beats(part: &Part, reply: &Value) -> Vec<String> {
+    let mut covered = BTreeSet::new();
+    for file in reply["files"].as_array().into_iter().flatten() {
+        let path = stage_calls::clean_file_path(file["path"].as_str().unwrap_or(""));
+        if !is_part_path(&path, part)
+            || !file["content"].is_object()
+            || file["content"].get("shots").is_some()
+        {
+            continue;
+        }
+        if let Some(ids) = file["content"]["source_beat_ids"]
+            .as_array()
+            .filter(|ids| !ids.is_empty())
+        {
+            covered.extend(ids.iter().filter_map(Value::as_str).map(str::to_string));
+        } else if let Some(id) = path.split('/').nth(4) {
+            covered.insert(id.to_string());
+        }
+    }
+    part.beats
+        .iter()
+        .filter(|beat| !covered.contains(beat.id.as_str()))
+        .map(|beat| beat.id.clone())
+        .collect()
+}
+
+fn valid_source_beat_ids(part: &Part, content: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for id in content["source_beat_ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if part.beats.iter().any(|row| row.id == id) && !out.iter().any(|known| known == id) {
+            out.push(id.to_string());
+        }
+    }
+    out
+}
+
+/// Beat ids and source line ranges let the server recover a shot's beat even
+/// when a model uses a different folder layout or omits source_beat_ids.
+fn beat_for_shot_file(part: &Part, path: &str, content: &Value) -> Option<String> {
+    if let Some(id) = valid_source_beat_ids(part, content).first() {
+        return Some(id.clone());
+    }
+    for segment in path.split('/') {
+        if let Some(beat) = part
+            .beats
+            .iter()
+            .find(|row| !row.id.is_empty() && segment.contains(&row.id))
+        {
+            return Some(beat.id.clone());
+        }
+    }
+    let start = content.get("source_start_line").and_then(Value::as_u64)? as usize;
+    let end = content
+        .get("source_end_line")
+        .and_then(Value::as_u64)
+        .unwrap_or(start as u64) as usize;
+    if start == 0 || end < start {
+        return None;
+    }
+    part.beats
+        .iter()
+        .filter_map(|beat| {
+            let left = start.max(beat.lines.0);
+            let right = end.min(beat.lines.1);
+            if right >= left {
+                Some((right - left + 1, beat))
+            } else {
+                None
+            }
+        })
+        .max_by_key(|(overlap, _)| *overlap)
+        .map(|(_, beat)| beat.id.clone())
+}
+
+/// Canonicalizes shot file paths using the part's real beats. Recognition is
+/// driven by content (shot fields) plus recoverable beat identity, not by one
+/// exact folder string.
+fn normalize_part_reply(part: &Part, reply: &mut Value) {
+    let Some(files) = reply.get_mut("files").and_then(Value::as_array_mut) else {
+        return;
+    };
+    // A beat-level wrapper is not one shot: expand each nested shot into its
+    // own file, preserving the parent path as beat evidence. Malformed wrappers
+    // stay unexpanded and are excluded from coverage below.
+    let mut expanded = Vec::new();
+    for mut file in std::mem::take(files) {
+        let nested = file
+            .get_mut("content")
+            .and_then(Value::as_object_mut)
+            .and_then(|content| content.remove("shots"));
+        match nested {
+            Some(Value::Array(rows)) if !rows.is_empty() && rows.iter().all(Value::is_object) => {
+                let base = file["path"].as_str().unwrap_or("").to_string();
+                let inherited = file["content"].get("source_beat_ids").cloned();
+                for (index, mut content) in rows.into_iter().enumerate() {
+                    if content.get("source_beat_ids").is_none() {
+                        if let Some(ids) = &inherited {
+                            content["source_beat_ids"] = ids.clone();
+                        }
+                    }
+                    expanded.push(json!({"path": format!("{base}#{index}"), "content": content}));
+                }
+            }
+            Some(other) => {
+                file["content"]["shots"] = other;
+                expanded.push(file);
+            }
+            None => expanded.push(file),
+        }
+    }
+    *files = expanded;
+    for (index, file) in files.iter_mut().enumerate() {
+        let clean = stage_calls::clean_file_path(file["path"].as_str().unwrap_or(""));
+        let file_name = clean.rsplit('/').next().unwrap_or("");
+        let metadata_file = matches!(
+            file_name,
+            "beat.json"
+                | "analysis.json"
+                | "breakdown.json"
+                | "staging.json"
+                | "space.json"
+                | "story.json"
+        ) || (file["content"].get("beat_type").is_some()
+            && file["content"].get("shot_size").is_none()
+            && file["content"].get("spatial_intent").is_none())
+            || file["content"].get("shots").is_some();
+        if metadata_file || !file["content"].is_object() {
+            continue;
+        }
+        let Some(beat) = beat_for_shot_file(part, &clean, &file["content"]) else {
+            file["path"] = json!(clean);
+            continue;
+        };
+        let valid_ids = valid_source_beat_ids(part, &file["content"]);
+        file["content"]["source_beat_ids"] = if valid_ids.is_empty() {
+            json!([beat])
+        } else {
+            // A shot may legitimately span multiple beats; canonicalizing its
+            // path must never discard the other valid beat references.
+            json!(valid_ids)
+        };
+        if !is_part_path(&clean, part) || !clean.contains(&format!("/beats/{beat}/")) {
+            let standard_shot = clean
+                .split('/')
+                .collect::<Vec<_>>()
+                .windows(4)
+                .find(|w| w[0] == "beats" && w[2] == "shots")
+                .map(|w| w[3]);
+            let shot = standard_shot
+                .filter(|s| !s.is_empty() && !s.contains('<') && !s.contains("{{"))
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{}_shot_{:03}", part.scene_id, index + 1));
+            file["path"] = json!(format!(
+                "artifacts/scenes/{}/beats/{beat}/shots/{shot}/shot.json",
+                part.scene_id
+            ));
+        } else {
+            file["path"] = json!(clean);
+        }
+    }
+    // A malformed nested wrapper is never a writable shot, even if its path
+    // already happens to match the canonical shot.json shape.
+    files.retain(|file| file["content"].get("shots").is_none());
+    // Two differently shaped input paths must never collapse onto one file.
+    let mut seen = BTreeSet::new();
+    for (index, file) in files.iter_mut().enumerate() {
+        let path = file["path"].as_str().unwrap_or("").to_string();
+        if !seen.insert(path) {
+            let beat = file["content"]["source_beat_ids"][0]
+                .as_str()
+                .unwrap_or("beat");
+            file["path"] = json!(format!(
+                "artifacts/scenes/{}/beats/{beat}/shots/{}_shot_{:03}/shot.json",
+                part.scene_id,
+                part.scene_id,
+                index + 1
+            ));
+            seen.insert(file["path"].as_str().unwrap_or("").to_string());
+        }
+    }
+}
+
+fn sample_file_paths(reply: &Value) -> Vec<Value> {
+    reply["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(4)
+        .map(|file| {
+            json!({
+                "path": file.get("path").cloned().unwrap_or(Value::Null),
+                "content_keys": file.get("content").and_then(Value::as_object).map(|m| m.keys().take(8).cloned().collect::<Vec<_>>()),
+                "source_beat_ids": file.pointer("/content/source_beat_ids").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect()
+}
+
 /// The files a direction call for this part may write.
 fn is_part_path(path: &str, part: &Part) -> bool {
+    let path = stage_calls::clean_file_path(path);
     let mine = [part.scene_id.clone()];
-    if !stage_calls::is_direction_path(path, &mine) {
+    if !stage_calls::is_direction_path(&path, &mine) {
         return false;
     }
     match path.split('/').collect::<Vec<_>>().as_slice() {
@@ -1239,6 +1612,97 @@ fn checkpoint_key(prepared: &PreparedPipeline, instruction: &str) -> Value {
     })
 }
 
+fn done_name(done: Done) -> &'static str {
+    match done {
+        Done::Nothing => "nothing",
+        Done::Story => "story",
+        Done::Intent => "intent",
+        Done::Execution => "execution",
+    }
+}
+
+fn snapshots_root(workspace: &Path) -> PathBuf {
+    workspace.join(".stage-snapshots")
+}
+
+fn snapshot_dir(workspace: &Path, done: Done) -> PathBuf {
+    snapshots_root(workspace).join(done_name(done))
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|error| error.to_string())?;
+    for entry in std::fs::read_dir(src).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let target = dst.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Persists the exact working products of a completed stage milestone. The
+/// snapshot is written aside and renamed before the checkpoint pointer moves.
+fn save_stage_snapshot(workspace: &Path, done: Done) -> Result<(), String> {
+    if done == Done::Nothing {
+        return Ok(());
+    }
+    let tmp = snapshots_root(workspace).join(format!(
+        ".tmp-{}-{}",
+        done_name(done),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp).map_err(|error| error.to_string())?;
+    for name in ["artifacts", "entities"] {
+        let src = workspace.join(name);
+        if src.is_dir() {
+            copy_tree(&src, &tmp.join(name))?;
+        }
+    }
+    let index = workspace.join("pipeline.json");
+    if index.is_file() {
+        std::fs::copy(&index, tmp.join("pipeline.json")).map_err(|error| error.to_string())?;
+    }
+    write_json(
+        &tmp.join("manifest.json"),
+        &json!({"done": done_name(done)}),
+    )?;
+    let target = snapshot_dir(workspace, done);
+    if target.exists() {
+        std::fs::remove_dir_all(&target).map_err(|error| error.to_string())?;
+    }
+    std::fs::rename(&tmp, &target).map_err(|error| error.to_string())
+}
+
+/// Rolls the working products back to the last committed stage milestone, so a
+/// failed later stage's partial file patches never leak into a resumed run.
+fn restore_stage_snapshot(workspace: &Path, done: Done) -> Result<(), String> {
+    let snap = snapshot_dir(workspace, done);
+    if !snap.join("manifest.json").is_file() {
+        return Err(format!("missing stage snapshot for {}", done_name(done)));
+    }
+    for name in ["artifacts", "entities"] {
+        let dst = workspace.join(name);
+        if dst.exists() {
+            std::fs::remove_dir_all(&dst).map_err(|error| error.to_string())?;
+        }
+        let src = snap.join(name);
+        if src.is_dir() {
+            copy_tree(&src, &dst)?;
+        }
+    }
+    let snap_index = snap.join("pipeline.json");
+    let index = workspace.join("pipeline.json");
+    if snap_index.is_file() {
+        std::fs::copy(&snap_index, &index).map_err(|error| error.to_string())?;
+    } else if index.exists() {
+        std::fs::remove_file(&index).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 fn read_checkpoint(workspace: &Path, key: &Value) -> Done {
     let Ok(saved) = read_json(&workspace.join(CHECKPOINT)) else {
         return Done::Nothing;
@@ -1246,25 +1710,36 @@ fn read_checkpoint(workspace: &Path, key: &Value) -> Done {
     if saved.get("key") != Some(key) {
         return Done::Nothing;
     }
-    match saved.get("done").and_then(Value::as_str) {
+    let done = match saved.get("done").and_then(Value::as_str) {
         Some("story") => Done::Story,
         Some("intent") => Done::Intent,
         Some("execution") => Done::Execution,
         _ => Done::Nothing,
+    };
+    // A legacy or interrupted checkpoint without its committed products cannot
+    // prove what state its workspace is in; start clean instead of trusting it.
+    if done != Done::Nothing
+        && !snapshot_dir(workspace, done)
+            .join("manifest.json")
+            .is_file()
+    {
+        return Done::Nothing;
     }
+    done
 }
 
 fn write_checkpoint(workspace: &Path, key: &Value, done: Done) -> Result<(), String> {
-    let done = match done {
-        Done::Nothing => "nothing",
-        Done::Story => "story",
-        Done::Intent => "intent",
-        Done::Execution => "execution",
-    };
     write_json(
         &workspace.join(CHECKPOINT),
-        &json!({"key": key, "done": done}),
+        &json!({"key": key, "done": done_name(done)}),
     )
+}
+
+fn clear_checkpoint_artifacts(workspace: &Path) {
+    let _ = std::fs::remove_file(workspace.join(CHECKPOINT));
+    if snapshots_root(workspace).exists() {
+        let _ = std::fs::remove_dir_all(snapshots_root(workspace));
+    }
 }
 
 async fn author_episode(
@@ -1307,6 +1782,10 @@ async fn author_episode(
         Done::Nothing
     };
     if done == Done::Nothing {
+        if snapshots_root(&workspace).exists() {
+            std::fs::remove_dir_all(snapshots_root(&workspace))
+                .map_err(|error| error.to_string())?;
+        }
         write_checkpoint(&workspace, &key, done)?;
         // A reused workspace must not hand a rewritten scene its previous story.
         for scene_id in &prepared.story_scene_ids {
@@ -1316,6 +1795,8 @@ async fn author_episode(
             }
         }
         crate::artifacts::write_workspace(&workspace, &prepared.pipeline)?;
+    } else {
+        restore_stage_snapshot(&workspace, done)?;
     }
     story_context::write_workspace_catalog(&workspace, episode_id, &prepared.catalog)?;
 
@@ -1335,6 +1816,7 @@ async fn author_episode(
         {
             return Err("unchanged blueprint still has blocking gates".into());
         }
+        clear_checkpoint_artifacts(&workspace);
         return Ok(json!({}));
     }
 
@@ -1399,6 +1881,7 @@ async fn author_episode(
     }
 
     if done < Done::Intent {
+        save_stage_snapshot(&run.workspace, Done::Story)?;
         write_checkpoint(&run.workspace, &key, Done::Story)?;
         report_progress(progress, "direction_scenes", 0.46);
         run.author_intent().await?;
@@ -1407,6 +1890,7 @@ async fn author_episode(
         if run.close_gate(Stage::Intent).await? || reviewed {
             repairs.push("direction_intent");
         }
+        save_stage_snapshot(&run.workspace, Done::Intent)?;
         write_checkpoint(&run.workspace, &key, Done::Intent)?;
     }
 
@@ -1421,6 +1905,7 @@ async fn author_episode(
         if run.close_gate(Stage::Execution).await? {
             repairs.push("direction_execution");
         }
+        save_stage_snapshot(&run.workspace, Done::Execution)?;
         write_checkpoint(&run.workspace, &key, Done::Execution)?;
     }
 
@@ -1477,21 +1962,41 @@ async fn author_episode(
         .and_then(Value::as_bool)
         .unwrap_or(true);
     if story_blocking || direction_blocking {
+        let blocking_summary = |stage: &str| {
+            let rows = gates
+                .pointer(&format!("/{stage}/findings"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let blocking = rows
+                .iter()
+                .filter(|row| row.get("blocking").and_then(Value::as_bool) == Some(true))
+                .map(|row| {
+                    format!(
+                        "{}: {}",
+                        row.get("field_path").and_then(Value::as_str).unwrap_or(""),
+                        row.get("problem").and_then(Value::as_str).unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>();
+            format!(
+                "{} blocking [{}]",
+                blocking.len(),
+                blocking
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            )
+        };
         return Err(format!(
-            "authored blueprint is blocked: story={} findings, direction={} findings",
-            gates
-                .pointer("/story/findings")
-                .and_then(Value::as_array)
-                .map(|rows| rows.len())
-                .unwrap_or(0),
-            gates
-                .pointer("/direction/findings")
-                .and_then(Value::as_array)
-                .map(|rows| rows.len())
-                .unwrap_or(0)
+            "authored blueprint is blocked: story={}; direction={}",
+            blocking_summary("story"),
+            blocking_summary("direction")
         ));
     }
-    let _ = std::fs::remove_file(run.workspace.join(CHECKPOINT));
+    clear_checkpoint_artifacts(&run.workspace);
     Ok(json!({"repair_turns": repairs, "reviews": reviews}))
 }
 
@@ -1666,7 +2171,10 @@ fn blocker_lines(findings: &[GateFinding], shots: &[Value]) -> Vec<String> {
                     path = format!("{id}{rest}");
                 }
             }
-            if finding.file.ends_with(".json") && finding.file != "pipeline.json" {
+            if finding.file.ends_with(".json")
+                && finding.file != "pipeline.json"
+                && !finding.file.contains("{{")
+            {
                 path = format!("{} {path}", finding.file);
             }
             format!(
@@ -1918,16 +2426,222 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_checkpoint_resumes_only_the_inputs_it_was_written_from() {
+    fn parallel_batches_share_ordered_handoffs_without_future_execution_prose() {
+        let pipe = json!({"shot_list":[
+            {"shot_id":"A","excerpt":"递钥匙","prop_transfer":{"from":"a","to":"b","prop_id":"key"}},
+            {"shot_id":"B","start_visual":"小满握拳","transition_in":{"handoff":"左拳露出红绳"},"end_visual":"后来才出现的信"},
+            {"shot_id":"C","excerpt":"离开"}
+        ]});
+        let review = continuity_cut(&pipe, &[]);
+        assert_eq!(review.lines().count(), 2);
+        assert!(review.contains("左拳露出红绳"));
+        assert!(!review.contains("递钥匙"));
+        let execution = continuity_cut(&pipe, &["A".into()]);
+        assert_eq!(execution.lines().count(), 3);
+        assert!(execution.lines().next().unwrap().contains("prop_transfer"));
+        assert!(execution.contains("左拳露出红绳"));
+        assert!(execution.contains("start_visual=小满握拳"));
+        assert!(!execution.contains("后来才出现的信"));
+        let after = continuity_cut(&pipe, &["C".into()]);
+        assert!(after.contains("end_visual=后来才出现的信"));
+        assert!(!after.contains("小满握拳"));
+    }
+
+    #[test]
+    fn part_coverage_uses_only_writable_shots_and_supports_multi_beat_files() {
+        let part = Part {
+            scene_id: "S1".into(),
+            index: 0,
+            beats: ["B1", "B2"]
+                .into_iter()
+                .map(|id| crate::episode_plan::Beat {
+                    id: id.into(),
+                    kind: "action".into(),
+                    lines: (1, 2),
+                    seconds: 3.0,
+                })
+                .collect(),
+        };
+        let mut reply = json!({"files":[
+            {"path":"artifacts/scenes/S1/beats/B1/shots/X/shot.json","content":{}},
+            {"path":"artifacts/scenes/S2/beats/B2/shots/Y/shot.json","content":{}}
+        ]});
+        assert_eq!(missing_beats(&part, &reply), ["B2"]);
+        reply["files"][0]["content"]["source_beat_ids"] = json!(["B1", "B2"]);
+        assert!(missing_beats(&part, &reply).is_empty());
+    }
+
+    #[test]
+    fn a_checkpoint_resumes_only_committed_snapshots_and_rolls_back_dirty_work() {
         let dir = std::env::temp_dir().join(format!("checkpoint-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("artifacts")).unwrap();
+        std::fs::write(dir.join("artifacts/state.json"), "clean").unwrap();
+        write_json(&dir.join("pipeline.json"), &json!({"clean": true})).unwrap();
         let key = json!({"source_hash": "a", "instruction": ""});
         assert_eq!(read_checkpoint(&dir, &key), Done::Nothing);
+
+        // A pointer without its committed snapshot is never trusted.
         write_checkpoint(&dir, &key, Done::Intent).unwrap();
-        assert_eq!(read_checkpoint(&dir, &key), Done::Intent);
+        assert_eq!(read_checkpoint(&dir, &key), Done::Nothing);
+
+        save_stage_snapshot(&dir, Done::Execution).unwrap();
+        write_checkpoint(&dir, &key, Done::Execution).unwrap();
+        assert_eq!(read_checkpoint(&dir, &key), Done::Execution);
+
+        // Simulate a later review stage mutating files before failing.
+        std::fs::write(dir.join("artifacts/state.json"), "dirty review patch").unwrap();
+        write_json(&dir.join("artifacts/extra.json"), &json!({"bad": 1})).unwrap();
+        write_json(&dir.join("pipeline.json"), &json!({"clean": false})).unwrap();
+        restore_stage_snapshot(&dir, read_checkpoint(&dir, &key)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("artifacts/state.json")).unwrap(),
+            "clean"
+        );
+        assert!(!dir.join("artifacts/extra.json").exists());
+        assert_eq!(
+            read_json(&dir.join("pipeline.json")).unwrap(),
+            json!({"clean": true})
+        );
+
         let edited = json!({"source_hash": "b", "instruction": ""});
         assert_eq!(read_checkpoint(&dir, &edited), Done::Nothing);
+        clear_checkpoint_artifacts(&dir);
+        assert!(!dir.join(CHECKPOINT).exists());
+        assert!(!snapshots_root(&dir).exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nonstandard_shot_paths_recover_beats_from_line_ranges_and_never_collide() {
+        let part = Part {
+            scene_id: "S1".into(),
+            index: 0,
+            beats: [("S1_B001", 1, 5), ("S1_B002", 6, 10)]
+                .into_iter()
+                .map(|(id, a, b)| crate::episode_plan::Beat {
+                    id: id.into(),
+                    kind: "action".into(),
+                    lines: (a, b),
+                    seconds: 5.0,
+                })
+                .collect(),
+        };
+        let mut reply = json!({"files":[
+            {"path":"artifacts/scenes/S1/shots/take_a.json","content":{"shot_size":"wide","source_start_line":2,"source_end_line":3}},
+            {"path":"artifacts/scenes/S1/shots/take_a.json","content":{"shot_size":"close","source_start_line":8,"source_end_line":9}}
+        ]});
+        normalize_part_reply(&part, &mut reply);
+        assert!(missing_beats(&part, &reply).is_empty());
+        let paths: Vec<&str> = reply["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        assert_ne!(paths[0], paths[1]);
+        assert!(paths.iter().all(|p| is_part_path(p, &part)));
+        assert_eq!(
+            reply["files"][0]["content"]["source_beat_ids"],
+            json!(["S1_B001"])
+        );
+        assert_eq!(
+            reply["files"][1]["content"]["source_beat_ids"],
+            json!(["S1_B002"])
+        );
+    }
+
+    #[test]
+    fn multi_beat_ids_survive_and_nested_shot_arrays_expand() {
+        let part = Part {
+            scene_id: "S1".into(),
+            index: 0,
+            beats: [("S1_B001", 1, 5), ("S1_B002", 6, 10)]
+                .into_iter()
+                .map(|(id, a, b)| crate::episode_plan::Beat {
+                    id: id.into(),
+                    kind: "action".into(),
+                    lines: (a, b),
+                    seconds: 5.0,
+                })
+                .collect(),
+        };
+        let mut reply = json!({"files":[
+            {"path":"artifacts/scenes/S1/custom/take.json",
+             "content":{"shot_size":"wide","source_beat_ids":["S1_B001","S1_B002"],"source_start_line":1,"source_end_line":10}},
+            {"path":"artifacts/scenes/S1/beats/S1_B002/shots.json",
+             "content":{"shots":[
+                {"shot_size":"close","source_start_line":6,"source_end_line":7},
+                {"shot_size":"close","source_start_line":8,"source_end_line":9}
+             ]}}
+        ]});
+        normalize_part_reply(&part, &mut reply);
+        assert_eq!(reply["files"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            reply["files"][0]["content"]["source_beat_ids"],
+            json!(["S1_B001", "S1_B002"])
+        );
+        assert!(missing_beats(&part, &reply).is_empty());
+        let paths: Vec<&str> = reply["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        assert!(paths.iter().all(|p| is_part_path(p, &part)));
+        assert_eq!(
+            paths
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            3
+        );
+
+        let mut malformed = json!({"files":[
+            {"path":"artifacts/scenes/S1/beats/S1_B001/shots/SH01/shot.json",
+             "content":{"shots":[],"source_beat_ids":["S1_B001"]}}
+        ]});
+        normalize_part_reply(&part, &mut malformed);
+        assert_eq!(malformed["files"].as_array().unwrap().len(), 0);
+        assert_eq!(missing_beats(&part, &malformed), vec!["S1_B001", "S1_B002"]);
+    }
+
+    #[test]
+    fn placeholder_shot_paths_are_recovered_from_real_source_beat_ids() {
+        let part = Part {
+            scene_id: "S1".into(),
+            index: 0,
+            beats: ["S1_B001", "S1_B002"]
+                .into_iter()
+                .map(|id| crate::episode_plan::Beat {
+                    id: id.into(),
+                    kind: "action".into(),
+                    lines: (1, 2),
+                    seconds: 3.0,
+                })
+                .collect(),
+        };
+        let mut reply = json!({"files":[
+            {"path":"./artifacts/scenes/S1/beats/<beat_id>/shots/<unique_shot_id>/shot.json",
+             "content":{"source_beat_ids":["S1_B001"]}},
+            {"path":"wrong/place/shot.json",
+             "content":{"source_beat_ids":["S1_B002"]}}
+        ]});
+        normalize_part_reply(&part, &mut reply);
+        assert!(missing_beats(&part, &reply).is_empty());
+        assert_eq!(
+            reply["files"][0]["path"],
+            "artifacts/scenes/S1/beats/S1_B001/shots/S1_shot_001/shot.json"
+        );
+        assert_eq!(
+            reply["files"][1]["path"],
+            "artifacts/scenes/S1/beats/S1_B002/shots/S1_shot_002/shot.json"
+        );
+        // Gate repair applies the same paths.
+        let mut count = 0;
+        stage_calls::number_shots(&mut reply, "S1", &mut count);
+        for file in reply["files"].as_array().unwrap() {
+            assert!(is_part_path(file["path"].as_str().unwrap(), &part));
+        }
     }
 
     #[test]

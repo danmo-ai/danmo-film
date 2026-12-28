@@ -119,6 +119,48 @@ fn is_label(line: &str) -> bool {
         .is_some_and(|(head, _)| matches!(head.trim(), "时间" | "地点" | "人物" | "场景" | "备注"))
 }
 
+/// Non-narrative lines in the document header: episode titles, markdown titles
+/// and production metadata labels. They sit inside a scene's contiguous line
+/// range but are not story content that occurrences have to cover.
+pub fn is_document_header(line: &str) -> bool {
+    let line = line.trim();
+    if line.is_empty() {
+        return true;
+    }
+    let hashes = line.chars().take_while(|c| *c == '#').count();
+    if hashes > 0 && line[hashes..].starts_with(char::is_whitespace) {
+        return true;
+    }
+    if let Some(rest) = line.strip_prefix('第') {
+        let after_digits = rest.trim_start_matches(|c: char| {
+            c.is_ascii_digit() || "０１２３４５６７８９零一二三四五六七八九十百两 ".contains(c)
+        });
+        // Unlike 第N场, 第N集 / 第N章 name the document, never a scene.
+        if after_digits.len() < rest.len()
+            && ['集', '章', '回']
+                .iter()
+                .any(|unit| after_digits.starts_with(*unit))
+        {
+            return true;
+        }
+    }
+    line.split_once(['：', ':']).is_some_and(|(head, _)| {
+        matches!(
+            head.trim().trim_start_matches(['#', '*', ' ']),
+            "剧名"
+                | "片名"
+                | "标题"
+                | "作者"
+                | "编剧"
+                | "原著"
+                | "日期"
+                | "版本"
+                | "题材"
+                | "类型"
+        )
+    })
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Estimate {
     pub dialogue_sec: f64,
@@ -136,7 +178,7 @@ impl Estimate {
 pub fn estimate(script: &str, rate: f64) -> Estimate {
     let mut out = Estimate::default();
     for line in script.lines().map(str::trim) {
-        if line.is_empty() || is_scene_heading(line) || is_label(line) {
+        if line.is_empty() || is_scene_heading(line) || is_label(line) || is_document_header(line) {
             continue;
         }
         if let Some(speech) = parse_speech(line) {
@@ -151,8 +193,10 @@ pub fn estimate(script: &str, rate: f64) -> Estimate {
     out
 }
 
-/// Verbatim occurrences of one screenplay-formatted scene. Returns `None` for
-/// prose, where only a model can tell who says what.
+/// Verbatim occurrences of one screenplay-formatted scene. A scene with
+/// standard speech lines always gets complete coverage: non-speech lines,
+/// including narration with quoted speech, are action occurrences. Returns
+/// `None` only for pure prose where the model must identify speakers.
 pub fn occurrences(
     scene_id: &str,
     lines: &[&str],
@@ -163,7 +207,7 @@ pub fn occurrences(
     let mut actions = Vec::new();
     for number in start..=end.min(lines.len()) {
         let line = lines[number - 1].trim();
-        if line.is_empty() || (number == start && is_scene_heading(line)) {
+        if line.is_empty() || is_scene_heading(line) || is_document_header(line) {
             continue;
         }
         match parse_speech(line) {
@@ -177,17 +221,12 @@ pub fn occurrences(
                 "source_end_line": number,
                 "visibility": if speech.off_camera { "off_camera" } else { "on_camera" },
             })),
-            parsed => {
-                if parsed.is_none() && !quotes(line).is_empty() {
-                    return None;
-                }
-                actions.push(json!({
-                    "occurrence_id": format!("{scene_id}_A{:02}", actions.len() + 1),
-                    "text": line.trim_start_matches('△').trim(),
-                    "source_start_line": number,
-                    "source_end_line": number,
-                }));
-            }
+            _ => actions.push(json!({
+                "occurrence_id": format!("{scene_id}_A{:02}", actions.len() + 1),
+                "text": line.trim_start_matches('△').trim(),
+                "source_start_line": number,
+                "source_end_line": number,
+            })),
         }
     }
     (!dialogue.is_empty()).then_some((dialogue, actions))
@@ -318,8 +357,33 @@ mod tests {
             let line = row["source_start_line"].as_u64().unwrap() as usize;
             assert!(lines[line - 1].contains(row["text"].as_str().unwrap()));
         }
-        assert!(occurrences("S001", &["男人说。“拿包烟。”", "小唐：好。"], 1, 2).is_none());
+        let (quoted_d, quoted_a) =
+            occurrences("S001", &["男人说。“拿包烟。”", "小唐：好。"], 1, 2).unwrap();
+        assert_eq!(quoted_d.len(), 1);
+        assert_eq!(quoted_a.len(), 1);
         assert!(occurrences("S001", &["走廊很长。"], 1, 1).is_none());
+    }
+
+    #[test]
+    fn episode_titles_and_metadata_are_document_headers_not_scenes_or_actions() {
+        for line in [
+            "第1集 雨夜录音",
+            "第十二集",
+            "第十二章 雨夜",
+            "# 雨夜录音",
+            "编剧：张三",
+            "剧名：雨夜录音",
+        ] {
+            assert!(is_document_header(line), "{line}");
+        }
+        for line in ["内景 传达室 夜", "第1场 传达室 夜", "第二天林夏赶到"] {
+            assert!(!is_document_header(line), "{line}");
+        }
+        let script = "第1集 雨夜录音\n编剧：张三\n内景 传达室 夜\n录音笔里传出林父的声音：“保险柜密码是林夏生日。”\n林夏：关掉。";
+        let lines: Vec<&str> = script.split('\n').collect();
+        let (d, a) = occurrences("S001", &lines, 1, 5).unwrap();
+        assert_eq!((d.len(), a.len()), (1, 1));
+        assert_eq!(a[0]["source_start_line"], 4);
     }
 
     #[test]

@@ -1074,7 +1074,13 @@ export interface ScriptActionBeat {
   expression?: string;
 }
 
-export interface ScriptShotListItem {
+interface ShotFocus {
+  visual_focus?: string;
+  readable_text?: string;
+  prop_transfer?: { prop_id: string; from: string; to: string } | null;
+}
+
+export interface ScriptShotListItem extends ShotFocus {
   shot_id: string;
   scene_id: string;
   source_beat_ids?: string[];
@@ -1807,7 +1813,7 @@ export interface ShotPerformanceNote {
   subtext?: string;
 }
 
-export interface ShotProductionEditPayload {
+export interface ShotProductionEditPayload extends ShotFocus {
   excerpt?: string;
   shot_size?: string;
   shot_function?: string;

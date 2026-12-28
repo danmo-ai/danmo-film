@@ -10,7 +10,7 @@ use crate::{
 };
 
 pub const SCHEMA_VERSION: &str = "t1";
-pub const CONTRACT_VERSION: &str = "t1:spatial-v3";
+pub const CONTRACT_VERSION: &str = "t1:spatial-v5";
 
 #[derive(Clone, Debug)]
 pub struct PrepareOptions {
@@ -488,7 +488,15 @@ pub fn build_scene_index(script: &str, hints: &[Value]) -> Result<Vec<Value>, St
         }
         row["scene_id"] = json!(format!("S{:03}", index + 1));
         previous_end = end as i64;
-        row["source_hash"] = json!(sha256_hex(lines[start - 1..end].join("\n").as_bytes()));
+        // Keep blank lines for stable legacy hashes, but do not let episode
+        // title or production metadata edits invalidate the first scene.
+        let hash_source = lines[start - 1..end]
+            .iter()
+            .filter(|line| line.trim().is_empty() || !crate::script_scan::is_document_header(line))
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n");
+        row["source_hash"] = json!(sha256_hex(hash_source.as_bytes()));
         if row
             .get("heading")
             .and_then(Value::as_str)
@@ -511,35 +519,50 @@ pub fn build_scene_index(script: &str, hints: &[Value]) -> Result<Vec<Value>, St
 }
 
 fn scenes_from_headings(lines: &[&str]) -> Vec<Value> {
-    let starts = lines
+    let mut scene_starts = lines
         .iter()
         .enumerate()
-        .filter_map(|(index, line)| is_scene_heading(line).then_some(index + 1))
-        .collect::<Vec<_>>();
-    let starts = if starts.is_empty() {
-        vec![1]
-    } else {
-        let mut starts = starts;
-        if starts[0] != 1 {
-            starts.insert(0, 1);
-        }
-        starts
-    };
-    starts
-        .iter()
-        .enumerate()
-        .map(|(index, start)| {
-            let end = starts.get(index + 1).copied().unwrap_or(lines.len() + 1) - 1;
-            let heading = if is_scene_heading(lines[*start - 1]) {
-                lines[*start - 1].trim().to_string()
-            } else if starts.len() == 1 {
-                "无显式场头 / 单场".to_string()
+        .filter_map(|(index, line)| {
+            if is_scene_heading(line) {
+                Some((index + 1, line.trim().to_string()))
             } else {
-                "场头前引文".to_string()
-            };
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    if scene_starts.is_empty() {
+        return vec![json!({
+            "heading": "无显式场头 / 单场",
+            "source_start_line": 1,
+            "source_end_line": lines.len(),
+            "synopsis": "",
+        })];
+    }
+    if scene_starts[0].0 != 1 {
+        let before = &lines[..scene_starts[0].0 - 1];
+        if before
+            .iter()
+            .all(|line| crate::script_scan::is_document_header(line))
+        {
+            // Episode title / metadata lines travel inside the first scene's
+            // contiguous range, without inventing a non-narrative scene.
+            scene_starts[0].0 = 1;
+        } else {
+            scene_starts.insert(0, (1, "场头前引文".to_string()));
+        }
+    }
+    scene_starts
+        .iter()
+        .enumerate()
+        .map(|(index, (start, heading))| {
+            let end = scene_starts
+                .get(index + 1)
+                .map(|row| row.0)
+                .unwrap_or(lines.len() + 1)
+                - 1;
             json!({
                 "heading": heading,
-                "source_start_line": *start,
+                "source_start_line": start,
                 "source_end_line": end,
                 "synopsis": "",
             })
@@ -628,6 +651,38 @@ mod tests {
         assert_eq!(rows[0]["source_start_line"], 1);
         assert_eq!(rows[0]["source_end_line"], 4);
         assert_eq!(rows[0]["scene_id"], "S001");
+    }
+
+    #[test]
+    fn episode_title_before_headings_stays_in_first_scene_without_a_prelude_scene() {
+        let script = "第1集 雨夜录音\n编剧：某甲\n\n内景 传达室 夜\n林夏：你是谁？\n外景 街道 夜\n她跑出门。";
+        let index = build_scene_index(script, &[]).unwrap();
+        assert_eq!(index.len(), 2);
+        assert_eq!(index[0]["source_start_line"], 1);
+        assert_eq!(index[0]["source_end_line"], 5);
+        assert_eq!(index[0]["heading"], "内景 传达室 夜");
+        let lines: Vec<&str> = script.split('\n').collect();
+        let (d, a) = crate::script_scan::occurrences("S001", &lines, 1, 5).unwrap();
+        assert_eq!((d.len(), a.len()), (1, 0));
+
+        let renamed = script
+            .replace("第1集 雨夜录音", "第1集 另一个集名")
+            .replace("编剧：某甲", "编剧：某乙");
+        assert_eq!(
+            index[0]["source_hash"],
+            build_scene_index(&renamed, &[]).unwrap()[0]["source_hash"]
+        );
+        let changed_story = script.replace("你是谁？", "你在哪？");
+        assert_ne!(
+            index[0]["source_hash"],
+            build_scene_index(&changed_story, &[]).unwrap()[0]["source_hash"]
+        );
+
+        // Narrative cold-open prose before a heading is a real prelude scene.
+        let cold =
+            build_scene_index("雨点砸在铁门上。\n内景 传达室 夜\n林夏：进来。", &[]).unwrap();
+        assert_eq!(cold.len(), 2);
+        assert_eq!(cold[0]["heading"], "场头前引文");
     }
 
     #[test]

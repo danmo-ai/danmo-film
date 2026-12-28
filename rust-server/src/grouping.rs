@@ -59,6 +59,13 @@ fn joins(group: &[&Value], shot: &Value, limits: Limits) -> bool {
     let Some(last) = group.last() else {
         return true;
     };
+    if [*last, shot].iter().any(|s| {
+        !s["prop_transfer"].is_null()
+            || !text(s, "/readable_text").is_empty()
+            || text(s, "/shot_size") == "insert"
+    }) {
+        return false;
+    }
     let same = |pointer: &str| text(last, pointer) == text(shot, pointer);
     if !(same("/scene_id")
         && same("/location_id")
@@ -174,6 +181,17 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_reveal_keeps_its_own_cut_even_within_one_beat() {
+        let mut shots = [
+            shot("a", "b", 2.0),
+            shot("b", "b", 2.0),
+            shot("c", "b", 2.0),
+        ];
+        shots[1]["readable_text"] = json!("小满");
+        assert_eq!(ids(&shots, LIMITS).len(), 3);
     }
 
     #[test]

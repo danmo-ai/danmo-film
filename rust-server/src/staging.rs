@@ -397,34 +397,61 @@ fn setup(shot: &Value, space: &Value, plan: &Plan, swing: f64, reach: f64) -> (V
 
 /// Places the camera of one shot: the first setup that compiles and stays on
 /// the scene's side of the line, starting from what the shot asked for.
+/// A staged static camera whose subject walks out of its size is followed by a
+/// same-station pan; camera and move are derived together before intent locks.
 fn film(
     shot: &mut Value,
     space: &mut Value,
     plan: &Plan,
     previous: Option<&Value>,
+    allow_pan_fallback: bool,
 ) -> Option<Value> {
+    let authored = text(shot, "camera_move").to_string();
+    let walked = !plan.subjects.is_empty()
+        && plan.arrivals.len() == plan.subjects.len()
+        && plan
+            .subjects
+            .iter()
+            .zip(&plan.arrivals)
+            .any(|(from, to)| (from[0] - to[0]).hypot(from[1] - to[1]) > 0.2);
+    let mut moves = vec![authored.as_str()];
+    if allow_pan_fallback && authored == "static" && walked {
+        moves.push("pan");
+    }
     let lenses = [35.0, 28.0, 24.0];
     let mut fallback = None;
-    for lens in lenses {
-        for reach in [1.0, 1.4, 2.0] {
-            for swing in [0.0, 20.0, -20.0, 40.0, -40.0] {
-                let (anchors, mut intent) = setup(shot, space, plan, swing, reach);
-                intent["lens_mm"] = json!(lens);
-                let mut set = space.clone();
-                set["anchors"]
-                    .as_array_mut()
-                    .expect("anchors")
-                    .extend(anchors.clone());
-                let mut candidate = shot.clone();
-                candidate["spatial_intent"] = intent;
-                let mut done = candidate.clone();
-                let compiles = compile_shot(&mut done, &json!([set.clone()])).is_ok();
-                if compiles && previous.is_none_or(|before| !crosses_the_line(before, &done)) {
-                    *shot = candidate;
-                    *space = set;
-                    return Some(done);
+    for mode in moves {
+        let mut base = shot.clone();
+        base["camera_move"] = json!(mode);
+        for lens in lenses {
+            for reach in [1.0, 1.4, 2.0] {
+                for swing in [0.0, 20.0, -20.0, 40.0, -40.0] {
+                    let (anchors, mut intent) = setup(&base, space, plan, swing, reach);
+                    intent["lens_mm"] = json!(lens);
+                    let mut set = space.clone();
+                    set["anchors"]
+                        .as_array_mut()
+                        .expect("anchors")
+                        .extend(anchors.clone());
+                    let mut candidate = base.clone();
+                    candidate["spatial_intent"] = intent;
+                    let mut done = candidate.clone();
+                    let compiled = compile_shot(&mut done, &json!([set.clone()])).is_ok();
+                    // compile_shot only requires a head to be visible; without
+                    // this check a failed reframe falls back to a wide 24mm pose
+                    // that sees the walker but no longer shoots its shot_size.
+                    let compiles = compiled
+                        && crate::shot_framing::holds_size(
+                            text(&candidate, "shot_size"),
+                            &done["spatial"]["camera"]["start"],
+                        );
+                    if compiles && previous.is_none_or(|before| !crosses_the_line(before, &done)) {
+                        *shot = candidate;
+                        *space = set;
+                        return Some(done);
+                    }
+                    fallback.get_or_insert((compiles, candidate, set, done));
                 }
-                fallback.get_or_insert((compiles, candidate, set, done));
             }
         }
     }
@@ -436,7 +463,18 @@ fn film(
 }
 
 /// Writes every staged shot's marks, cast and camera from its scene's staging.
+/// Authored camera_move is preserved on edit and post-lock paths.
 pub fn derive(pipeline: &mut Value) {
+    derive_with_policy(pipeline, false)
+}
+
+/// Before intent locks structure, a staged static camera that cannot frame a
+/// walker may be derived as a same-station pan. Later edits never rewrite move.
+pub(crate) fn derive_for_intent(pipeline: &mut Value) {
+    derive_with_policy(pipeline, true)
+}
+
+fn derive_with_policy(pipeline: &mut Value, allow_pan_fallback: bool) {
     let scenes = pipeline.get("scene_artifacts").cloned().unwrap_or_default();
     let mut spaces = rows(pipeline, "scene_spaces").to_vec();
     let Some(shots) = pipeline.get_mut("shot_list").and_then(Value::as_array_mut) else {
@@ -502,7 +540,13 @@ pub fn derive(pipeline: &mut Value) {
         place(shot, &spaces[at], &before, state);
         let plan = plan_of(shot, &spaces[at], &before, *normal);
         *normal = Some(plan.normal);
-        *previous = film(shot, &mut spaces[at], &plan, previous.as_ref());
+        *previous = film(
+            shot,
+            &mut spaces[at],
+            &plan,
+            previous.as_ref(),
+            allow_pan_fallback,
+        );
     }
     if pipeline.get("scene_spaces").is_some() {
         pipeline["scene_spaces"] = Value::Array(spaces);
@@ -526,7 +570,10 @@ pub fn add_missing_marks(staging: &Value, space: &mut Value) -> Vec<String> {
         return Vec::new();
     };
     let mut added = Vec::new();
-    for row in rows(staging, "positions").iter().chain(rows(staging, "moves")) {
+    for row in rows(staging, "positions")
+        .iter()
+        .chain(rows(staging, "moves"))
+    {
         let id = text(row, "anchor_id");
         if id.is_empty() || anchors.iter().any(|known| text(known, "anchor_id") == id) {
             continue;
@@ -646,6 +693,12 @@ mod tests {
         pipeline["shot_list"].as_array().unwrap().clone()
     }
 
+    fn compiled_for_intent(pipeline: &mut Value) -> Vec<Value> {
+        derive_for_intent(pipeline);
+        crate::gate_stages::compile_spatial(pipeline).expect("compile");
+        pipeline["shot_list"].as_array().unwrap().clone()
+    }
+
     #[test]
     fn shots_take_positions_and_walks_from_the_scene() {
         let mut pipeline = episode(json!([
@@ -697,6 +750,41 @@ mod tests {
                 .unwrap()
         };
         assert!(y(0) < 0.0 && y(1) < 0.0, "{} {}", y(0), y(1));
+    }
+
+    #[test]
+    fn a_walking_subject_in_a_static_tight_shot_gets_a_derived_pan_before_lock() {
+        let mut pipeline = episode(json!([shot("SH1", "B1", "medium_close", &["b"])]));
+        pipeline["scene_spaces"][0]["anchors"]
+            .as_array_mut()
+            .unwrap()
+            .push(mark("far_side", -5.0, -3.0));
+        pipeline["scene_artifacts"]["S1"]["staging"]["moves"] = json!([
+            {"beat_id": "B1", "character_id": "b", "anchor_id": "far_side"}
+        ]);
+        // The post-lock derive used by edits preserves the authored move.
+        assert_eq!(compiled(&mut pipeline)[0]["camera_move"], "static");
+        // The intent settle may derive a pan only before the structural lock.
+        let shots = compiled_for_intent(&mut pipeline);
+        assert_eq!(shots[0]["spatial_compile_error"], Value::Null);
+        assert_eq!(shots[0]["camera_move"], "pan");
+        assert_eq!(
+            shots[0]["spatial_intent"]["entry_marks"][0]["anchor_id"],
+            "chair"
+        );
+        assert_eq!(
+            shots[0]["spatial_intent"]["exit_marks"][0]["anchor_id"],
+            "far_side"
+        );
+        derive_for_intent(&mut pipeline);
+        let once = pipeline.clone();
+        derive_for_intent(&mut pipeline);
+        assert_eq!(pipeline, once);
+
+        // A stationary subject keeps the authored static move.
+        let mut still = episode(json!([shot("SH1", "B1", "medium_close", &["b"])]));
+        still["scene_artifacts"]["S1"]["staging"]["moves"] = json!([]);
+        assert_eq!(compiled(&mut still)[0]["camera_move"], "static");
     }
 
     #[test]
@@ -772,7 +860,11 @@ mod tests {
             shot("SH3", "B2", "wide", &[]),
         ]));
         let shots = compiled(&mut pipeline);
-        let heading = |index: usize| shots[0]["spatial"]["entry"][index]["heading"]["x"].as_f64().unwrap();
+        let heading = |index: usize| {
+            shots[0]["spatial"]["entry"][index]["heading"]["x"]
+                .as_f64()
+                .unwrap()
+        };
         assert!(heading(0) > 0.9 && heading(1) < -0.9);
         let tier = |index: usize| crate::previz_handoff::tier(&[&shots[index]]);
         assert_eq!([tier(0), tier(1), tier(2)], ["still", "none", "video"]);

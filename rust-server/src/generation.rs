@@ -29,13 +29,6 @@ pub async fn submit_group(
         return Err("media submit requires blueprint approval".into());
     }
     let group = crate::media_runtime::require_live_group(episode_id, group_id)?;
-    if group
-        .pointer("/state/guide_video_stale")
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
-        return Err("guide video is stale; render or bind the current group guide again".into());
-    }
     let pipe = load_latest_pipeline(episode_id)?;
     let (target, plan) = video_plan::plan_group(
         episode_id,

@@ -15,6 +15,87 @@ pub const SHOT_SIZES: &[&str] = &[
 pub const CAMERA_ANGLES: &[&str] = &["eye", "high", "low", "overhead"];
 pub const CAMERA_MOVES: &[&str] = &["static", "push_in", "pull_out", "pan", "track", "handheld"];
 
+pub(crate) fn check_transfer(shot: &Value) -> Result<(), String> {
+    let transfer = &shot["prop_transfer"];
+    if transfer.is_null() {
+        // Older shots have no transfer metadata. Only check an unambiguous
+        // two-person palm handoff, never infer ownership from an excerpt.
+        let Some([first, second]) = shot["spatial"]["entry"].as_array().map(Vec::as_slice) else {
+            return Ok(());
+        };
+        let mut actions = shot["video_prompt"].as_str().into_iter().chain(
+            shot["performance"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| row["action"].as_str()),
+        );
+        let contact = actions.any(|action| {
+            ["塞进", "按进", "放入", "递到"].iter().any(|verb| {
+                action.split(verb).skip(1).any(|tail| {
+                    let target = tail.split(['，', '。', '；', ',']).next().unwrap_or("");
+                    ["他", "她", "对方"]
+                        .iter()
+                        .any(|other| target.starts_with(other))
+                        && ["左掌", "右掌", "手心", "掌心"]
+                            .iter()
+                            .any(|hand| target.contains(hand))
+                })
+            })
+        });
+        if !contact || !shot["spatial"]["exit"].is_array() {
+            return Ok(());
+        }
+        if let (Some(a), Some(b)) = (
+            first["character_id"].as_str(),
+            second["character_id"].as_str(),
+        ) {
+            return check_reach(shot, a, b, "道具");
+        }
+        return Ok(());
+    }
+    let field = |key: &str| transfer[key].as_str().unwrap_or("").trim();
+    let (from, to, prop) = (field("from"), field("to"), field("prop_id"));
+    if from.is_empty()
+        || to.is_empty()
+        || from == to
+        || prop.is_empty()
+        || !shot["prop_ids"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == prop))
+    {
+        return Err("交接需指定不同的 from、to 角色和本镜 prop_ids 中的 prop_id".into());
+    }
+    check_reach(shot, from, to, prop)
+}
+
+/// Closest horizontal separation along the two linear blocking paths.
+fn check_reach(shot: &Value, from: &str, to: &str, prop: &str) -> Result<(), String> {
+    let separation = |phase: &str| -> Result<[f64; 2], String> {
+        let marks = shot["spatial"][phase].as_array();
+        let position = |id: &str| {
+            let mark = marks?.iter().find(|row| row["character_id"] == id)?;
+            let p = &mark["position"];
+            Some([p["x"].as_f64()?, p["y"].as_f64()?])
+        };
+        let (Some(a), Some(b)) = (position(from), position(to)) else {
+            return Err(format!("交接双方 {from}、{to} 必须同时具备 {phase} 站位"));
+        };
+        Ok([a[0] - b[0], a[1] - b[1]])
+    };
+    let [x, y] = separation("entry")?;
+    let [end_x, end_y] = separation("exit")?;
+    let (dx, dy) = (end_x - x, end_y - y);
+    let t = (-(x * dx + y * dy) / (dx * dx + dy * dy).max(f64::EPSILON)).clamp(0.0, 1.0);
+    let gap = (x + t * dx).hypot(y + t * dy);
+    if gap > 1.5 {
+        return Err(format!(
+            "{from} 与 {to} 最近相距 {gap:.2} 米，无法直接交接 {prop}，请先走近至 1.5 米以内"
+        ));
+    }
+    Ok(())
+}
+
 pub fn run_direction_gate(pipeline: &Value, source_text: &str) -> StoryGateResponse {
     run_direction_gate_phase(pipeline, source_text, true)
 }
@@ -78,6 +159,33 @@ fn run_direction_gate_phase(
                     "needs_llm",
                 ));
             }
+        }
+        if let Err(problem) = check_transfer(shot) {
+            findings.push(finding(
+                &format!("GATE_transfer_{index}"),
+                "spatial.prop_transfer",
+                &format!("{path}.prop_transfer"),
+                &format!("{shot_id}: {problem}"),
+                "修正 staging.json 交接站位，双方在同一镜内可触及同一道具",
+                "needs_llm",
+            ));
+        }
+        if pipeline["contract_version"] == crate::story_context::CONTRACT_VERSION
+            && shot["shot_size"] == "insert"
+            && shot["visual_focus"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+        {
+            findings.push(finding(
+                &format!("GATE_focus_{index}"),
+                "structural.visual_focus",
+                &format!("{path}.visual_focus"),
+                &format!("{shot_id}: 插入镜头缺少视觉主体"),
+                "填写 visual_focus，指明必须看清的物件细节或动作",
+                "needs_llm",
+            ));
         }
         let mode = shot
             .get("control_mode")
@@ -372,7 +480,11 @@ pub fn run_media_gate(pipeline: &Value, groups: &[Value]) -> StoryGateResponse {
             .pointer("/state/guide_video_stale")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if stale {
+        if stale
+            && !crate::video_plan::group_shots(pipeline, group)
+                .iter()
+                .any(|shot| crate::video_prompt::needs_detail(shot))
+        {
             findings.push(finding(
                 "GATE_media_guide",
                 "media.guide_video_stale",
@@ -1806,7 +1918,7 @@ fn check_episode_pacing(pipeline: &Value, shots: &[Value], findings: &mut Vec<Ga
         ));
     }
 }
-fn collect_beat_ids(pipeline: &Value) -> Vec<String> {
+pub(crate) fn collect_beat_ids(pipeline: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(beats) = pipeline.get("scene_beats").and_then(Value::as_array) {
         for beat in beats {
