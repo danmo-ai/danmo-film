@@ -153,6 +153,16 @@ mod tests {
     }
 
     #[test]
+    fn happywan_supports_multi_shot_groups() {
+        let spec = spec_for("alibaba_video_synthesis", "happywan", None).unwrap();
+        assert!(spec.verified);
+        assert!(spec.multi_shot);
+        assert_eq!(spec.capability.min_duration_sec, Some(2.0));
+        assert_eq!(spec.capability.max_duration_sec, Some(45.0));
+        assert_eq!(spec.capability.max_reference_images, Some(50));
+    }
+
+    #[test]
     fn every_table_row_parses() {
         let table: Value = serde_json::from_str(TABLE).unwrap();
         for row in table["entries"].as_array().unwrap() {
